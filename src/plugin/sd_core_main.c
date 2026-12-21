@@ -1,0 +1,1324 @@
+/*
+ * BMW E92 CIC Sport Data 车机硬盘核心引擎 (libsportdata_core.so, v7)。
+ *
+ * 特性：
+ *   - 实车通过原生 QNX Channel (mtp03-out / mtp03-in) 直连 B0909 GMTP v1
+ *   - 严格只读 4-ECU (JBE/MSV80/GS1912/KOMBI) 自动探测与动态锁存轮询（5 项精确指标，已彻底移除车速）
+ *   - 主界面 7 行独立中文排版 + 顶部时钟栏二级单选菜单（最多 1 项，持久化至 top_bar.cfg）
+ *   - 右侧分屏常驻显示（通过「旅程电脑」专用分屏列表，持久化至 split_bar.cfg）
+ *   - 顶栏与右侧分屏均由 hmi_native_b0909.c 在 HMI GUI 主线程 500ms 定时器内安全刷新
+ */
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+#include "sdata/hmi_native_b0909.h"
+#include "sdata/math_u32.h"
+#include "sdata/moip_ro.h"
+#include "sdata/plat.h"
+#include "sdata/sd_core_abi.h"
+#include "sdata/statusbar_b0909.h"
+#include "sdata/telemetry.h"
+
+#ifdef SDATA_HOST_TEST
+typedef struct sd_core_test_cfg {
+    uint16_t    tcp_port;
+    const char *data_dir;
+    int         use_qnx_channel;
+    uint32_t    poll_interval_ms;
+    uint32_t    timeout_ms;
+} sd_core_test_cfg_t;
+
+void sd_core_set_test_cfg(const sd_core_test_cfg_t *cfg);
+#endif
+
+typedef struct sd_core_state {
+    sd_host_ops_t     host;
+    sdata_thread_t    worker;
+    volatile int      running;
+    volatile int      rescan_req;
+    volatile int      snapshot_req;
+    int               page_focused;
+    int               split_enabled;
+    int               lang;
+
+    sdata_telemetry_t tel;
+    sdata_pid_map_t   map;
+    sdata_autoprobe_t ap;
+    sdata_b0909_bar_t bar;
+    sdata_moip_t      moip;
+
+    int               ecu_online[4];
+    int               ecu_online_count;
+    int               hits_logged;
+    int               consec_io_errs;
+    int               consec_most_errs;
+    uint32_t          qnx_open_fails;
+    uint32_t          open_fail_logged;
+    int               qnx_allowed;
+    int               ever_connected;
+    uint8_t           ch_fail_logged[SDATA_CH_COUNT];
+    int               conn_log_valid;
+    uint32_t          last_conn_log_ms;
+    uint32_t          snapshots_saved;
+    char              hint[96];
+
+    /* 路径与运行时配置（实车默认 /mnt/hbdebug/sdata 与 mtp03 原生通道） */
+    char              data_dir[128];
+    char              path_pid_map[160];
+    char              path_hmi_profile[160];
+    char              path_lang_cfg[160];
+    char              path_top_cfg[160];
+    char              path_old_top_cfg[160];
+    char              path_split_cfg[160];
+    char              path_snapshot[160];
+    char              path_probe_hits[160];
+    char              path_scan_done[160];
+    char              path_enable_wide_scan[160];
+    char              path_log[160];
+    int               skip_wide_scan;
+    uint16_t          tcp_port;
+    int               use_qnx_channel;
+    uint32_t          poll_interval_ms;
+} sd_core_state_t;
+
+static sd_core_state_t g_sd;
+/* 永久静态互斥锁：置于 g_sd 外且关机不销毁，防止 AppFramework 残余回调或重绑触发 UAF */
+static sdata_mutex_t   g_sd_mtx;
+static volatile int    g_sd_mtx_inited = 0;
+
+/* 仅由唯一后台工作线程 worker_main 访问，避免占用 QNX SH-4 线程栈 */
+static char               g_snap_buf[2560];
+static sdata_diag_frame_t g_worker_rsp;
+
+#ifdef SDATA_HOST_TEST
+static sd_core_test_cfg_t g_test_cfg;
+static int g_has_test_cfg = 0;
+
+void sd_core_set_test_cfg(const sd_core_test_cfg_t *cfg)
+{
+    if (!cfg) {
+        g_has_test_cfg = 0;
+        memset(&g_test_cfg, 0, sizeof(g_test_cfg));
+        return;
+    }
+    memcpy(&g_test_cfg, cfg, sizeof(*cfg));
+    g_has_test_cfg = 1;
+}
+#endif
+
+static void make_path(char *out, size_t cap, const char *dir, const char *name)
+{
+    out[0] = '\0';
+    sdata_str_append(out, cap, dir);
+    sdata_str_append(out, cap, "/");
+    sdata_str_append(out, cap, name);
+}
+
+static void core_log(const char *msg)
+{
+    char line[192];
+    if (!msg) return;
+    line[0] = '\0';
+    sdata_append_u32(line, sizeof(line), sdata_clock_ms());
+    sdata_str_append(line, sizeof(line), " ");
+    sdata_str_append(line, sizeof(line), msg);
+    sdata_str_append(line, sizeof(line), "\n");
+    (void)sdata_file_append_all(g_sd.path_log, (const uint8_t *)line, sdata_str_len(line));
+    if (g_sd.host.log_line) {
+        g_sd.host.log_line(g_sd.host.user, msg);
+    }
+}
+
+static void native_log_cb(const char *msg)
+{
+    core_log(msg);
+}
+
+static void load_top_bar_cfg(void)
+{
+    char buf[32];
+    size_t n = 0u;
+    if (sdata_file_read_all(g_sd.path_top_cfg, buf, sizeof(buf), &n) == 0 && n > 0u) {
+        if (buf[0] >= '0' && buf[0] <= '5') {
+            int m = (int)(buf[0] - '0');
+            g_sd.bar.mode = m;
+            g_sd.bar.enabled = (m != SDATA_BAR_OFF) ? 1 : 0;
+            return;
+        }
+    }
+    /* 兼容读取旧版 top_temp.cfg */
+    if (sdata_file_read_all(g_sd.path_old_top_cfg, buf, sizeof(buf), &n) == 0 && n > 0u) {
+        if (buf[0] == '0') {
+            g_sd.bar.mode = SDATA_BAR_OFF;
+            g_sd.bar.enabled = 0;
+            return;
+        }
+    }
+    g_sd.bar.mode = SDATA_BAR_WT;
+    g_sd.bar.enabled = 1;
+}
+
+static void save_top_bar_cfg(void)
+{
+    int m = g_sd.bar.mode;
+    uint8_t v[2];
+    if (m < SDATA_BAR_OFF || m >= SDATA_BAR_MODE_COUNT) m = SDATA_BAR_OFF;
+    v[0] = (uint8_t)('0' + m);
+    v[1] = (uint8_t)'\n';
+    (void)sdata_file_write_all(g_sd.path_top_cfg, v, sizeof(v));
+}
+
+static void load_split_cfg(void)
+{
+    char buf[32];
+    size_t n = 0u;
+    if (sdata_file_read_all(g_sd.path_split_cfg, buf, sizeof(buf), &n) == 0 && n > 0u) {
+        if (buf[0] == '0') {
+            g_sd.split_enabled = 0;
+            return;
+        }
+        if (buf[0] == '1') {
+            g_sd.split_enabled = 1;
+            return;
+        }
+    }
+    g_sd.split_enabled = 1;
+}
+
+static void save_split_cfg(void)
+{
+    const uint8_t v[2] = { g_sd.split_enabled ? (uint8_t)'1' : (uint8_t)'0', (uint8_t)'\n' };
+    (void)sdata_file_write_all(g_sd.path_split_cfg, v, sizeof(v));
+}
+
+static void load_lang_cfg(void)
+{
+    char buf[32];
+    size_t n = 0u;
+    if (sdata_file_read_all(g_sd.path_lang_cfg, buf, sizeof(buf), &n) == 0 && n > 0u) {
+        if ((buf[0] == 'e' || buf[0] == 'E') || buf[0] == '1') {
+            g_sd.lang = SDATA_LANG_EN;
+            return;
+        }
+        if ((buf[0] == 'z' || buf[0] == 'Z') || buf[0] == '0') {
+            g_sd.lang = SDATA_LANG_ZH;
+            return;
+        }
+    }
+    g_sd.lang = SDATA_LANG_ZH;
+}
+
+static void save_lang_cfg(void)
+{
+    const uint8_t *v = (g_sd.lang == SDATA_LANG_EN) ? (const uint8_t *)"en\n" : (const uint8_t *)"zh\n";
+    (void)sdata_file_write_all(g_sd.path_lang_cfg, v, 3u);
+}
+
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static void push_top_menu_models(int bar_mode, int lang)
+{
+    char opts[6][64];
+    char hint[96];
+    int i;
+    if (!g_sd.running || !g_sd.host.update_text_utf8) return;
+    sdata_format_top_menu_lang(bar_mode, lang, opts, hint);
+    for (i = 0; i < 6; ++i) {
+        g_sd.host.update_text_utf8(g_sd.host.user, (uint32_t)(SD_MODEL_OPT_OFF + (uint32_t)i), opts[i]);
+    }
+    g_sd.host.update_text_utf8(g_sd.host.user, SD_MODEL_OPT_HINT, hint);
+}
+
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static void push_ui(void)
+{
+    char lines[8][96];
+    char top_slot[24];
+    char col1[5][32];
+    char col2[5][16];
+    int bar_mode, split_en, lang, nat_st;
+    uint32_t now_ms = sdata_clock_ms();
+
+    if (!g_sd.running || !g_sd_mtx_inited) return;
+    nat_st = sdata_native_get_status();
+
+    sdata_mutex_lock(&g_sd_mtx);
+    if (!g_sd.running) {
+        sdata_mutex_unlock(&g_sd_mtx);
+        return;
+    }
+    sdata_telemetry_expire(&g_sd.tel, now_ms);
+    bar_mode = g_sd.bar.mode;
+    split_en = g_sd.split_enabled;
+    lang     = g_sd.lang;
+    sdata_format_main_lines_lang(&g_sd.tel, bar_mode, split_en, lang, nat_st, lines);
+    (void)sdata_bar_format_slot(bar_mode, &g_sd.tel, top_slot, sizeof(top_slot));
+    sdata_format_split_rows_lang(&g_sd.tel, lang, col1, col2);
+    sdata_mutex_unlock(&g_sd_mtx);
+
+    /* 发布给 HMI GUI 主线程定时器驱动顶部时间旁框与右侧分屏 */
+    sdata_native_set_lang(lang);
+    sdata_native_publish(top_slot, split_en, col1, col2);
+
+    if (!g_sd.running || !g_sd.host.update_text_utf8) return;
+
+    /* 主界面 5 行实时数据 + 顶栏二级菜单入口 + 右侧分屏开关 + 语言切换 */
+    g_sd.host.update_text_utf8(g_sd.host.user, SD_MODEL_LINE_WT,   lines[0]);
+    g_sd.host.update_text_utf8(g_sd.host.user, SD_MODEL_LINE_OIL,  lines[1]);
+    g_sd.host.update_text_utf8(g_sd.host.user, SD_MODEL_LINE_RPM,  lines[2]);
+    g_sd.host.update_text_utf8(g_sd.host.user, SD_MODEL_LINE_VOLT, lines[3]);
+    g_sd.host.update_text_utf8(g_sd.host.user, SD_MODEL_LINE_FUEL, lines[4]);
+    g_sd.host.update_text_utf8(g_sd.host.user, SD_MODEL_BTN_TOP,   lines[5]);
+    g_sd.host.update_text_utf8(g_sd.host.user, SD_MODEL_BTN_SPLIT, lines[6]);
+    g_sd.host.update_text_utf8(g_sd.host.user, SD_MODEL_BTN_LANG,  lines[7]);
+
+    push_top_menu_models(bar_mode, lang);
+}
+
+static void save_snapshot_now(void)
+{
+    size_t n;
+    uint32_t now_ms = sdata_clock_ms();
+    int ok;
+
+    sdata_mutex_lock(&g_sd_mtx);
+    n = sdata_telemetry_format_snapshot(&g_sd.tel, &g_sd.map, g_sd.bar.enabled, now_ms, g_snap_buf, sizeof(g_snap_buf));
+    sdata_str_append(g_snap_buf, sizeof(g_snap_buf), "bar_mode=");
+    sdata_append_i32(g_snap_buf, sizeof(g_snap_buf), g_sd.bar.mode);
+    sdata_str_append(g_snap_buf, sizeof(g_snap_buf), " split=");
+    sdata_str_append(g_snap_buf, sizeof(g_snap_buf), g_sd.split_enabled ? "ON" : "OFF");
+    sdata_str_append(g_snap_buf, sizeof(g_snap_buf), " ecu_online=");
+    sdata_append_i32(g_snap_buf, sizeof(g_snap_buf), g_sd.ecu_online_count);
+    sdata_str_append(g_snap_buf, sizeof(g_snap_buf), " locked=");
+    sdata_append_i32(g_snap_buf, sizeof(g_snap_buf), sdata_autoprobe_locked_count(&g_sd.ap));
+    sdata_str_append(g_snap_buf, sizeof(g_snap_buf), " proto=");
+    sdata_str_append(g_snap_buf, sizeof(g_snap_buf), g_sd.moip.proto_gmtp ? "GMTP_V1" : "MOIP_1_2");
+    sdata_str_append(g_snap_buf, sizeof(g_snap_buf), " transport=");
+    sdata_str_append(g_snap_buf, sizeof(g_snap_buf), g_sd.use_qnx_channel ? "QNX_MTP03" : "TCP_LOOPBACK");
+    sdata_str_append(g_snap_buf, sizeof(g_snap_buf), " hb=");
+    sdata_append_u32(g_snap_buf, sizeof(g_snap_buf), g_sd.moip.hb_replied);
+    sdata_str_append(g_snap_buf, sizeof(g_snap_buf), " lang=");
+    sdata_str_append(g_snap_buf, sizeof(g_snap_buf), (g_sd.lang == SDATA_LANG_EN) ? "en" : "zh");
+    sdata_str_append(g_snap_buf, sizeof(g_snap_buf), " native_status=");
+    sdata_append_i32(g_snap_buf, sizeof(g_snap_buf), sdata_native_get_status());
+    sdata_str_append(g_snap_buf, sizeof(g_snap_buf), " native_profile=");
+    sdata_str_append(g_snap_buf, sizeof(g_snap_buf), sdata_native_get_profile_name());
+    sdata_str_append(g_snap_buf, sizeof(g_snap_buf), "\n");
+    if (sdata_file_exists(SD_CPL_ROUTE_LOCK)) {
+        sdata_str_append(g_snap_buf, sizeof(g_snap_buf), "carplay_route=ACTIVE\n");
+    }
+    n = sdata_str_len(g_snap_buf);
+    sdata_mutex_unlock(&g_sd_mtx);
+
+    ok = (sdata_file_write_all(g_sd.path_snapshot, (const uint8_t *)g_snap_buf, n) == 0) ? 1 : 0;
+
+    sdata_mutex_lock(&g_sd_mtx);
+    if (ok) {
+        ++g_sd.snapshots_saved;
+        g_sd.hint[0] = '\0';
+        sdata_str_append(g_sd.hint, sizeof(g_sd.hint), "Snapshot saved (#");
+        sdata_append_u32(g_sd.hint, sizeof(g_sd.hint), g_sd.snapshots_saved);
+        sdata_str_append(g_sd.hint, sizeof(g_sd.hint), ")");
+    } else {
+        sdata_str_copy(g_sd.hint, sizeof(g_sd.hint), "Snapshot write failed");
+    }
+    sdata_mutex_unlock(&g_sd_mtx);
+    push_ui();
+}
+
+/* 仅由唯一工作线程 worker_main 访问，放在静态段避免占用 QNX 线程栈 */
+static char g_probe_log_line[384];
+
+static void log_probe_hit(uint8_t ecu, const uint8_t *req, size_t req_len,
+                          const uint8_t *rsp, size_t rsp_len)
+{
+    g_probe_log_line[0] = '\0';
+    sdata_str_append(g_probe_log_line, sizeof(g_probe_log_line), "HIT ecu=0x");
+    sdata_append_hex_u8(g_probe_log_line, sizeof(g_probe_log_line), ecu);
+    sdata_str_append(g_probe_log_line, sizeof(g_probe_log_line), " req=");
+    sdata_append_hex_bytes(g_probe_log_line, sizeof(g_probe_log_line), req, req_len, '\0');
+    sdata_str_append(g_probe_log_line, sizeof(g_probe_log_line), " len=");
+    sdata_append_u32(g_probe_log_line, sizeof(g_probe_log_line), (uint32_t)rsp_len);
+    sdata_str_append(g_probe_log_line, sizeof(g_probe_log_line), " rsp=");
+    sdata_append_hex_bytes(g_probe_log_line, sizeof(g_probe_log_line), rsp, (rsp_len > 64u) ? 64u : rsp_len, ' ');
+    sdata_str_append(g_probe_log_line, sizeof(g_probe_log_line), "\n");
+    (void)sdata_file_append_all(g_sd.path_probe_hits, (const uint8_t *)g_probe_log_line, sdata_str_len(g_probe_log_line));
+}
+
+static void log_probe_status(uint8_t ecu, const uint8_t *req, size_t req_len,
+                             int rc, uint8_t nrc, const uint8_t *rsp, size_t rsp_len)
+{
+    const char *tag;
+    if (rc == 0) {
+        log_probe_hit(ecu, req, req_len, rsp, rsp_len);
+        return;
+    }
+    if (rc == 1) tag = "NRC ecu=0x";
+    else if (rc == 2) tag = "TO ecu=0x";
+    else if (rc == 3) tag = "MERR ecu=0x";
+    else tag = "IOERR ecu=0x";
+    g_probe_log_line[0] = '\0';
+    sdata_str_append(g_probe_log_line, sizeof(g_probe_log_line), tag);
+    sdata_append_hex_u8(g_probe_log_line, sizeof(g_probe_log_line), ecu);
+    sdata_str_append(g_probe_log_line, sizeof(g_probe_log_line), " req=");
+    sdata_append_hex_bytes(g_probe_log_line, sizeof(g_probe_log_line), req, req_len, '\0');
+    if (rc == 1) {
+        sdata_str_append(g_probe_log_line, sizeof(g_probe_log_line), " nrc=0x");
+        sdata_append_hex_u8(g_probe_log_line, sizeof(g_probe_log_line), nrc);
+    } else if (rc == 3) {
+        sdata_str_append(g_probe_log_line, sizeof(g_probe_log_line), " err=0x");
+        sdata_append_hex_u8(g_probe_log_line, sizeof(g_probe_log_line), g_sd.moip.most_error);
+        sdata_str_append(g_probe_log_line, sizeof(g_probe_log_line), " info=0x");
+        sdata_append_hex_u8(g_probe_log_line, sizeof(g_probe_log_line), g_sd.moip.most_info);
+    }
+    sdata_str_append(g_probe_log_line, sizeof(g_probe_log_line), "\n");
+    (void)sdata_file_append_all(g_sd.path_probe_hits, (const uint8_t *)g_probe_log_line, sdata_str_len(g_probe_log_line));
+}
+
+static void log_locked_fail_event(const char *tag, uint8_t ch, uint8_t ecu,
+                                  const uint8_t *req, size_t req_len,
+                                  uint8_t nrc_or_err, uint8_t info,
+                                  const uint8_t *rsp, size_t rsp_len)
+{
+    g_probe_log_line[0] = '\0';
+    sdata_str_append(g_probe_log_line, sizeof(g_probe_log_line), tag);
+    sdata_str_append(g_probe_log_line, sizeof(g_probe_log_line), " ch=");
+    sdata_append_u32(g_probe_log_line, sizeof(g_probe_log_line), (uint32_t)ch);
+    sdata_str_append(g_probe_log_line, sizeof(g_probe_log_line), " ecu=0x");
+    sdata_append_hex_u8(g_probe_log_line, sizeof(g_probe_log_line), ecu);
+    sdata_str_append(g_probe_log_line, sizeof(g_probe_log_line), " req=");
+    sdata_append_hex_bytes(g_probe_log_line, sizeof(g_probe_log_line), req, req_len, '\0');
+    if (rsp && rsp_len > 0u) {
+        sdata_str_append(g_probe_log_line, sizeof(g_probe_log_line), " len=");
+        sdata_append_u32(g_probe_log_line, sizeof(g_probe_log_line), (uint32_t)rsp_len);
+        sdata_str_append(g_probe_log_line, sizeof(g_probe_log_line), " rsp=");
+        sdata_append_hex_bytes(g_probe_log_line, sizeof(g_probe_log_line), rsp, (rsp_len > 32u) ? 32u : rsp_len, ' ');
+    } else if (nrc_or_err != 0u || info != 0u) {
+        sdata_str_append(g_probe_log_line, sizeof(g_probe_log_line), " code=0x");
+        sdata_append_hex_u8(g_probe_log_line, sizeof(g_probe_log_line), nrc_or_err);
+        if (info != 0u) {
+            sdata_str_append(g_probe_log_line, sizeof(g_probe_log_line), " info=0x");
+            sdata_append_hex_u8(g_probe_log_line, sizeof(g_probe_log_line), info);
+        }
+    }
+    sdata_str_append(g_probe_log_line, sizeof(g_probe_log_line), "\n");
+    (void)sdata_file_append_all(g_sd.path_probe_hits, (const uint8_t *)g_probe_log_line, sdata_str_len(g_probe_log_line));
+}
+
+typedef struct scan_range {
+    uint8_t  ecu;
+    uint8_t  svc;
+    uint16_t start;
+    uint16_t end;
+} scan_range_t;
+
+static int is_known_4ecu(uint8_t ecu)
+{
+    return (ecu == SDATA_ECU_JBE || ecu == SDATA_ECU_KOMBI ||
+            ecu == SDATA_ECU_MSV80 || ecu == SDATA_ECU_GS1912) ? 1 : 0;
+}
+
+static int is_ecu_online(uint8_t ecu)
+{
+    if (ecu == SDATA_ECU_JBE)    return g_sd.ecu_online[0];
+    if (ecu == SDATA_ECU_KOMBI)  return g_sd.ecu_online[1];
+    if (ecu == SDATA_ECU_MSV80)  return g_sd.ecu_online[2];
+    if (ecu == SDATA_ECU_GS1912) return g_sd.ecu_online[3];
+    return 0;
+}
+
+static void discover_real_dids(void)
+{
+    static const scan_range_t ranges[] = {
+        /* DME/DDE (0x12) 通用 OBD-UDS 标准段 */
+        { SDATA_ECU_DME,    0x22u, 0xf400u, 0xf460u },
+        /* MSV80 (0x12) */
+        { SDATA_ECU_MSV80,  0x22u, 0x4000u, 0x403fu },
+        { SDATA_ECU_MSV80,  0x22u, 0x5800u, 0x585fu },
+        { SDATA_ECU_MSV80,  0x22u, 0x5900u, 0x592fu },
+        { SDATA_ECU_MSV80,  0x22u, 0x4200u, 0x421fu },
+        { SDATA_ECU_MSV80,  0x22u, 0x4300u, 0x431fu },
+        { SDATA_ECU_MSV80,  0x22u, 0x4600u, 0x461fu },
+        { SDATA_ECU_MSV80,  0x21u, 0x0000u, 0x003fu },
+        /* GS1912 (0x18) */
+        { SDATA_ECU_GS1912, 0x21u, 0x0000u, 0x003fu },
+        { SDATA_ECU_GS1912, 0x22u, 0x2000u, 0x201fu },
+        { SDATA_ECU_GS1912, 0x22u, 0x4000u, 0x401fu },
+        /* KOMBI (0x60) */
+        { SDATA_ECU_KOMBI,  0x21u, 0x0000u, 0x003fu },
+        { SDATA_ECU_KOMBI,  0x22u, 0x1000u, 0x101fu },
+        { SDATA_ECU_KOMBI,  0x22u, 0x2000u, 0x201fu },
+        { SDATA_ECU_KOMBI,  0x22u, 0xd100u, 0xd11fu },
+        /* JBE (0x00) */
+        { SDATA_ECU_JBE,    0x21u, 0x0000u, 0x001fu }
+    };
+    const uint8_t done_mark[3] = { (uint8_t)'O', (uint8_t)'K', (uint8_t)'\n' };
+    unsigned ri;
+    uint32_t scanned = 0u;
+    uint32_t hits = 0u;
+    int io_errs = 0;
+
+    /* 默认跳过宽范围扫描，避免新装或手动挡车型开机卡顿；仅在显式创建 enable_wide_scan 文件时执行 */
+    if (g_sd.skip_wide_scan ||
+        !sdata_file_exists(g_sd.path_enable_wide_scan) ||
+        sdata_file_exists(g_sd.path_scan_done)) {
+        return;
+    }
+
+    for (ri = 0u; ri < (sizeof(ranges) / sizeof(ranges[0])) && g_sd.running && !g_sd.rescan_req; ++ri) {
+        uint16_t id;
+        int range_to = 0;
+        /* 跳过未在线 ECU（如手动挡无 0x18 变速箱电脑），避免盲等超时 */
+        if (!is_ecu_online(ranges[ri].ecu)) {
+            continue;
+        }
+        for (id = ranges[ri].start; id <= ranges[ri].end && g_sd.running && !g_sd.rescan_req; ++id) {
+            uint8_t req[3];
+            size_t req_len;
+            uint8_t nrc = 0u;
+            int rc;
+
+            if (g_sd.snapshot_req) {
+                g_sd.snapshot_req = 0;
+                save_snapshot_now();
+            }
+
+            if (ranges[ri].svc == 0x22u) {
+                req[0] = 0x22u;
+                req[1] = (uint8_t)((id >> 8) & 0xffu);
+                req[2] = (uint8_t)(id & 0xffu);
+                req_len = 3u;
+            } else {
+                req[0] = 0x21u;
+                req[1] = (uint8_t)(id & 0xffu);
+                req_len = 2u;
+            }
+
+            /* 严格只读白名单校验（仅 0x21 / 0x22） */
+            if (!sdata_ecu_addr_allowed(ranges[ri].ecu) || !sdata_diag_allowed(req, req_len)) {
+                continue;
+            }
+
+            rc = sdata_diag_query(&g_sd.moip, (const sdata_moip_cfg_t *)0, ranges[ri].ecu, req, req_len,
+                                  &g_worker_rsp, &nrc, 450u, 700u);
+            ++scanned;
+            if (rc == 0) {
+                io_errs = 0;
+                range_to = 0;
+                ++hits;
+                log_probe_hit(ranges[ri].ecu, req, req_len, g_worker_rsp.bytes, g_worker_rsp.size);
+            } else if (rc == 1) {
+                io_errs = 0;
+                range_to = 0;
+            } else if (rc == 2) {
+                io_errs = 0;
+                ++range_to;
+                if (range_to >= 3) {
+                    break;
+                }
+            } else {
+                ++io_errs;
+                sdata_mutex_lock(&g_sd_mtx);
+                g_sd.tel.moip_connected = 0;
+                g_sd.tel.moip_state = 4;
+                sdata_mutex_unlock(&g_sd_mtx);
+                if (io_errs >= 1) {
+                    return;
+                }
+            }
+
+            if ((scanned & 31u) == 0u) {
+                sdata_mutex_lock(&g_sd_mtx);
+                g_sd.hint[0] = '\0';
+                sdata_str_append(g_sd.hint, sizeof(g_sd.hint), "Scanning ECU... (");
+                sdata_append_u32(g_sd.hint, sizeof(g_sd.hint), hits);
+                sdata_str_append(g_sd.hint, sizeof(g_sd.hint), " hits)");
+                sdata_mutex_unlock(&g_sd_mtx);
+                push_ui();
+            }
+            if (id == 0xffffu) break;
+        }
+    }
+
+    if (g_sd.running && !g_sd.rescan_req) {
+        (void)sdata_file_write_all(g_sd.path_scan_done, done_mark, sizeof(done_mark));
+        core_log("Initial read-only DID discovery complete");
+        sdata_mutex_lock(&g_sd_mtx);
+        g_sd.hint[0] = '\0';
+        sdata_mutex_unlock(&g_sd_mtx);
+        push_ui();
+    }
+}
+
+static void probe_ecu_ident_all(void)
+{
+    static const uint8_t ecus[4] = {
+        SDATA_ECU_JBE, SDATA_ECU_KOMBI, SDATA_ECU_MSV80, SDATA_ECU_GS1912
+    };
+    static const uint8_t req_1a80[2] = { 0x1au, 0x80u };
+    static const uint8_t req_f190[3] = { 0x22u, 0xf1u, 0x90u };
+    unsigned i;
+    int online = 0;
+
+    sdata_mutex_lock(&g_sd_mtx);
+    memset(g_sd.ecu_online, 0, sizeof(g_sd.ecu_online));
+    g_sd.ecu_online_count = 0;
+    sdata_mutex_unlock(&g_sd_mtx);
+
+    for (i = 0u; i < 4u && g_sd.running && !g_sd.rescan_req; ++i) {
+        uint8_t nrc = 0u;
+        int used_f190 = 0;
+        int r = sdata_diag_query(&g_sd.moip, (const sdata_moip_cfg_t *)0, ecus[i],
+                                 req_1a80, sizeof(req_1a80),
+                                 &g_worker_rsp, &nrc, 900u, 1800u);
+        if (r < 0) {
+            sdata_mutex_lock(&g_sd_mtx);
+            g_sd.tel.moip_connected = 0;
+            g_sd.tel.moip_state = 4;
+            sdata_mutex_unlock(&g_sd_mtx);
+            break;
+        }
+        if ((r == 1 || r == 2) && g_sd.running && !g_sd.rescan_req) {
+            /* 兼容后期 F 系纯 UDS ECU：1A 80 返回 NRC 或静默超时时追加只读 22 F1 90 识别 */
+            int r2 = sdata_diag_query(&g_sd.moip, (const sdata_moip_cfg_t *)0, ecus[i],
+                                      req_f190, sizeof(req_f190),
+                                      &g_worker_rsp, &nrc, 700u, 1400u);
+            if (r2 < 0) {
+                sdata_mutex_lock(&g_sd_mtx);
+                g_sd.tel.moip_connected = 0;
+                g_sd.tel.moip_state = 4;
+                sdata_mutex_unlock(&g_sd_mtx);
+                break;
+            }
+            if (r2 == 0) {
+                r = 0;
+                used_f190 = 1;
+            } else if (r2 == 1 && r == 2) {
+                r = 1;
+            }
+        }
+        if (r == 0 || r == 1) {
+            ++online;
+            sdata_mutex_lock(&g_sd_mtx);
+            g_sd.ecu_online[i] = 1;
+            if (r == 0) {
+                sdata_telemetry_set_ecu_ident(&g_sd.tel, ecus[i], g_worker_rsp.bytes, g_worker_rsp.size);
+            }
+            sdata_mutex_unlock(&g_sd_mtx);
+            if (r == 0 && !g_sd.hits_logged) {
+                if (used_f190) {
+                    log_probe_hit(ecus[i], req_f190, sizeof(req_f190), g_worker_rsp.bytes, g_worker_rsp.size);
+                } else {
+                    log_probe_hit(ecus[i], req_1a80, sizeof(req_1a80), g_worker_rsp.bytes, g_worker_rsp.size);
+                }
+            }
+        }
+    }
+    sdata_mutex_lock(&g_sd_mtx);
+    g_sd.ecu_online_count = online;
+    sdata_mutex_unlock(&g_sd_mtx);
+
+    /* 连接成功后单次记录 3 项只读电压诊断候选原始响应（仅记录日志，不参与自动锁定） */
+    if (!g_sd.hits_logged && g_sd.running && !g_sd.rescan_req) {
+        static const uint8_t vreq_dme[3]   = { 0x22u, 0xf4u, 0x42u };
+        static const uint8_t vreq_kombi[2] = { 0x21u, 0x21u };
+        static const uint8_t vreq_cic[3]   = { 0x22u, 0x17u, 0x0cu };
+        struct {
+            uint8_t        ecu;
+            uint8_t        req_len;
+            uint8_t        need_kombi_online;
+            const uint8_t *req;
+        } vprobes[3];
+        unsigned vi;
+
+        /* 将最可能被老网关拒路由的 0x63 放在最后，降低干扰 */
+        vprobes[0].ecu = SDATA_ECU_DME;   vprobes[0].req_len = 3u; vprobes[0].need_kombi_online = 0u; vprobes[0].req = vreq_dme;
+        vprobes[1].ecu = SDATA_ECU_KOMBI; vprobes[1].req_len = 2u; vprobes[1].need_kombi_online = 1u; vprobes[1].req = vreq_kombi;
+        vprobes[2].ecu = SDATA_ECU_CIC;   vprobes[2].req_len = 3u; vprobes[2].need_kombi_online = 0u; vprobes[2].req = vreq_cic;
+
+        for (vi = 0u; vi < 3u && g_sd.running && !g_sd.rescan_req; ++vi) {
+            uint8_t nrc = 0u;
+            int rv;
+            if (vprobes[vi].need_kombi_online && !is_ecu_online(SDATA_ECU_KOMBI)) {
+                continue;
+            }
+            if (!sdata_ecu_addr_allowed(vprobes[vi].ecu) ||
+                !sdata_diag_allowed(vprobes[vi].req, (size_t)vprobes[vi].req_len)) {
+                continue;
+            }
+            rv = sdata_diag_query(&g_sd.moip, (const sdata_moip_cfg_t *)0,
+                                  vprobes[vi].ecu, vprobes[vi].req, (size_t)vprobes[vi].req_len,
+                                  &g_worker_rsp, &nrc, 400u, 900u);
+            if (rv == 3) {
+                /* 单次 MOST FBlock Error (如某网关不支持 0x63 路由)：仅记录日志，不断开健康连接 */
+                log_probe_status(vprobes[vi].ecu, vprobes[vi].req, (size_t)vprobes[vi].req_len,
+                                 rv, nrc, (const uint8_t *)0, 0u);
+                continue;
+            }
+            if (rv < 0) {
+                log_probe_status(vprobes[vi].ecu, vprobes[vi].req, (size_t)vprobes[vi].req_len,
+                                 rv, nrc, (const uint8_t *)0, 0u);
+                sdata_mutex_lock(&g_sd_mtx);
+                g_sd.tel.moip_connected = 0;
+                g_sd.tel.moip_state = 4;
+                sdata_mutex_unlock(&g_sd_mtx);
+                break;
+            }
+            log_probe_status(vprobes[vi].ecu, vprobes[vi].req, (size_t)vprobes[vi].req_len,
+                             rv, nrc, g_worker_rsp.bytes, g_worker_rsp.size);
+        }
+    }
+}
+
+static int try_open_with_mode(sdata_moip_cfg_t *out_cfg, int use_qnx_chan, uint16_t port, int max_testers)
+{
+    static const uint8_t testers[3] = { 0xf7u, 0xfau, 0xf4u };
+    int i;
+
+    if (max_testers > 3) max_testers = 3;
+    for (i = 0; i < max_testers && g_sd.running && !g_sd.rescan_req; ++i) {
+        sdata_moip_cfg_t cfg;
+        int rc;
+        memset(&cfg, 0, sizeof(cfg));
+        cfg.port = port;
+        cfg.tester = testers[i];
+        cfg.use_qnx_channel = use_qnx_chan;
+        cfg.qnx_rx_name = "mtp03-out";
+        cfg.qnx_tx_name = "mtp03-in";
+        cfg.settle_ms = use_qnx_chan ? 1500u : 200u;
+
+        sdata_mutex_lock(&g_sd_mtx);
+        g_sd.tel.moip_state = 1;
+        g_sd.tel.moip_connected = 0;
+        g_sd.tel.moip_tester = testers[i];
+        sdata_mutex_unlock(&g_sd_mtx);
+        push_ui();
+
+        rc = sdata_moip_open(&g_sd.moip, &cfg, sdata_clock_ms() + 6000u);
+        if (rc == 0) {
+            uint32_t now_ms = sdata_clock_ms();
+            int do_log = 0;
+            sdata_mutex_lock(&g_sd_mtx);
+            g_sd.tel.moip_state = 2;
+            g_sd.tel.moip_connected = 1;
+            g_sd.tel.moip_tester = testers[i];
+            g_sd.consec_io_errs = 0;
+            /* 仅原生 QNX 通道成功时清零 qnx_open_fails；TCP 回退成功后绝不盲清，避免重连空等 */
+            if (use_qnx_chan) {
+                g_sd.qnx_open_fails = 0u;
+            }
+            g_sd.hint[0] = '\0';
+            if (!g_sd.conn_log_valid || (uint32_t)(now_ms - g_sd.last_conn_log_ms) >= 60000u) {
+                g_sd.conn_log_valid = 1;
+                g_sd.last_conn_log_ms = now_ms;
+                do_log = 1;
+            }
+            sdata_mutex_unlock(&g_sd_mtx);
+            *out_cfg = cfg;
+            if (do_log) {
+                core_log(use_qnx_chan ? "Connected via native mtp03" : "Connected via TCP MOIP 1.2");
+            }
+            return 0;
+        }
+        if (rc == -2) {
+            sdata_mutex_lock(&g_sd_mtx);
+            g_sd.tel.moip_state = 3;
+            sdata_mutex_unlock(&g_sd_mtx);
+        }
+    }
+    return -1;
+}
+
+static int open_session(sdata_moip_cfg_t *out_cfg)
+{
+    int mtp_exists = 0;
+
+    if (g_sd.qnx_allowed) {
+        mtp_exists = sdata_file_exists("/dev/name/local/mtp03-out");
+        /*
+         * 绝不在冷启动首次检查时永久清零 qnx_allowed！
+         * 实车 B0909 的 CicHighAsnSecond 在开机 34~42s 才创建 /dev/name/local/mtp03-out，
+         * 此前 17s 首次检查误将其永久切至 TCP 10200 导致全部诊断通道永久 "--"。
+         */
+        if (try_open_with_mode(out_cfg, 1, g_sd.tcp_port, mtp_exists ? 3 : 1) == 0) {
+            g_sd.use_qnx_channel = 1;
+            g_sd.ever_connected = 1;
+            return 0;
+        }
+        if (g_sd.qnx_open_fails < 1000u) ++g_sd.qnx_open_fails;
+        /* 本轮 mtp03 暂未就绪时顺带尝试一次 TCP MOIP 1.2 回退，但不修改 qnx_allowed */
+        if (g_sd.running && !g_sd.rescan_req &&
+            try_open_with_mode(out_cfg, 0, g_sd.tcp_port, 3) == 0) {
+            g_sd.use_qnx_channel = 0;
+            g_sd.ever_connected = 1;
+            return 0;
+        }
+    } else {
+        if (try_open_with_mode(out_cfg, 0, g_sd.tcp_port, 3) == 0) {
+            g_sd.use_qnx_channel = 0;
+            g_sd.ever_connected = 1;
+            return 0;
+        }
+    }
+
+    if (g_sd.open_fail_logged < 3u) {
+        ++g_sd.open_fail_logged;
+        core_log(g_sd.qnx_allowed
+                     ? (mtp_exists ? "open_session failed (mtp03_exists=1)"
+                                   : "open_session waiting (mtp03_exists=0)")
+                     : "open_session failed (tcp_only)");
+    }
+
+    sdata_mutex_lock(&g_sd_mtx);
+    g_sd.tel.moip_connected = 0;
+    if (g_sd.tel.moip_state != 3) g_sd.tel.moip_state = 4;
+    sdata_mutex_unlock(&g_sd_mtx);
+    return -1;
+}
+
+static int bytes_eq(const uint8_t *a, const uint8_t *b, size_t n)
+{
+    size_t k;
+    for (k = 0u; k < n; ++k) {
+        if (a[k] != b[k]) return 0;
+    }
+    return 1;
+}
+
+typedef struct sd_req_cache_entry {
+    uint8_t            ecu;
+    uint8_t            req_len;
+    uint8_t            req[6];
+    int                rc;  /* 0=OK, 1=NRC, 2=TIMEOUT */
+    uint8_t            nrc;
+    sdata_diag_frame_t rsp;
+} sd_req_cache_entry_t;
+
+/* 仅由唯一工作线程 worker_main 访问，放在静态段避免占用 QNX 线程栈 */
+#define SD_ROUND_CACHE_CAP 16u
+static sd_req_cache_entry_t g_round_cache[SD_ROUND_CACHE_CAP];
+
+static void poll_rules_round(void)
+{
+    uint32_t i;
+    uint32_t nrules = g_sd.map.count;
+    uint32_t cache_n = 0u;
+    int transport_lost = 0;
+
+    /* 每轮开始前检查是否存在所有候选均已死亡的通道，冷却满 15 秒自动复活重探 */
+    sdata_mutex_lock(&g_sd_mtx);
+    (void)sdata_autoprobe_maybe_revive(&g_sd.ap, &g_sd.map, sdata_clock_ms(), SDATA_AUTOPROBE_REVIVE_MS);
+    sdata_mutex_unlock(&g_sd_mtx);
+
+    for (i = 0u; i < nrules && g_sd.running && !g_sd.rescan_req; ++i) {
+        const sdata_pid_rule_t *r = &g_sd.map.rules[i];
+        const sdata_diag_frame_t *rsp_ptr = (const sdata_diag_frame_t *)0;
+        uint8_t nrc = 0u;
+        int rc = -1;
+        int from_cache = 0;
+        uint32_t ci;
+
+        if (!r->enabled || r->channel >= SDATA_CH_COUNT) continue;
+        /* 若该通道已由更高优先级候选或已锁定规则占据，跳过其余候选 */
+        if (g_sd.ap.locked[r->channel] && g_sd.ap.locked_rule[r->channel] != (uint8_t)i) {
+            continue;
+        }
+        /* 未锁定且已判定不支持的候选跳过 */
+        if (!g_sd.ap.locked[r->channel] && g_sd.ap.rule_dead[i]) {
+            continue;
+        }
+        /* 若已知 4-ECU 在线列表已建立且目标 ECU 离线（如手动挡无 0x18 EGS），未锁定时直接跳过 */
+        if (!g_sd.ap.locked[r->channel] && g_sd.ecu_online_count > 0 &&
+            is_known_4ecu(r->ecu) && !is_ecu_online(r->ecu)) {
+            continue;
+        }
+        /* 绝对防线：每条请求发包前再过 ECU 地址与只读白名单 */
+        if (!sdata_ecu_addr_allowed(r->ecu) || !sdata_diag_allowed(r->req, r->req_len)) {
+            continue;
+        }
+
+        if (g_sd.snapshot_req) {
+            g_sd.snapshot_req = 0;
+            save_snapshot_now();
+        }
+
+        /* 同轮同包复用缓存（正响应、NRC、超时与单次 MOST 错误均缓存，杜绝同轮重复发包） */
+        for (ci = 0u; ci < cache_n; ++ci) {
+            if (g_round_cache[ci].ecu == r->ecu &&
+                g_round_cache[ci].req_len == r->req_len &&
+                bytes_eq(g_round_cache[ci].req, r->req, r->req_len)) {
+                rc = g_round_cache[ci].rc;
+                nrc = g_round_cache[ci].nrc;
+                rsp_ptr = &g_round_cache[ci].rsp;
+                from_cache = 1;
+                break;
+            }
+        }
+
+        if (!from_cache) {
+            rc = sdata_diag_query(&g_sd.moip, (const sdata_moip_cfg_t *)0,
+                                  r->ecu, r->req, r->req_len,
+                                  &g_worker_rsp, &nrc, 800u, 1800u);
+            rsp_ptr = &g_worker_rsp;
+            if ((rc == 0 || rc == 1 || rc == 2 || rc == 3) && cache_n < SD_ROUND_CACHE_CAP && r->req_len <= 6u) {
+                g_round_cache[cache_n].ecu = r->ecu;
+                g_round_cache[cache_n].req_len = r->req_len;
+                memcpy(g_round_cache[cache_n].req, r->req, r->req_len);
+                g_round_cache[cache_n].rc = rc;
+                g_round_cache[cache_n].nrc = nrc;
+                if (rc == 0) {
+                    g_round_cache[cache_n].rsp = g_worker_rsp;
+                } else {
+                    g_round_cache[cache_n].rsp.size = 0u;
+                }
+                ++cache_n;
+            }
+        }
+
+        if (rc == 0) {
+            uint32_t now_ms = sdata_clock_ms();
+            int locked_ok;
+            int log_bad = 0;
+            sdata_mutex_lock(&g_sd_mtx);
+            g_sd.consec_io_errs = 0;
+            g_sd.consec_most_errs = 0;
+            if (!from_cache) {
+                ++g_sd.tel.poll_ok;
+                sdata_telemetry_set_raw(&g_sd.tel, r->ecu, rsp_ptr->bytes, rsp_ptr->size);
+            }
+            locked_ok = sdata_autoprobe_try_lock(&g_sd.ap, &g_sd.map, i, rsp_ptr->bytes, rsp_ptr->size, &g_sd.tel, now_ms);
+            if (!locked_ok) {
+                /* 修复 rc==0 但长度/数值校验失败未记 miss 导致 350ms 死循环发包，以及已锁通道失配自愈 */
+                if (!g_sd.ap.locked[r->channel]) {
+                    sdata_autoprobe_mark_miss(&g_sd.ap, i);
+                } else {
+                    if (g_sd.ch_fail_logged[r->channel] < 3u) {
+                        ++g_sd.ch_fail_logged[r->channel];
+                        log_bad = 1;
+                    }
+                    sdata_autoprobe_note_locked_fail(&g_sd.ap, &g_sd.map, r->channel, i);
+                }
+            }
+            sdata_mutex_unlock(&g_sd_mtx);
+            if (log_bad) {
+                log_locked_fail_event("BAD", r->channel, r->ecu, r->req, r->req_len,
+                                      0u, 0u, rsp_ptr->bytes, rsp_ptr->size);
+            }
+            if (locked_ok && !g_sd.hits_logged) {
+                log_probe_hit(r->ecu, r->req, r->req_len, rsp_ptr->bytes, rsp_ptr->size);
+            }
+        } else if (rc == 1) {
+            int log_nrc = 0;
+            sdata_mutex_lock(&g_sd_mtx);
+            g_sd.consec_io_errs = 0;
+            g_sd.consec_most_errs = 0;
+            if (!from_cache) {
+                ++g_sd.tel.poll_err;
+                g_sd.tel.moip_last_nrc = nrc;
+            }
+            if (!g_sd.ap.locked[r->channel]) {
+                sdata_autoprobe_mark_miss(&g_sd.ap, i);
+            } else {
+                if (g_sd.ch_fail_logged[r->channel] < 3u) {
+                    ++g_sd.ch_fail_logged[r->channel];
+                    log_nrc = 1;
+                }
+                sdata_autoprobe_note_locked_fail(&g_sd.ap, &g_sd.map, r->channel, i);
+            }
+            sdata_mutex_unlock(&g_sd_mtx);
+            if (log_nrc) {
+                log_locked_fail_event("LOCK_NRC", r->channel, r->ecu, r->req, r->req_len,
+                                      nrc, 0u, (const uint8_t *)0, 0u);
+            }
+        } else if (rc == 2) {
+            int log_to = 0;
+            sdata_mutex_lock(&g_sd_mtx);
+            g_sd.consec_most_errs = 0;
+            if (!from_cache) {
+                ++g_sd.tel.poll_timeouts;
+            }
+            if (!g_sd.ap.locked[r->channel]) {
+                sdata_autoprobe_mark_miss(&g_sd.ap, i);
+            } else {
+                if (g_sd.ch_fail_logged[r->channel] < 3u) {
+                    ++g_sd.ch_fail_logged[r->channel];
+                    log_to = 1;
+                }
+                sdata_autoprobe_note_locked_fail(&g_sd.ap, &g_sd.map, r->channel, i);
+            }
+            sdata_mutex_unlock(&g_sd_mtx);
+            if (log_to) {
+                log_locked_fail_event("LOCK_TO", r->channel, r->ecu, r->req, r->req_len,
+                                      0u, 0u, (const uint8_t *)0, 0u);
+            }
+        } else if (rc == 3) {
+            int log_merr = 0;
+            int too_many = 0;
+            uint8_t merr = g_sd.moip.most_error;
+            uint8_t minfo = g_sd.moip.most_info;
+            sdata_mutex_lock(&g_sd_mtx);
+            g_sd.consec_io_errs = 0;
+            if (!from_cache) {
+                ++g_sd.tel.poll_err;
+                g_sd.tel.moip_last_err = merr;
+                ++g_sd.consec_most_errs;
+                if (g_sd.consec_most_errs >= 4) {
+                    too_many = 1;
+                }
+            }
+            if (!g_sd.ap.locked[r->channel]) {
+                sdata_autoprobe_mark_miss(&g_sd.ap, i);
+            } else {
+                if (g_sd.ch_fail_logged[r->channel] < 3u) {
+                    ++g_sd.ch_fail_logged[r->channel];
+                    log_merr = 1;
+                }
+                sdata_autoprobe_note_locked_fail(&g_sd.ap, &g_sd.map, r->channel, i);
+            }
+            sdata_mutex_unlock(&g_sd_mtx);
+            if (log_merr) {
+                log_locked_fail_event("LOCK_MERR", r->channel, r->ecu, r->req, r->req_len,
+                                      merr, minfo, (const uint8_t *)0, 0u);
+            }
+            if (too_many) {
+                transport_lost = 1;
+                break;
+            }
+        } else {
+            ++g_sd.consec_io_errs;
+            transport_lost = 1;
+            break;
+        }
+    }
+
+    if (transport_lost) {
+        sdata_moip_close(&g_sd.moip);
+        sdata_mutex_lock(&g_sd_mtx);
+        g_sd.tel.moip_connected = 0;
+        g_sd.tel.moip_state = 4;
+        sdata_mutex_unlock(&g_sd_mtx);
+    }
+}
+
+static void *worker_main(void *arg)
+{
+    sdata_moip_cfg_t cfg;
+    uint32_t backoff_ms = 1000u;
+    uint32_t conn_ok_ms = 0u;
+    (void)arg;
+    memset(&cfg, 0, sizeof(cfg));
+
+    /* 初始配置与 PID 映射已在 sd_core_bind() 启动线程前加载完毕，避免与外部回调并发写竞态 */
+    push_ui();
+
+    while (g_sd.running) {
+        /* 幂等挂载 HMI GUI 主线程 500ms 定时器（驱动顶部时间旁框与右侧分屏） */
+        sdata_native_try_arm();
+
+        if (g_sd.snapshot_req) {
+            g_sd.snapshot_req = 0;
+            save_snapshot_now();
+        }
+
+        if (g_sd.rescan_req) {
+            g_sd.rescan_req = 0;
+            sdata_moip_close(&g_sd.moip);
+            sdata_mutex_lock(&g_sd_mtx);
+            sdata_autoprobe_reset(&g_sd.ap);
+            g_sd.hits_logged = 0;
+            g_sd.consec_io_errs = 0;
+            g_sd.consec_most_errs = 0;
+            memset(g_sd.ch_fail_logged, 0, sizeof(g_sd.ch_fail_logged));
+            memset(g_sd.ecu_online, 0, sizeof(g_sd.ecu_online));
+            g_sd.ecu_online_count = 0;
+            sdata_str_copy(g_sd.hint, sizeof(g_sd.hint), "Rescanning 4 ECUs...");
+            sdata_mutex_unlock(&g_sd_mtx);
+            backoff_ms = 500u;
+            push_ui();
+        }
+
+        if (!g_sd.tel.moip_connected) {
+            uint32_t max_backoff = g_sd.ever_connected ? 15000u : 3000u;
+            if (open_session(&cfg) == 0) {
+                conn_ok_ms = sdata_clock_ms();
+                sdata_mutex_lock(&g_sd_mtx);
+                g_sd.consec_most_errs = 0;
+                (void)sdata_autoprobe_maybe_revive(&g_sd.ap, &g_sd.map, conn_ok_ms, 1u);
+                sdata_mutex_unlock(&g_sd_mtx);
+                probe_ecu_ident_all();
+                if (g_sd.tel.moip_connected) {
+                    discover_real_dids();
+                }
+                push_ui();
+            } else {
+                uint32_t slept = 0u;
+                push_ui();
+                while (g_sd.running && !g_sd.rescan_req && !g_sd.snapshot_req && slept < backoff_ms) {
+                    sdata_sleep_ms(100u);
+                    slept += 100u;
+                }
+                if (backoff_ms < max_backoff) {
+                    backoff_ms *= 2u;
+                    if (backoff_ms > max_backoff) backoff_ms = max_backoff;
+                }
+                continue;
+            }
+        }
+
+        if (g_sd.tel.moip_connected) {
+            poll_rules_round();
+        }
+        {
+            uint32_t max_backoff = g_sd.ever_connected ? 15000u : 3000u;
+            if (g_sd.tel.moip_connected && (uint32_t)(sdata_clock_ms() - conn_ok_ms) >= 30000u) {
+                backoff_ms = 1000u;
+            } else if (!g_sd.tel.moip_connected && backoff_ms < max_backoff) {
+                backoff_ms *= 2u;
+                if (backoff_ms > max_backoff) backoff_ms = max_backoff;
+            }
+        }
+        if (!g_sd.hits_logged && g_sd.tel.moip_connected && g_sd.ecu_online_count > 0) {
+            g_sd.hits_logged = 1;
+        }
+        push_ui();
+
+        {
+            uint32_t slept = 0u;
+            while (g_sd.running && !g_sd.rescan_req && !g_sd.snapshot_req && slept < g_sd.poll_interval_ms) {
+                sdata_sleep_ms(50u);
+                slept += 50u;
+            }
+        }
+    }
+
+    sdata_moip_close(&g_sd.moip);
+    return (void *)0;
+}
+
+static void on_action(uint32_t action_id)
+{
+    if (!g_sd.running || !g_sd_mtx_inited) return;
+    if (action_id == SD_ACT_OPEN_TOP_MENU) {
+        int bar_mode, lang;
+        sdata_mutex_lock(&g_sd_mtx);
+        if (!g_sd.running) {
+            sdata_mutex_unlock(&g_sd_mtx);
+            return;
+        }
+        bar_mode = g_sd.bar.mode;
+        lang = g_sd.lang;
+        sdata_mutex_unlock(&g_sd_mtx);
+        push_top_menu_models(bar_mode, lang);
+        if (g_sd.running && g_sd.host.trigger_event) {
+            g_sd.host.trigger_event(g_sd.host.user, SD_EVT_OPEN_TOP_MENU);
+        }
+        return;
+    }
+    if (action_id == SD_ACT_TOGGLE_LANG) {
+        int new_lang;
+        sdata_mutex_lock(&g_sd_mtx);
+        if (!g_sd.running) {
+            sdata_mutex_unlock(&g_sd_mtx);
+            return;
+        }
+        g_sd.lang = (g_sd.lang == SDATA_LANG_EN) ? SDATA_LANG_ZH : SDATA_LANG_EN;
+        new_lang = g_sd.lang;
+        save_lang_cfg();
+        sdata_mutex_unlock(&g_sd_mtx);
+        sdata_native_set_lang(new_lang);
+        push_ui();
+        return;
+    }
+    if (action_id >= SD_ACT_TOP_OPT_OFF && action_id <= SD_ACT_TOP_OPT_FUEL) {
+        int new_mode = (int)(action_id - SD_ACT_TOP_OPT_OFF);
+        sdata_mutex_lock(&g_sd_mtx);
+        if (!g_sd.running) {
+            sdata_mutex_unlock(&g_sd_mtx);
+            return;
+        }
+        g_sd.bar.mode = new_mode;
+        g_sd.bar.enabled = (new_mode != SDATA_BAR_OFF) ? 1 : 0;
+        save_top_bar_cfg();
+        sdata_mutex_unlock(&g_sd_mtx);
+        push_ui();
+        return;
+    }
+    if (action_id == SD_ACT_TOGGLE_SPLIT) {
+        sdata_mutex_lock(&g_sd_mtx);
+        if (!g_sd.running) {
+            sdata_mutex_unlock(&g_sd_mtx);
+            return;
+        }
+        g_sd.split_enabled = !g_sd.split_enabled;
+        save_split_cfg();
+        sdata_mutex_unlock(&g_sd_mtx);
+        push_ui();
+        return;
+    }
+}
+
+static void on_page_focus(int focused)
+{
+    if (!g_sd.running || !g_sd_mtx_inited) return;
+    sdata_mutex_lock(&g_sd_mtx);
+    if (!g_sd.running) {
+        sdata_mutex_unlock(&g_sd_mtx);
+        return;
+    }
+    g_sd.page_focused = focused;
+    sdata_mutex_unlock(&g_sd_mtx);
+    if (focused) push_ui();
+}
+
+static void on_rhmi_data(uint32_t model_id, const char *utf8_val)
+{
+    int32_t v = 0;
+    int updated = 0;
+    if (!g_sd.running || !g_sd_mtx_inited) return;
+    if (!utf8_val || utf8_val[0] == '\0') return;
+    if (sdata_parse_i32(utf8_val, &v) != 0) return;
+
+    sdata_mutex_lock(&g_sd_mtx);
+    if (!g_sd.running) {
+        sdata_mutex_unlock(&g_sd_mtx);
+        return;
+    }
+    if (model_id == SD_DATA_TANKRANGE) {
+        ++g_sd.tel.rhmi_fuel_events;
+        if (v >= 0 && v <= 2000) {
+            g_sd.tel.tank_range_km = v;
+            g_sd.tel.tank_range_valid = 1;
+            updated = 1;
+        }
+    } else if (model_id == SD_DATA_MILEAGE) {
+        ++g_sd.tel.rhmi_clock_events;
+    }
+    sdata_mutex_unlock(&g_sd_mtx);
+    if (updated) push_ui();
+}
+
+static void core_destroy(void)
+{
+    if (!g_sd.running && !g_sd.worker.active) return;
+    if (g_sd_mtx_inited) {
+        sdata_mutex_lock(&g_sd_mtx);
+        g_sd.running = 0;
+        sdata_moip_request_abort(&g_sd.moip);
+        sdata_mutex_unlock(&g_sd_mtx);
+    } else {
+        g_sd.running = 0;
+        sdata_moip_request_abort(&g_sd.moip);
+    }
+    if (g_sd.worker.active) {
+        sdata_thread_join(&g_sd.worker);
+    }
+    sdata_native_shutdown();
+    sdata_moip_close(&g_sd.moip);
+    /* 静态全局 g_sd_mtx 永不调用 pthread_mutex_destroy，彻底避免关机残余回调 UAF */
+}
+
+static const sd_core_ops_t g_core_ops = {
+    SD_CORE_ABI_VERSION,
+    &on_action,
+    &on_page_focus,
+    &on_rhmi_data,
+    &core_destroy
+};
+
+const sd_core_ops_t *sd_core_bind(const sd_host_ops_t *host)
+{
+#ifdef SDATA_HOST_TEST
+    uint32_t timeout_ms = SDATA_DEFAULT_TIMEOUT_MS;
+#else
+    uint32_t timeout_ms = 15000u; /* 实车放宽至 15 秒，避免总线偶发延迟导致顶栏短暂闪白 */
+#endif
+    int loaded_custom_map = 0;
+    if (!host || host->abi_version != SD_CORE_ABI_VERSION) return (const sd_core_ops_t *)0;
+
+    /* 无论 running 是否已被置 0，只要旧工作线程尚未 join 完毕就必须先等其完全停止 */
+    if (g_sd.running || g_sd.worker.active) {
+        core_destroy();
+    }
+
+    if (!g_sd_mtx_inited) {
+        if (sdata_mutex_init(&g_sd_mtx) != 0) {
+            return (const sd_core_ops_t *)0;
+        }
+        g_sd_mtx_inited = 1;
+    }
+
+    sdata_mutex_lock(&g_sd_mtx);
+    memset(&g_sd, 0, sizeof(g_sd));
+    memcpy(&g_sd.host, host, sizeof(*host));
+    sdata_bar_init(&g_sd.bar);
+    g_sd.split_enabled = 1;
+    sdata_autoprobe_init(&g_sd.ap);
+    sdata_moip_init(&g_sd.moip);
+
+    sdata_str_copy(g_sd.data_dir, sizeof(g_sd.data_dir), SD_DATA_DIR);
+    g_sd.tcp_port = SDATA_MOIP_DEFAULT_PORT;
+    g_sd.qnx_allowed = sdata_qnx_chan_supported();
+    g_sd.use_qnx_channel = g_sd.qnx_allowed;
+    g_sd.poll_interval_ms = 350u;
+    g_sd.skip_wide_scan = 0;
+
+#ifdef SDATA_HOST_TEST
+    g_sd.skip_wide_scan = 1;
+    if (g_has_test_cfg) {
+        if (g_test_cfg.data_dir && g_test_cfg.data_dir[0] != '\0') {
+            sdata_str_copy(g_sd.data_dir, sizeof(g_sd.data_dir), g_test_cfg.data_dir);
+        }
+        if (g_test_cfg.tcp_port > 0u) g_sd.tcp_port = g_test_cfg.tcp_port;
+        g_sd.qnx_allowed = g_test_cfg.use_qnx_channel;
+        g_sd.use_qnx_channel = g_test_cfg.use_qnx_channel;
+        if (g_test_cfg.poll_interval_ms > 0u) g_sd.poll_interval_ms = g_test_cfg.poll_interval_ms;
+        if (g_test_cfg.timeout_ms > 0u) timeout_ms = g_test_cfg.timeout_ms;
+    }
+#endif
+
+    sdata_telemetry_init(&g_sd.tel, timeout_ms);
+    make_path(g_sd.path_pid_map,     sizeof(g_sd.path_pid_map),     g_sd.data_dir, "pid_map.ini");
+    make_path(g_sd.path_hmi_profile, sizeof(g_sd.path_hmi_profile), g_sd.data_dir, "hmi_profile.ini");
+    make_path(g_sd.path_lang_cfg,    sizeof(g_sd.path_lang_cfg),    g_sd.data_dir, "lang.cfg");
+    make_path(g_sd.path_top_cfg,     sizeof(g_sd.path_top_cfg),     g_sd.data_dir, "top_bar.cfg");
+    make_path(g_sd.path_old_top_cfg, sizeof(g_sd.path_old_top_cfg), g_sd.data_dir, "top_temp.cfg");
+    make_path(g_sd.path_split_cfg,   sizeof(g_sd.path_split_cfg),   g_sd.data_dir, "split_bar.cfg");
+    make_path(g_sd.path_snapshot,    sizeof(g_sd.path_snapshot),    g_sd.data_dir, "snapshot.txt");
+    make_path(g_sd.path_probe_hits,  sizeof(g_sd.path_probe_hits),  g_sd.data_dir, "probe_hits.txt");
+    make_path(g_sd.path_scan_done,        sizeof(g_sd.path_scan_done),        g_sd.data_dir, "did_scan.done");
+    make_path(g_sd.path_enable_wide_scan, sizeof(g_sd.path_enable_wide_scan), g_sd.data_dir, "enable_wide_scan");
+    make_path(g_sd.path_log,              sizeof(g_sd.path_log),              g_sd.data_dir, "sdata.log");
+
+    /* 在启动工作线程和对外暴露回调前同步完成初始配置加载，彻底根除初始化期无锁数据竞态 */
+    (void)sdata_mkdir_p(g_sd.data_dir);
+    load_top_bar_cfg();
+    load_split_cfg();
+    load_lang_cfg();
+    if (sdata_pid_map_load_file(&g_sd.map, g_sd.path_pid_map) == 0) {
+        loaded_custom_map = 1;
+    } else {
+        sdata_pid_map_load_universal_autoprobe(&g_sd.map);
+    }
+
+    sdata_native_init(host->user, &native_log_cb);
+    sdata_native_set_profile_path(g_sd.path_hmi_profile);
+    sdata_native_set_lang(g_sd.lang);
+    g_sd.running = 1;
+    sdata_str_copy(g_sd.hint, sizeof(g_sd.hint), "Connecting mtp03...");
+    sdata_mutex_unlock(&g_sd_mtx);
+
+    core_log(loaded_custom_map ? "Loaded custom pid_map.ini"
+                               : "Loaded built-in universal BMW CIC autoprobe table");
+
+    if (sdata_thread_start(&g_sd.worker, &worker_main, (void *)0) != 0) {
+        sdata_mutex_lock(&g_sd_mtx);
+        g_sd.running = 0;
+        sdata_mutex_unlock(&g_sd_mtx);
+        sdata_native_shutdown();
+        return (const sd_core_ops_t *)0;
+    }
+    return &g_core_ops;
+}

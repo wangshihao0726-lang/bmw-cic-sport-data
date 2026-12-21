@@ -1,0 +1,6 @@
+{
+    global:
+        cicfw_module_query;
+    local:
+        *;
+};

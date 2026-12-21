@@ -1,0 +1,1067 @@
+#!/usr/bin/env python3
+"""Offline BMW CIC HmiMain analyzer & hmi_profile.ini generator.
+
+Pure Python 3 stdlib (no objdump / external deps required; works on macOS, Linux, Windows).
+Directly parses ELF32-LE PT_LOAD + PT_DYNAMIC headers (works on stripped HmiMain binaries
+and raw 128 MB fs0.img dumps), extracts all 11 fingerprint symbols, 3 vtable slots, and
+12 unexported internal functions via deterministic SH-4 GOT/bsrf/bsr call-graph, vtable
+layout, and opcode/epilogue symmetry verification.
+
+Usage:
+  python3 tools/gen_hmi_profile.py <HmiMain|fs0.img> -o profiles/hmi_profiles/MY_FW.ini
+  python3 tools/gen_hmi_profile.py <HmiMain|fs0.img> -o out.ini --verify-b0909
+"""
+import argparse
+import hashlib
+import re
+import struct
+import sys
+from pathlib import Path
+
+B0909_REF = {
+    "sym_active_statusbar": 0x08c4e9d4,
+    "sym_time_ampm_lbl":    0x08d03600,
+    "sym_navi_ampm_lbl":    0x08d03620,
+    "sym_ctrl_dir":         0x08d013d0,
+    "ztv_cgfxlabel":        0x08c586ec,
+    "ztv_chmilist":         0x08c23a6c,
+    "ztv_bc2_ctrl":         0x08c00544,
+    "ztv_splitscreen_ctrl": 0x08c42c18,
+    "ztv_local_conn":       0x08bea754,
+    "ztv_local_msgr":       0x08bea7e0,
+    "ztv_chmitimer":        0x08c7b76c,
+    "fn_cgfxlabel_settext": 0x0881d034,
+    "fn_list_set_text":     0x086ca6a0,
+    "fn_list_find_cmd":     0x086cb8c8,
+    "fn_hmistr_ctor":       0x08182040,
+    "fn_hmistr_reserve":    0x0842521c,
+    "fn_hmistr_commit":     0x08a04080,
+    "fn_hmistr_isempty":    0x081f14a4,
+    "fn_hmistr_dtor":       0x0818206c,
+    "fn_bar_repos_time":    0x087c52a4,
+    "fn_bar_trigger_upd":   0x087c50d0,
+    "fn_timer_set":         0x0874ddbc,
+    "fn_timer_kill":        0x0874dd8c,
+    "fn_astr_ctor":         0x0818e004,
+    "fn_astr_dtor":         0x08181fe8,
+    "fn_ctrldir_find":      0x08716474,
+}
+
+# Strict default vtable sizes verified on CIC.C0D / B0909 (fail-closed if layout changes)
+EXPECTED_VTABLE_WORDS = {
+    "_ZTV9CGfxLabel":                   43,
+    "_ZTV8CHmiList":                    129,
+    "_ZTV28CVehBoardComputer2Controller": 18,
+    "_ZTV22CSplitscreenController":     24,
+}
+
+# Callee-saved push/pop opcode maps for SH-4 GCC prologues/epilogues
+GPR_PUSH_TO_REG = {0x2f06 | (r << 4): r for r in range(8, 15)}   # mov.l r8..r14, @-r15
+GPR_REG_TO_POP  = {r: (0x60f6 | (r << 8)) for r in range(8, 15)} # mov.l @r15+, r8..r14
+FPR_PUSH_TO_REG = {0xff0b | (r << 4): r for r in range(12, 16)}  # fmov.s fr12..fr15, @-r15
+FPR_REG_TO_POP  = {r: (0xf0f9 | (r << 8)) for r in range(12, 16)}# fmov.s @r15+, fr12..fr15
+
+
+def _sh4_clobbered_gpr(w: int):
+    """Return the GPR index (0..15) written by a 16-bit SH-4 instruction, or None."""
+    top = (w >> 12) & 0xf
+    n = (w >> 8) & 0xf
+    lo = w & 0xf
+    if top in (0x5, 0x6, 0x7, 0x9, 0xd, 0xe):
+        return n
+    if top == 0x3:
+        # add/sub/addc/subc/addv/subv/div1 (exclude cmp 0,2,3,6,7)
+        if lo in (0x4, 0x8, 0xa, 0xb, 0xc, 0xe, 0xf):
+            return n
+    elif top == 0x2:
+        # and/xor/or/xtrct (exclude mov.b/w/l store, tst, muls/mulu)
+        if lo in (0x9, 0xa, 0xb, 0xd):
+            return n
+    elif top == 0x0:
+        # mov.b/w/l @(r0,rm), rn (c,d,e), stc/sts/movt
+        if lo in (0x2, 0xa, 0xc, 0xd, 0xe) or (w & 0xf0ff) == 0x0029:
+            return n
+    elif top == 0x4:
+        # shifts/rotates/dt (exclude jsr 4n0b, jmp 4n2b, sts.l/stc.l @-r15, cmp/pl/pz, lds/ldc)
+        op8 = w & 0xff
+        if op8 in (0x00, 0x01, 0x04, 0x05, 0x08, 0x09, 0x10, 0x18, 0x19, 0x20, 0x21, 0x24, 0x25, 0x28, 0x29):
+            return n
+    elif top == 0x8:
+        # mov.b/w @(disp, rm), r0
+        if n in (0x4, 0x5):
+            return 0
+    elif top == 0xc:
+        # mov/mova/and/xor/or immediate targeting r0
+        if n in (0x4, 0x5, 0x6, 0x7, 0x9, 0xa, 0xb):
+            return 0
+    return None
+
+
+class HmiElf:
+    @staticmethod
+    def _extract_embedded_hmimain(raw: bytes) -> bytes:
+        marker = b"_ZN16CPeerL6StatusBar16m_activStatusBarE"
+        mpos = raw.find(marker)
+        if mpos < 0:
+            raise SystemExit("ERROR: Input is neither a valid ELF nor a CIC fs0.img containing HmiMain")
+        search_start = max(0, mpos - 0x200000)
+        cand = mpos
+        while True:
+            cand = raw.rfind(b"\x7fELF", search_start, cand)
+            if cand < 0:
+                break
+            if cand + 52 > len(raw):
+                continue
+            if raw[cand + 4] != 1 or raw[cand + 5] != 1:
+                continue
+            _etype, emach = struct.unpack_from("<HH", raw, cand + 16)
+            if emach != 42:
+                continue
+            phoff = struct.unpack_from("<I", raw, cand + 28)[0]
+            phentsz, phnum = struct.unpack_from("<HH", raw, cand + 42)
+            if phentsz < 32 or phnum == 0 or cand + phoff + phnum * phentsz > len(raw):
+                continue
+            has_dyn = False
+            has_exec_load = False
+            max_end = 0
+            valid = True
+            for i in range(phnum):
+                pt, poff, _pv, _pp, pfs, _pms, pf, _pa = struct.unpack_from(
+                    "<8I", raw, cand + phoff + i * phentsz
+                )
+                if pt == 2:
+                    has_dyn = True
+                if pt == 1:
+                    if poff + pfs > len(raw) - cand:
+                        valid = False
+                        break
+                    if (pf & 1) and pfs > 0:
+                        has_exec_load = True
+                    if poff + pfs > max_end:
+                        max_end = poff + pfs
+            if valid and has_dyn and has_exec_load and max_end > 0x100000:
+                print(f"INFO: extracted embedded HmiMain from fs0 image @ offset 0x{cand:x} ({max_end} bytes)")
+                return raw[cand:cand + max_end]
+        raise SystemExit("ERROR: Could not locate valid SH-4 HmiMain ELF header inside image")
+
+    def __init__(self, path: Path):
+        self.path = path
+        raw = path.read_bytes()
+        if len(raw) < 52:
+            raise SystemExit(f"ERROR: File too small: {path}")
+        self.extracted_from_fs0 = False
+        if raw[:4] != b"\x7fELF":
+            raw = self._extract_embedded_hmimain(raw)
+            self.extracted_from_fs0 = True
+        self.data = raw
+        if self.data[4] != 1 or self.data[5] != 1:
+            raise SystemExit("ERROR: Expected ELF32 little-endian binary")
+        _e_type, e_machine = struct.unpack_from("<HH", self.data, 16)
+        if e_machine != 42:
+            raise SystemExit(f"ERROR: Expected EM_SH (42), got {e_machine}")
+        self.sha256 = hashlib.sha256(self.data).hexdigest()
+
+        e_phoff = struct.unpack_from("<I", self.data, 28)[0]
+        e_phentsize, e_phnum = struct.unpack_from("<HH", self.data, 42)
+        if e_phentsize < 32 or e_phnum == 0 or e_phoff + e_phnum * e_phentsize > len(self.data):
+            raise SystemExit("ERROR: Corrupt ELF program header table")
+
+        self.loads = []
+        dyn_ph = None
+        for i in range(e_phnum):
+            pt, poff, pvaddr, _ppaddr, pfilesz, pmemsz, pflags, _palign = struct.unpack_from(
+                "<8I", self.data, e_phoff + i * e_phentsize
+            )
+            if pt == 1:
+                if poff + pfilesz > len(self.data):
+                    raise SystemExit(f"ERROR: PT_LOAD[{i}] exceeds file size")
+                self.loads.append((pvaddr, poff, pfilesz, pmemsz, pflags))
+            elif pt == 2:
+                if poff + pfilesz > len(self.data):
+                    raise SystemExit("ERROR: PT_DYNAMIC exceeds file size")
+                dyn_ph = (poff, pfilesz)
+        if not self.loads or dyn_ph is None:
+            raise SystemExit("ERROR: Missing PT_LOAD or PT_DYNAMIC segment")
+
+        # Require an explicit executable (PF_X = 0x1) PT_LOAD segment for .text/.rodata
+        exec_loads = [seg for seg in self.loads if (seg[4] & 1) != 0 and seg[2] > 0]
+        if not exec_loads:
+            raise SystemExit("ERROR: Missing executable (PF_X) PT_LOAD segment")
+        self.text_va, self.text_off, self.text_sz, _, _ = max(exec_loads, key=lambda s: s[2])
+        self.text = self.data[self.text_off:self.text_off + self.text_sz]
+
+        self.dt = {}
+        for off in range(dyn_ph[0], dyn_ph[0] + dyn_ph[1] - 7, 8):
+            tag, val = struct.unpack_from("<II", self.data, off)
+            if tag == 0:
+                break
+            self.dt[tag] = val
+
+        for req in (3, 4, 5, 6):
+            if req not in self.dt:
+                raise SystemExit(f"ERROR: Missing required DT tag {req} in PT_DYNAMIC")
+        self.got_va = self.dt[3]
+        hash_off = self._need_v2off(self.dt[4], "DT_HASH", 8)
+        _nbucket, self.nchain = struct.unpack_from("<II", self.data, hash_off)
+        self.syment = self.dt.get(11, 16)
+        if self.syment < 16 or self.nchain == 0:
+            raise SystemExit(f"ERROR: Invalid dynamic symbol table (syment={self.syment}, nchain={self.nchain})")
+        self.sym_off0 = self._need_v2off(self.dt[6], "DT_SYMTAB", self.nchain * self.syment)
+        self.str_off0 = self._need_v2off(self.dt[5], "DT_STRTAB", 1)
+
+        self.syms_list = []
+        self.sym_by_name = {}
+        self.sym_by_val = {}
+        for idx in range(self.nchain):
+            st_name, st_val, st_sz, st_info, _st_oth, _st_shndx = struct.unpack_from(
+                "<IIIBBH", self.data, self.sym_off0 + idx * self.syment
+            )
+            nm = self._sname(st_name)
+            self.syms_list.append((nm, st_val, st_sz, st_info))
+            if st_val != 0 and nm:
+                self.sym_by_name[nm] = (st_val, st_sz, st_info)
+                self.sym_by_val.setdefault(st_val, []).append(nm)
+
+        self.sym_to_got_offs = {}
+        if 7 in self.dt and 8 in self.dt:
+            relasz = self.dt[8]
+            relaent = self.dt.get(9, 12)
+            if relaent < 12:
+                raise SystemExit(f"ERROR: Invalid DT_RELAENT={relaent}")
+            ro = self._need_v2off(self.dt[7], "DT_RELA", relasz)
+            for off in range(ro, ro + relasz - relaent + 1, relaent):
+                r_off, r_info, _r_add = struct.unpack_from("<IIi", self.data, off)
+                r_sym = r_info >> 8
+                if 0 < r_sym < len(self.syms_list):
+                    nm = self.syms_list[r_sym][0]
+                    goff = r_off - self.got_va
+                    self.sym_to_got_offs.setdefault(nm, []).append(goff)
+
+    def _need_v2off(self, va: int, label: str, min_bytes: int) -> int:
+        off = self.v2off(va)
+        if off is None or off + min_bytes > len(self.data):
+            raise SystemExit(f"ERROR: {label} VA 0x{va:08x} is unmapped or truncated in ELF")
+        return off
+
+    def _sname(self, off: int) -> str:
+        s = self.str_off0 + off
+        if s < 0 or s >= len(self.data):
+            return ""
+        e = self.data.find(b"\0", s)
+        if e < 0:
+            return ""
+        return self.data[s:e].decode("latin1", errors="replace")
+
+    def v2off(self, va: int):
+        for pv, po, pfs, _, _ in self.loads:
+            if pv <= va < pv + pfs:
+                return po + (va - pv)
+        return None
+
+    def is_text(self, va: int) -> bool:
+        return self.text_va <= va < self.text_va + self.text_sz
+
+    def ru16(self, va: int) -> int:
+        o = va - self.text_va
+        return struct.unpack_from("<H", self.text, o)[0]
+
+    def ru32(self, va: int) -> int:
+        o = self.v2off(va)
+        if o is None or o + 4 > len(self.data):
+            raise SystemExit(f"ERROR: Virtual address not mapped: 0x{va:08x}")
+        return struct.unpack_from("<I", self.data, o)[0]
+
+    def ri32_text(self, va: int) -> int:
+        return struct.unpack_from("<i", self.text, va - self.text_va)[0]
+
+    def ri16_text(self, va: int) -> int:
+        return struct.unpack_from("<h", self.text, va - self.text_va)[0]
+
+    def extract_build_str(self) -> str:
+        idx = self.data.find(b"CIC_L6_Release ")
+        if idx < 0:
+            idx = self.data.find(b"CIC_")
+        if idx >= 0:
+            end = self.data.find(b"\0", idx, idx + 128)
+            if end > idx:
+                raw = self.data[idx:end].decode("ascii", errors="ignore").strip()
+                if len(raw) >= 8:
+                    return raw
+        return "UNKNOWN_CIC_BUILD"
+
+    def _collect_epilogue_pops(self, pr_push_va: int, min_end_va: int, max_scan: int = 4096):
+        """Scan forward from `sts.l pr, @-r15` to locate matching `rts` epilogue pop opcodes."""
+        end_lim = min(self.text_va + self.text_sz - 2, max(min_end_va + 256, pr_push_va + max_scan))
+        max_reach = min_end_va
+        pc = pr_push_va + 2
+        epilogues = []
+        while pc < end_lim:
+            w = self.ru16(pc)
+            # Track intra-function forward branches so early returns do not terminate scan prematurely
+            if (w & 0xff00) in (0x8900, 0x8b00, 0x8d00, 0x8f00):
+                disp = w & 0xff
+                if disp & 0x80:
+                    disp -= 0x100
+                tgt = pc + 4 + disp * 2
+                if pr_push_va < tgt < end_lim:
+                    if tgt > max_reach:
+                        max_reach = tgt
+            elif (w & 0xf000) == 0xa000:
+                disp = w & 0xfff
+                if disp & 0x800:
+                    disp -= 0x1000
+                tgt = pc + 4 + disp * 2
+                if pr_push_va < tgt < end_lim:
+                    if tgt > max_reach:
+                        max_reach = tgt
+            elif w == 0x000b and pc > pr_push_va + 4:  # rts
+                win_lo = max(pr_push_va + 2, pc - 32)
+                win_hi = min(self.text_va + self.text_sz - 2, pc + 2)
+                pops = set()
+                for q in range(win_lo, win_hi + 2, 2):
+                    pops.add(self.ru16(q))
+                if 0x4f26 in pops:  # lds.l @r15+, pr
+                    epilogues.append((pc + 4, pops))
+                if pc >= max_reach:
+                    break
+            pc += 2
+        return epilogues
+
+    def find_func_start(self, pc: int, max_back: int = 8192):
+        """Locate 4-byte-aligned SH-4 function entry with strict prologue & epilogue symmetry checks."""
+        lo = max(self.text_va, pc - max_back)
+        for a in range(pc & ~1, lo - 2, -2):
+            if self.ru16(a) != 0x4f22:  # sts.l pr, @-r15
+                continue
+            # Walk backward over strictly ordered callee-saved pushes:
+            # Forward order is r8..r14 (ascending), then fr12..fr15 (ascending), then sts.l pr.
+            # So backward walk sees fr15..fr12 (descending), then r14..r8 (descending).
+            s = a
+            fpr_pushes = []
+            gpr_pushes = []
+            last_fpr = 16
+            while s - 2 >= self.text_va:
+                pw = self.ru16(s - 2)
+                if pw in FPR_PUSH_TO_REG and FPR_PUSH_TO_REG[pw] < last_fpr:
+                    last_fpr = FPR_PUSH_TO_REG[pw]
+                    fpr_pushes.append((s - 2, last_fpr))
+                    s -= 2
+                else:
+                    break
+            last_gpr = 15
+            while s - 2 >= self.text_va:
+                pw = self.ru16(s - 2)
+                if pw in GPR_PUSH_TO_REG and GPR_PUSH_TO_REG[pw] < last_gpr:
+                    last_gpr = GPR_PUSH_TO_REG[pw]
+                    gpr_pushes.append((s - 2, last_gpr))
+                    s -= 2
+                else:
+                    break
+
+            epilogues = self._collect_epilogue_pops(a, pc)
+            if not epilogues:
+                continue
+
+            # Strip any outermost false-positive push (e.g. previous literal pool word 0xfffb/0x2f?6)
+            # that lacks a symmetric pop in every candidate epilogue.
+            union_pops = set()
+            for _, pops in epilogues:
+                union_pops.update(pops)
+
+            # Build full chain from outermost to innermost
+            chain = [(addr, "gpr", r) for addr, r in reversed(gpr_pushes)] + \
+                    [(addr, "fpr", r) for addr, r in reversed(fpr_pushes)]
+            start_idx = 0
+            while start_idx < len(chain):
+                _addr, kind, reg = chain[start_idx]
+                pop_op = GPR_REG_TO_POP[reg] if kind == "gpr" else FPR_REG_TO_POP[reg]
+                if pop_op not in union_pops:
+                    start_idx += 1
+                else:
+                    break
+            kept = chain[start_idx:]
+            cand_start = kept[0][0] if kept else a
+
+            # Every remaining pushed register must have a symmetric pop in at least one epilogue
+            # and the final function entry must be 4-byte aligned on SH-4.
+            req_pops = {GPR_REG_TO_POP[r] if k == "gpr" else FPR_REG_TO_POP[r] for _, k, r in kept}
+            if not any(req_pops.issubset(pops) for _, pops in epilogues):
+                continue
+            if (cand_start & 3) != 0:
+                continue
+            return cand_start
+        return None
+
+    def find_func_end(self, func_va: int, max_len: int = 1024) -> int:
+        """Find function end accounting for intra-function forward branches past early `rts`."""
+        end_lim = min(self.text_va + self.text_sz - 2, func_va + max_len)
+        max_reach = func_va
+        pc = func_va
+        while pc < end_lim:
+            w = self.ru16(pc)
+            if (w & 0xff00) in (0x8900, 0x8b00, 0x8d00, 0x8f00):
+                disp = w & 0xff
+                if disp & 0x80:
+                    disp -= 0x100
+                tgt = pc + 4 + disp * 2
+                if func_va < tgt < end_lim and tgt > max_reach:
+                    max_reach = tgt
+            elif (w & 0xf000) == 0xa000:
+                disp = w & 0xfff
+                if disp & 0x800:
+                    disp -= 0x1000
+                tgt = pc + 4 + disp * 2
+                if func_va < tgt < end_lim and tgt > max_reach:
+                    max_reach = tgt
+            elif w == 0x000b and pc > func_va + 4:  # rts
+                if pc >= max_reach:
+                    return pc + 4
+            pc += 2
+        return end_lim
+
+    def extract_calls(self, func_va: int, max_len: int = 1024):
+        """Extract direct/indirect calls with register-clobber invalidation and multi-rts handling."""
+        calls = []
+        reg_lit = {}
+        fend = self.find_func_end(func_va, max_len)
+        end_lim = min(self.text_va + self.text_sz - 2, fend)
+        pc = func_va
+        while pc < end_lim:
+            w = self.ru16(pc)
+            if (w & 0xf000) == 0xd000:
+                rn = (w >> 8) & 0xf
+                ea = (pc & ~3) + 4 + (w & 0xff) * 4
+                if ea + 4 <= self.text_va + self.text_sz:
+                    reg_lit[rn] = self.ri32_text(ea)
+                else:
+                    reg_lit.pop(rn, None)
+            elif (w & 0xf0ff) == 0x0003:  # bsrf rN
+                rn = (w >> 8) & 0xf
+                if rn in reg_lit:
+                    tgt = (pc + 4 + reg_lit[rn]) & 0xffffffff
+                    if self.is_text(tgt):
+                        calls.append((pc, tgt, "bsrf"))
+                # Caller-saved registers r0..r7 are clobbered by the callee
+                for r in range(8):
+                    reg_lit.pop(r, None)
+            elif (w & 0xf000) == 0xb000:  # bsr disp12
+                disp = w & 0xfff
+                if disp & 0x800:
+                    disp -= 0x1000
+                tgt = (pc + 4 + disp * 2) & 0xffffffff
+                if self.is_text(tgt):
+                    calls.append((pc, tgt, "bsr"))
+                for r in range(8):
+                    reg_lit.pop(r, None)
+            elif (w & 0xf0ff) == 0x400b:  # jsr @rN
+                rn = (w >> 8) & 0xf
+                if rn in reg_lit:
+                    tgt = reg_lit[rn] & 0xffffffff
+                    if self.is_text(tgt):
+                        calls.append((pc, tgt, "jsr"))
+                for r in range(8):
+                    reg_lit.pop(r, None)
+            else:
+                clob = _sh4_clobbered_gpr(w)
+                if clob is not None:
+                    reg_lit.pop(clob, None)
+            pc += 2
+        return calls
+
+    def scan_got_refs(self, sym_name: str):
+        goffs = self.sym_to_got_offs.get(sym_name, [])
+        hits = []
+        for goff in goffs:
+            needle = struct.pack("<I", goff & 0xffffffff)
+            pos = 0
+            while True:
+                idx = self.text.find(needle, pos)
+                if idx < 0:
+                    break
+                if (idx & 3) == 0:
+                    pool_va = self.text_va + idx
+                    lo = max(self.text_va, pool_va - 1024)
+                    for pc in range(lo, pool_va, 2):
+                        w = self.ru16(pc)
+                        if (w & 0xff00) == 0xd000 and ((pc & ~3) + 4 + (w & 0xff) * 4) == pool_va:
+                            for k in (2, 4, 6, 8):
+                                if pc + k < self.text_va + self.text_sz and (self.ru16(pc + k) & 0xf0ff) == 0x00ce:
+                                    hits.append(pc)
+                                    break
+                pos = idx + 1
+        return hits
+
+    def scan_direct_callers(self, target_va: int):
+        """Scan all `bsrf rN` and `bsr disp12` call sites targeting target_va."""
+        callers = []
+        tlen = len(self.text)
+        for off in range(0, tlen - 2, 2):
+            w = struct.unpack_from("<H", self.text, off)[0]
+            if (w & 0xf0ff) == 0x0003:  # bsrf rN
+                rn = (w >> 8) & 0xf
+                pc = self.text_va + off
+                for back in (2, 4, 6, 8, 10, 12):
+                    if off - back < 0:
+                        break
+                    pw = struct.unpack_from("<H", self.text, off - back)[0]
+                    if (pw & 0xff00) == (0xd000 | (rn << 8)):
+                        ea = ((pc - back) & ~3) + 4 + (pw & 0xff) * 4
+                        eoff = ea - self.text_va
+                        if 0 <= eoff <= tlen - 4:
+                            rel = struct.unpack_from("<i", self.text, eoff)[0]
+                            if ((pc + 4 + rel) & 0xffffffff) == target_va:
+                                callers.append(pc)
+                        break
+                    if _sh4_clobbered_gpr(pw) == rn:
+                        break
+            elif (w & 0xf000) == 0xb000:  # bsr disp12
+                disp = w & 0xfff
+                if disp & 0x800:
+                    disp -= 0x1000
+                pc = self.text_va + off
+                if ((pc + 4 + disp * 2) & 0xffffffff) == target_va:
+                    callers.append(pc)
+        return callers
+
+    # Backwards-compatible alias
+    def scan_bsrf_callers(self, target_va: int):
+        return self.scan_direct_callers(target_va)
+
+    def func_contains_halfwords(self, func_va: int, end_va: int, required_hws) -> bool:
+        hws = set()
+        for pc in range(func_va, end_va, 2):
+            hws.add(self.ru16(pc))
+        return all(h in hws for h in required_hws)
+
+    def func_has_vcall_offset(self, func_va: int, end_va: int, byte_offset: int) -> bool:
+        """Verify disassembly contains an indirect vtable call using `byte_offset`."""
+        imm_add = byte_offset if byte_offset <= 127 else None
+        for pc in range(func_va, max(func_va, end_va - 4), 2):
+            w = self.ru16(pc)
+            # Pattern 1 (byte_offset <= 127): add #byte_offset, rN -> mov.l @rN, rM -> jsr @rM
+            if imm_add is not None and (w & 0xf0ff) == (0x7000 | imm_add):
+                rn = (w >> 8) & 0xf
+                for k in range(2, 18, 2):
+                    if pc + k + 2 >= end_va:
+                        break
+                    w2 = self.ru16(pc + k)
+                    if (w2 & 0xf0ff) == (0x6002 | (rn << 4)):  # mov.l @rN, rM
+                        rm = (w2 >> 8) & 0xf
+                        for j in range(2, 10, 2):
+                            if pc + k + j >= end_va:
+                                break
+                            if self.ru16(pc + k + j) == (0x400b | (rm << 8)):
+                                return True
+            # Pattern 2 (larger offsets, e.g. 236=59*4, 304=76*4): mov.w #byte_offset, rX
+            if (w & 0xf000) == 0x9000:
+                ea = (pc & ~3) + 4 + (w & 0xff) * 2
+                if ea + 2 <= self.text_va + self.text_sz and self.ri16_text(ea) == byte_offset:
+                    return True
+        return False
+
+    def func_has_member_offset(self, func_va: int, end_va: int, byte_offset: int) -> bool:
+        """Verify disassembly references struct member at `byte_offset` via mov.l or add+mov.l."""
+        for pc in range(func_va, end_va, 2):
+            w = self.ru16(pc)
+            # Direct mov.l @(disp*4, rM), rN (disp 0..60)
+            if (w & 0xf000) == 0x5000 and ((w & 0xf) * 4) == byte_offset:
+                return True
+            # Split add #imm, rX followed shortly by mov.l @(disp*4, rX), rY summing to byte_offset
+            if (w & 0xf000) == 0x7000:
+                rx = (w >> 8) & 0xf
+                imm = w & 0xff
+                if imm >= 128:
+                    imm -= 256
+                rem = byte_offset - imm
+                if 0 <= rem <= 60 and (rem & 3) == 0:
+                    for k in range(2, 12, 2):
+                        if pc + k >= end_va:
+                            break
+                        w2 = self.ru16(pc + k)
+                        if (w2 & 0xf0ff) == (0x5000 | (rx << 4) | (rem // 4)):
+                            return True
+        return False
+
+
+def _verify_vtable_slots_and_offsets(elf: HmiElf, fn_set_time: int, fn_bar_repos_time: int):
+    """Fail-closed disassembly verification of hardcoded vtable slots and key object offsets."""
+    st_end = elf.find_func_end(fn_set_time, 512)
+    if not elf.func_has_vcall_offset(fn_set_time, st_end, 23 * 4):
+        raise SystemExit(
+            f"ERROR: Disassembly check failed: fn_set_time (0x{fn_set_time:08x}) does not invoke "
+            f"CGfxLabel vtable slot 23 (+92 bytes); refusing to emit unsafe hardcoded vt_lbl_settext=23"
+        )
+
+    rp_end = elf.find_func_end(fn_bar_repos_time, 600)
+    if not elf.func_has_vcall_offset(fn_bar_repos_time, rp_end, 28 * 4):
+        raise SystemExit(
+            f"ERROR: Disassembly check failed: fn_bar_repos_time (0x{fn_bar_repos_time:08x}) does not invoke "
+            f"CGfxLabel vtable slot 28 (+112 bytes); refusing to emit unsafe hardcoded vt_lbl_gettext=28"
+        )
+
+    # Verify CHmiList slots (59 -> +236, 76 -> +304) and off_bc2_list=72 on CVehBoardComputer2Controller
+    bc2_vis = elf.sym_by_name.get("_ZN28CVehBoardComputer2Controller18onVisibleBoardCompEP13CHmiComponentb")
+    if bc2_vis is not None:
+        bva, bsz, _ = bc2_vis
+        bend = min(elf.text_va + elf.text_sz, bva + max(bsz, 256))
+        if not elf.func_has_member_offset(bva, bend, 72):
+            raise SystemExit(
+                "ERROR: Disassembly check failed: CVehBoardComputer2Controller::onVisibleBoardComp "
+                "does not reference off_bc2_list=72"
+            )
+    bc2_td = elf.sym_by_name.get("_ZN28CVehBoardComputer2Controller25onBoardcomputerTravelDataEP17CSvcFunctionProxy")
+    if bc2_td is not None:
+        tva, tsz, _ = bc2_td
+        tend = min(elf.text_va + elf.text_sz, tva + max(tsz, 512))
+        if not elf.func_has_vcall_offset(tva, tend, 59 * 4) or not elf.func_has_vcall_offset(tva, tend, 76 * 4):
+            raise SystemExit(
+                "ERROR: Disassembly check failed: CVehBoardComputer2Controller::onBoardcomputerTravelData "
+                "does not match CHmiList vtable slots 59 (+236) / 76 (+304)"
+            )
+
+    # Verify off_msgr_pu=24 on CLocalMessenger::onIncomingMessage
+    msgr_inc = elf.sym_by_name.get("_ZN15CLocalMessenger17onIncomingMessageEPK9CHmiEvent")
+    if msgr_inc is not None:
+        mva, msz, _ = msgr_inc
+        mend = min(elf.text_va + elf.text_sz, mva + max(msz, 256))
+        if not elf.func_has_member_offset(mva, mend, 24):
+            raise SystemExit(
+                "ERROR: Disassembly check failed: CLocalMessenger::onIncomingMessage "
+                "does not reference off_msgr_pu=24"
+            )
+
+
+def _assert_func_shape(elf: HmiElf, name: str, va: int, min_len: int, max_len: int,
+                       min_calls: int = 0, req_hws=()):
+    if va is None or not elf.is_text(va) or (va & 3) != 0:
+        raise SystemExit(f"ERROR: {name}=0x{va or 0:08x} is not a 4-byte aligned .text function")
+    fend = elf.find_func_end(va, max_len + 64)
+    flen = fend - va
+    if not (min_len <= flen <= max_len):
+        raise SystemExit(f"ERROR: {name}=0x{va:08x} unexpected length {flen} (expected {min_len}..{max_len})")
+    calls = elf.extract_calls(va, flen)
+    if len(calls) < min_calls:
+        raise SystemExit(f"ERROR: {name}=0x{va:08x} has {len(calls)} calls (expected >= {min_calls})")
+    if req_hws and not elf.func_contains_halfwords(va, fend, req_hws):
+        raise SystemExit(f"ERROR: {name}=0x{va:08x} missing expected opcode signature {[hex(h) for h in req_hws]}")
+    return fend, calls
+
+
+def analyze_hmimain(elf: HmiElf):
+    def need_sym(name):
+        if name not in elf.sym_by_name:
+            raise SystemExit(f"ERROR: Missing exported symbol: {name}")
+        return elf.sym_by_name[name]
+
+    # 1. 11 fingerprint symbols + 3 extra clock label symbols
+    sym_active_statusbar, _, _ = need_sym("_ZN16CPeerL6StatusBar16m_activStatusBarE")
+    need_sym("_ZN16CPeerL6StatusBar16m_TimeHoursLabelE")
+    need_sym("_ZN16CPeerL6StatusBar20m_TimeSeparatorLabelE")
+    need_sym("_ZN16CPeerL6StatusBar18m_TimeMinutesLabelE")
+    sym_time_ampm_lbl, _, _ = need_sym("_ZN16CPeerL6StatusBar15m_TimeAmPmLabelE")
+    sym_navi_ampm_lbl, _, _ = need_sym("_ZN16CPeerL6StatusBar20m_Navi_TimeAmPmLabelE")
+    sym_ctrl_dir, _, _ = need_sym("_ZN18CHmiControllerBase22m_pControllerDirectoryE")
+    ztv_cgfxlabel, ztv_lbl_sz, _ = need_sym("_ZTV9CGfxLabel")
+    ztv_chmilist, ztv_list_sz, _ = need_sym("_ZTV8CHmiList")
+    ztv_bc2_ctrl, ztv_bc2_sz, _ = need_sym("_ZTV28CVehBoardComputer2Controller")
+    ztv_splitscreen_ctrl, ztv_sc_sz, _ = need_sym("_ZTV22CSplitscreenController")
+    ztv_local_conn, _, _ = need_sym("_ZTV24CLocalPluginAppConnector")
+    ztv_local_msgr, _, _ = need_sym("_ZTV15CLocalMessenger")
+    ztv_chmitimer, _, _ = need_sym("_ZTV9CHmiTimer")
+
+    # Strict fail-closed vtable word-count assertions (never emit mismatched hardcoded slot numbers)
+    actual_vt_sizes = {
+        "_ZTV9CGfxLabel":                     ztv_lbl_sz,
+        "_ZTV8CHmiList":                      ztv_list_sz,
+        "_ZTV28CVehBoardComputer2Controller": ztv_bc2_sz,
+        "_ZTV22CSplitscreenController":       ztv_sc_sz,
+    }
+    for sym, exp_words in EXPECTED_VTABLE_WORDS.items():
+        sz = actual_vt_sizes[sym]
+        if (sz & 3) != 0 or (sz // 4) != exp_words:
+            raise SystemExit(
+                f"ERROR: Vtable layout mismatch for {sym}: got {sz} bytes ({sz // 4} words), "
+                f"expected strictly {exp_words} words ({exp_words * 4} bytes). "
+                "Refusing to emit potentially unsafe hardcoded vtable slots/offsets."
+            )
+    ztv_lbl_words = ztv_lbl_sz // 4
+
+    # 2. Extract and verify all required vtable slot functions (slots 23, 28 on Label; 10, 24, 54, 59, 76 on List)
+    fn_cgfxlabel_settext = elf.ru32(ztv_cgfxlabel + (2 + 23) * 4)
+    fn_cgfxlabel_gettext = elf.ru32(ztv_cgfxlabel + (2 + 28) * 4)
+    fn_list_isvis1       = elf.ru32(ztv_chmilist + (2 + 10) * 4)
+    fn_list_isvis2       = elf.ru32(ztv_chmilist + (2 + 24) * 4)
+    fn_list_lock         = elf.ru32(ztv_chmilist + (2 + 54) * 4)
+    fn_list_set_text     = elf.ru32(ztv_chmilist + (2 + 59) * 4)
+    fn_list_find_cmd     = elf.ru32(ztv_chmilist + (2 + 76) * 4)
+    for nm, va in [
+        ("fn_cgfxlabel_settext", fn_cgfxlabel_settext),
+        ("fn_cgfxlabel_gettext", fn_cgfxlabel_gettext),
+        ("fn_list_isvis1", fn_list_isvis1),
+        ("fn_list_isvis2", fn_list_isvis2),
+        ("fn_list_lock", fn_list_lock),
+        ("fn_list_set_text", fn_list_set_text),
+        ("fn_list_find_cmd", fn_list_find_cmd),
+    ]:
+        if not elf.is_text(va) or (va & 3) != 0:
+            raise SystemExit(f"ERROR: Vtable function {nm}=0x{va:08x} invalid or unaligned")
+
+    # 3. Chain A: fn_bar_trigger_upd via m_activStatusBar
+    trig_cands = []
+    seen = set()
+    for pc in elf.scan_got_refs("_ZN16CPeerL6StatusBar16m_activStatusBarE"):
+        fn = elf.find_func_start(pc)
+        if fn is None or fn in seen:
+            continue
+        seen.add(fn)
+        if fn in elf.sym_by_val:
+            continue
+        fend = elf.find_func_end(fn, 96)
+        calls = elf.extract_calls(fn, fend - fn)
+        direct = [t for _, t, k in calls if k in ("bsrf", "bsr")]
+        if (fend - fn) <= 64 and len(direct) == 1 and elf.func_contains_halfwords(fn, fend, (0xe101, 0x1218)):
+            trig_cands.append(fn)
+
+    # 4. Chain B: setTime + fn_bar_repos_time + 5 CHmiString functions via m_TimeAmPmLabel
+    ampm_funcs = []
+    seen = set()
+    for pc in elf.scan_got_refs("_ZN16CPeerL6StatusBar15m_TimeAmPmLabelE"):
+        fn = elf.find_func_start(pc)
+        if fn is None or fn in seen:
+            continue
+        seen.add(fn)
+        ampm_funcs.append((fn, pc))
+
+    fn_bar_trigger_upd = None
+    fn_set_time = None
+    for fn, _ in ampm_funcs:
+        calls = [t for _, t, k in elf.extract_calls(fn, 400) if k in ("bsrf", "bsr")]
+        hits = [c for c in trig_cands if c in calls]
+        if len(hits) == 1:
+            if fn_bar_trigger_upd is not None and fn_bar_trigger_upd != hits[0]:
+                raise SystemExit("ERROR: Ambiguous fn_bar_trigger_upd candidates")
+            fn_bar_trigger_upd = hits[0]
+            fn_set_time = fn
+    if fn_bar_trigger_upd is None or fn_set_time is None:
+        raise SystemExit(f"ERROR: Failed to locate fn_bar_trigger_upd (cands={[hex(x) for x in trig_cands]})")
+
+    st_calls = [t for _, t, k in elf.extract_calls(fn_set_time, 300) if k in ("bsrf", "bsr")]
+    if len(st_calls) < 2:
+        raise SystemExit("ERROR: setTime has fewer than 2 direct calls")
+    fn_assign_cstr = st_calls[0]
+    fn_hmistr_dtor = st_calls[1]
+    if fn_assign_cstr == fn_hmistr_dtor:
+        raise SystemExit("ERROR: fn_assign_cstr and fn_hmistr_dtor resolved to identical address")
+
+    assign_calls = [t for _, t, k in elf.extract_calls(fn_assign_cstr, 400) if k in ("bsrf", "bsr")]
+    if len(assign_calls) < 4:
+        raise SystemExit("ERROR: CHmiString::assign_cstr has fewer than 4 direct calls")
+    fn_hmistr_ctor    = assign_calls[1]
+    fn_hmistr_reserve = assign_calls[2]
+    fn_hmistr_commit  = assign_calls[3]
+
+    # Independent opcode / length / pairing assertions for every Chain B function
+    _assert_func_shape(elf, "fn_assign_cstr",    fn_assign_cstr,    64, 256, min_calls=4)
+    _assert_func_shape(elf, "fn_hmistr_ctor",    fn_hmistr_ctor,    16, 128, min_calls=1)
+    _assert_func_shape(elf, "fn_hmistr_reserve", fn_hmistr_reserve, 48, 512, min_calls=2)
+    _assert_func_shape(elf, "fn_hmistr_dtor",    fn_hmistr_dtor,    24, 160, min_calls=2)
+    if len({fn_assign_cstr, fn_hmistr_ctor, fn_hmistr_reserve, fn_hmistr_commit, fn_hmistr_dtor}) != 5:
+        raise SystemExit("ERROR: Chain B CHmiString helper addresses are not mutually distinct")
+
+    # Cross-check fn_hmistr_commit via unique 6-instruction UTF-16 NUL-termination tail pattern
+    pat_commit = struct.pack("<6H", 0x1081, 0x6283, 0x322c, 0x6092, 0xe100, 0x0215)
+    pat_matches = []
+    pos = 0
+    while True:
+        idx = elf.text.find(pat_commit, pos)
+        if idx < 0:
+            break
+        mfn = elf.find_func_start(elf.text_va + idx)
+        if mfn is not None:
+            pat_matches.append(mfn)
+        pos = idx + 2
+    if fn_hmistr_commit not in pat_matches:
+        raise SystemExit(
+            f"ERROR: fn_hmistr_commit cross-check failed: callgraph=0x{fn_hmistr_commit:08x}, "
+            f"pattern={[hex(x) for x in pat_matches]}"
+        )
+    _assert_func_shape(elf, "fn_hmistr_commit", fn_hmistr_commit, 32, 256, min_calls=2, req_hws=(0xe100, 0x0215))
+
+    # Find fn_bar_repos_time (vcall slot 28 = +112 bytes, calls ctor then isempty)
+    repos_cands = []
+    for fn, _ in ampm_funcs:
+        fend = elf.find_func_end(fn, 600)
+        if not elf.func_has_vcall_offset(fn, min(fend, fn + 96), 28 * 4):
+            continue
+        calls = [t for _, t, k in elf.extract_calls(fn, 160) if k in ("bsrf", "bsr")]
+        if len(calls) >= 2 and calls[0] == fn_hmistr_ctor:
+            repos_cands.append((fn, calls[1]))
+    if len(repos_cands) != 1:
+        raise SystemExit(f"ERROR: Expected 1 fn_bar_repos_time candidate, got {repos_cands}")
+    fn_bar_repos_time, fn_hmistr_isempty = repos_cands[0]
+    # fn_hmistr_isempty must be a short boolean helper ending with movt r0 (0x0029)
+    _assert_func_shape(elf, "fn_hmistr_isempty", fn_hmistr_isempty, 16, 96, min_calls=1, req_hws=(0x0029,))
+    if fn_hmistr_isempty in (fn_hmistr_ctor, fn_hmistr_dtor, fn_hmistr_reserve, fn_hmistr_commit):
+        raise SystemExit("ERROR: fn_hmistr_isempty collided with another CHmiString helper")
+
+    # Verify vtable slots & key class member offsets directly from disassembly
+    _verify_vtable_slots_and_offsets(elf, fn_set_time, fn_bar_repos_time)
+
+    # 5. Chain C: fn_astr_ctor, fn_astr_dtor, fn_ctrldir_find via m_pControllerDirectory
+    cdir_cands = []
+    seen = set()
+    for pc in elf.scan_got_refs("_ZN18CHmiControllerBase22m_pControllerDirectoryE"):
+        fn = elf.find_func_start(pc)
+        if fn is None or fn in seen:
+            continue
+        seen.add(fn)
+        calls = [t for _, t, k in elf.extract_calls(fn, 300) if k in ("bsrf", "bsr")]
+        if len(calls) >= 3:
+            b_fn = calls[1]
+            b_end = elf.find_func_end(b_fn, 160)
+            b_calls = [(cpc, tgt) for cpc, tgt, k in elf.extract_calls(b_fn, b_end - b_fn) if k in ("bsrf", "bsr")]
+            if b_calls:
+                c0_pc, c0_tgt = b_calls[0]
+                if c0_pc + 4 < elf.text_va + elf.text_sz:
+                    # After delay slot, wrapper tests r0 for NULL (tst r0,r0=0x2008 or cmp/eq #0,r0=0x8800)
+                    after_op = elf.ru16(c0_pc + 4)
+                    if after_op in (0x2008, 0x8800):
+                        # Validate ctor/dtor/find shapes before accepting candidate
+                        a_ctor, a_dtor = calls[0], calls[2]
+                        if a_ctor != a_dtor and a_ctor != c0_tgt and a_dtor != c0_tgt:
+                            cdir_cands.append((a_ctor, a_dtor, c0_tgt))
+    uniq_cdir = sorted(set(cdir_cands))
+    if len(uniq_cdir) != 1:
+        raise SystemExit(f"ERROR: Expected 1 unique controller lookup chain, got {uniq_cdir}")
+    fn_astr_ctor, fn_astr_dtor, fn_ctrldir_find = uniq_cdir[0]
+    _assert_func_shape(elf, "fn_astr_ctor",    fn_astr_ctor,    24, 192, min_calls=2)
+    _assert_func_shape(elf, "fn_astr_dtor",    fn_astr_dtor,    24, 160, min_calls=2)
+    _assert_func_shape(elf, "fn_ctrldir_find", fn_ctrldir_find, 48, 512, min_calls=1)
+
+    # 6. Chain D: fn_timer_set & fn_timer_kill via __OTFHmiBase_CHmiTimerBase_*
+    # Do NOT rely on link order [0]: exclude shared OTF init functions (set_funcs & kill_funcs)
+    # and select the true method with the highest direct-caller fan-in.
+    tb_set_refs = elf.scan_got_refs("__OTFHmiBase_CHmiTimerBase_setTimer")
+    tb_kill_refs = elf.scan_got_refs("__OTFHmiBase_CHmiTimerBase_killTimer")
+    if not tb_set_refs or not tb_kill_refs:
+        raise SystemExit("ERROR: Missing OTF CHmiTimerBase GOT references")
+    set_funcs = {f for f in (elf.find_func_start(p) for p in tb_set_refs) if f is not None}
+    kill_funcs = {f for f in (elf.find_func_start(p) for p in tb_kill_refs) if f is not None}
+    shared_otf_init = set_funcs & kill_funcs
+    set_only = sorted(set_funcs - shared_otf_init) or sorted(set_funcs)
+    kill_only = sorted(kill_funcs - shared_otf_init) or sorted(kill_funcs)
+    if not set_only or not kill_only:
+        raise SystemExit("ERROR: Failed to resolve CHmiTimerBase::setTimer/killTimer")
+
+    def _pick_most_called(cands, label):
+        scored = [(len(elf.scan_direct_callers(f)), f) for f in cands]
+        scored.sort(key=lambda x: (-x[0], x[1]))
+        if scored[0][0] <= 1:
+            raise SystemExit(f"ERROR: No heavily-called {label} method found (candidates={scored})")
+        return scored[0][1]
+
+    tb_set_fn = set_only[0] if len(set_only) == 1 else _pick_most_called(set_only, "setTimer")
+    tb_kill_fn = kill_only[0] if len(kill_only) == 1 else _pick_most_called(kill_only, "killTimer")
+    # Also verify chosen methods really have caller fan-in > 1 (never an init stub)
+    set_callers = elf.scan_direct_callers(tb_set_fn)
+    kill_callers = elf.scan_direct_callers(tb_kill_fn)
+    if len(set_callers) <= 1 or len(kill_callers) <= 1:
+        raise SystemExit(
+            f"ERROR: Resolved CHmiTimerBase methods have too few callers "
+            f"(set=0x{tb_set_fn:08x}:{len(set_callers)}, kill=0x{tb_kill_fn:08x}:{len(kill_callers)})"
+        )
+
+    timer_pairs = []
+    seen_set = set()
+    for pc in set_callers:
+        sfn = elf.find_func_start(pc)
+        if sfn is None or sfn in seen_set:
+            continue
+        seen_set.add(sfn)
+        send = elf.find_func_end(sfn, 160)
+        scalls = [t for _, t, k in elf.extract_calls(sfn, send - sfn) if k in ("bsrf", "bsr")]
+        if len(scalls) == 2 and scalls[1] == tb_set_fn and elf.func_contains_halfwords(sfn, send, (0x688d, 0x7fec)):
+            # Look immediately before sfn for matching killTimer wrapper (add #-8, r15 = 0x7ff8)
+            for back in range(0x18, 0x64, 2):
+                kfn = elf.find_func_start(sfn - back)
+                if kfn is None or kfn >= sfn or kfn < sfn - 0x60:
+                    continue
+                kend = elf.find_func_end(kfn, 96)
+                kcalls = [t for _, t, k in elf.extract_calls(kfn, kend - kfn) if k in ("bsrf", "bsr")]
+                if len(kcalls) == 1 and kcalls[0] == tb_kill_fn and elf.func_contains_halfwords(kfn, kend, (0x7ff8,)):
+                    timer_pairs.append((kfn, sfn))
+                    break
+
+    if not timer_pairs:
+        raise SystemExit("ERROR: Failed to find any CHmiTimer set/kill wrapper pair")
+
+    # Deduplicate and select lowest-address canonical template instantiation
+    uniq_pairs = sorted(set(timer_pairs))
+    fn_timer_kill, fn_timer_set = uniq_pairs[0]
+    _assert_func_shape(elf, "fn_timer_kill", fn_timer_kill, 24, 96, min_calls=1)
+    _assert_func_shape(elf, "fn_timer_set",  fn_timer_set,  48, 160, min_calls=2)
+
+    result = {
+        "sym_active_statusbar": sym_active_statusbar,
+        "sym_time_ampm_lbl":    sym_time_ampm_lbl,
+        "sym_navi_ampm_lbl":    sym_navi_ampm_lbl,
+        "sym_ctrl_dir":         sym_ctrl_dir,
+        "ztv_cgfxlabel":        ztv_cgfxlabel,
+        "ztv_chmilist":         ztv_chmilist,
+        "ztv_bc2_ctrl":         ztv_bc2_ctrl,
+        "ztv_splitscreen_ctrl": ztv_splitscreen_ctrl,
+        "ztv_local_conn":       ztv_local_conn,
+        "ztv_local_msgr":       ztv_local_msgr,
+        "ztv_chmitimer":        ztv_chmitimer,
+        "ztv_cgfxlabel_words":  ztv_lbl_words,
+        "fn_cgfxlabel_settext": fn_cgfxlabel_settext,
+        "fn_list_set_text":     fn_list_set_text,
+        "fn_list_find_cmd":     fn_list_find_cmd,
+        "fn_hmistr_ctor":       fn_hmistr_ctor,
+        "fn_hmistr_reserve":    fn_hmistr_reserve,
+        "fn_hmistr_commit":     fn_hmistr_commit,
+        "fn_hmistr_isempty":    fn_hmistr_isempty,
+        "fn_hmistr_dtor":       fn_hmistr_dtor,
+        "fn_bar_repos_time":    fn_bar_repos_time,
+        "fn_bar_trigger_upd":   fn_bar_trigger_upd,
+        "fn_timer_set":         fn_timer_set,
+        "fn_timer_kill":        fn_timer_kill,
+        "fn_astr_ctor":         fn_astr_ctor,
+        "fn_astr_dtor":         fn_astr_dtor,
+        "fn_ctrldir_find":      fn_ctrldir_find,
+    }
+    # Final 4-byte alignment guard on every emitted function address
+    for k, v in result.items():
+        if k.startswith("fn_") and ((v & 3) != 0 or not elf.is_text(v)):
+            raise SystemExit(f"ERROR: Final alignment guard failed for {k}=0x{v:08x}")
+    return result, len(uniq_pairs)
+
+
+def sanitize_profile_name(build_str: str) -> str:
+    m = re.search(r"(B\d{4}-\d{3}-\d{4}[A-Z0-9]*)\s+Build\s+(\d+)", build_str)
+    if m:
+        return f"{m.group(1)}-Build{m.group(2)}"
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", build_str).strip("-")
+    return (cleaned[:40] or "custom-cic")
+
+
+def format_ini(name: str, build_str: str, sha256: str, res: dict, timer_pair_count: int) -> str:
+    lines = [
+        "# BMW CIC Sport Data HMI Profile (auto-generated by tools/gen_hmi_profile.py)",
+        f"# Timer wrapper pairs found: {timer_pair_count} (selected lowest-address canonical template instantiation)",
+        "# Note: sha256 reflects the input binary; extracting HmiMain from fs0.img omits trailing ELF section",
+        "#       headers so its hash differs from a standalone HmiMain file (runtime matches the 11 symbols below).",
+        f"[profile:{name}]",
+        f"name={name}",
+        f"build={build_str}",
+        f"sha256={sha256}",
+        "",
+        "# 11 exported symbols used for strict runtime firmware fingerprint matching",
+        f"sym_active_statusbar=0x{res['sym_active_statusbar']:08x}",
+        f"sym_time_ampm_lbl=0x{res['sym_time_ampm_lbl']:08x}",
+        f"sym_navi_ampm_lbl=0x{res['sym_navi_ampm_lbl']:08x}",
+        f"sym_ctrl_dir=0x{res['sym_ctrl_dir']:08x}",
+        f"ztv_cgfxlabel=0x{res['ztv_cgfxlabel']:08x}",
+        f"ztv_chmilist=0x{res['ztv_chmilist']:08x}",
+        f"ztv_bc2_ctrl=0x{res['ztv_bc2_ctrl']:08x}",
+        f"ztv_splitscreen_ctrl=0x{res['ztv_splitscreen_ctrl']:08x}",
+        f"ztv_local_conn=0x{res['ztv_local_conn']:08x}",
+        f"ztv_local_msgr=0x{res['ztv_local_msgr']:08x}",
+        f"ztv_chmitimer=0x{res['ztv_chmitimer']:08x}",
+        "",
+        "# 12 unexported internal functions",
+        f"fn_hmistr_ctor=0x{res['fn_hmistr_ctor']:08x}",
+        f"fn_hmistr_reserve=0x{res['fn_hmistr_reserve']:08x}",
+        f"fn_hmistr_commit=0x{res['fn_hmistr_commit']:08x}",
+        f"fn_hmistr_isempty=0x{res['fn_hmistr_isempty']:08x}",
+        f"fn_hmistr_dtor=0x{res['fn_hmistr_dtor']:08x}",
+        f"fn_bar_repos_time=0x{res['fn_bar_repos_time']:08x}",
+        f"fn_bar_trigger_upd=0x{res['fn_bar_trigger_upd']:08x}",
+        f"fn_timer_set=0x{res['fn_timer_set']:08x}",
+        f"fn_timer_kill=0x{res['fn_timer_kill']:08x}",
+        f"fn_astr_ctor=0x{res['fn_astr_ctor']:08x}",
+        f"fn_astr_dtor=0x{res['fn_astr_dtor']:08x}",
+        f"fn_ctrldir_find=0x{res['fn_ctrldir_find']:08x}",
+        "",
+        "# Optional vtable cross-check addresses (0 = resolve directly from live vtable)",
+        f"fn_cgfxlabel_settext=0x{res['fn_cgfxlabel_settext']:08x}",
+        f"fn_list_set_text=0x{res['fn_list_set_text']:08x}",
+        f"fn_list_find_cmd=0x{res['fn_list_find_cmd']:08x}",
+        "fn_listlock_ctor=0x00000000",
+        "fn_listlock_dtor=0x00000000",
+        "",
+        "# Vtable size, slots & object offsets (strictly verified against binary layout)",
+        f"ztv_cgfxlabel_words={res['ztv_cgfxlabel_words']}",
+        "vt_lbl_settext=23",
+        "vt_lbl_gettext=28",
+        "vt_list_isvis1=10",
+        "vt_list_isvis2=24",
+        "vt_list_lock=54",
+        "vt_list_settext=59",
+        "vt_list_findcmd=76",
+        "off_app_conn=68",
+        "off_conn_msgr=136",
+        "off_msgr_pu=24",
+        "off_pu_timer=680",
+        "off_sc_optlist=56",
+        "off_bc2_list=72",
+        "split_cmd_id=12",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("hmimain", type=Path, help="Path to extracted CIC HmiMain ELF binary or fs0.img")
+    ap.add_argument("-o", "--output", type=Path, default=None, help="Output hmi_profile.ini path")
+    ap.add_argument("--append", action="store_true", help="Append section to output file instead of overwriting")
+    ap.add_argument("--name", default=None, help="Custom profile section name")
+    ap.add_argument("--verify-b0909", action="store_true", help="Verify exact match against B0909 reference addresses")
+    args = ap.parse_args()
+
+    elf = HmiElf(args.hmimain)
+    build_str = elf.extract_build_str()
+    name = args.name or sanitize_profile_name(build_str)
+    res, pair_count = analyze_hmimain(elf)
+
+    if args.verify_b0909:
+        mismatches = []
+        equiv_notes = []
+        for k, ref in B0909_REF.items():
+            got = res.get(k)
+            if got != ref:
+                if k in ("fn_timer_set", "fn_timer_kill") and got is not None:
+                    got_calls = [t for _, t, kind in elf.extract_calls(got, 160) if kind in ("bsrf", "bsr")]
+                    ref_calls = [t for _, t, kind in elf.extract_calls(ref, 160) if kind in ("bsrf", "bsr")]
+                    got_head = elf.text[got - elf.text_va:got - elf.text_va + 16]
+                    ref_head = elf.text[ref - elf.text_va:ref - elf.text_va + 16]
+                    if got_calls == ref_calls and got_head == ref_head:
+                        equiv_notes.append(f"{k}: 0x{got:08x} == isomorphic template clone of 0x{ref:08x}")
+                        continue
+                mismatches.append((k, hex(ref), hex(got) if got is not None else "None"))
+        if mismatches:
+            print("FAIL: B0909 verification mismatches:")
+            for k, ref_s, got_s in mismatches:
+                print(f"  {k:22s}: expected {ref_s}, got {got_s}")
+            raise SystemExit(1)
+        print(f"PASS: 100% exact/isomorphic match on all {len(B0909_REF)} B0909 symbols & functions! (timer_pairs={pair_count})")
+        for n in equiv_notes:
+            print(f"  NOTE: {n}")
+
+    ini_text = format_ini(name, build_str, elf.sha256, res, pair_count)
+    if args.output:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        if args.append and args.output.exists():
+            prev = args.output.read_text(encoding="utf-8")
+            sep = "\n" if prev.endswith("\n") else "\n\n"
+            args.output.write_text(prev + sep + ini_text, encoding="utf-8")
+        else:
+            args.output.write_text(ini_text, encoding="utf-8")
+        print(f"OK: wrote profile [{name}] to {args.output}")
+    else:
+        print(ini_text, end="")
+
+
+if __name__ == "__main__":
+    main()

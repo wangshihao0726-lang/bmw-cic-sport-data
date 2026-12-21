@@ -1,0 +1,1091 @@
+/*
+ * BMW E92 330i (N52 / MSV80 / GS1912 / KOMBI) 遥测模型、可配置 PID 解析与快照格式化。
+ */
+#include "sdata/telemetry.h"
+#include "sdata/hmi_native_b0909.h"
+#include "sdata/math_u32.h"
+#include "sdata/plat.h"
+#include "sdata/moip_ro.h"
+#include "sdata/statusbar_b0909.h"
+#include <string.h>
+
+static int32_t elapsed_ms(uint32_t now_ms, uint32_t then_ms)
+{
+    return (int32_t)(now_ms - then_ms);
+}
+
+void sdata_telemetry_init(sdata_telemetry_t *t, uint32_t timeout_ms)
+{
+    if (!t) return;
+    memset(t, 0, sizeof(*t));
+    t->timeout_ms = (timeout_ms > 0u) ? timeout_ms : SDATA_DEFAULT_TIMEOUT_MS;
+    t->moip_tester = SDATA_MOIP_DEFAULT_TESTER;
+    sdata_str_copy(t->last_clock, sizeof(t->last_clock), "--:--");
+}
+
+void sdata_telemetry_set_num(sdata_telemetry_t *t, unsigned ch, int32_t value,
+                             uint8_t source, uint32_t now_ms)
+{
+    if (!t || ch >= SDATA_CH_COUNT) return;
+    t->ch[ch].valid = 1;
+    t->ch[ch].source = source;
+    t->ch[ch].value = value;
+    t->ch[ch].updated_ms = now_ms;
+    if (t->ch[ch].updates < 99999999u) ++t->ch[ch].updates;
+}
+
+void sdata_telemetry_set_gear(sdata_telemetry_t *t, const char *gear,
+                              uint8_t source, uint32_t now_ms)
+{
+    if (!t || !gear) return;
+    t->ch[SDATA_CH_GEAR].valid = 1;
+    t->ch[SDATA_CH_GEAR].source = source;
+    sdata_str_copy(t->ch[SDATA_CH_GEAR].text, sizeof(t->ch[SDATA_CH_GEAR].text), gear);
+    t->ch[SDATA_CH_GEAR].updated_ms = now_ms;
+    if (t->ch[SDATA_CH_GEAR].updates < 99999999u) ++t->ch[SDATA_CH_GEAR].updates;
+}
+
+void sdata_telemetry_expire(sdata_telemetry_t *t, uint32_t now_ms)
+{
+    unsigned i;
+    if (!t) return;
+    for (i = 0u; i < SDATA_CH_COUNT; ++i) {
+        if (t->ch[i].valid && t->ch[i].source != SDATA_SRC_RHMI) {
+            if (elapsed_ms(now_ms, t->ch[i].updated_ms) >= (int32_t)t->timeout_ms) {
+                t->ch[i].valid = 0;
+                t->ch[i].source = SDATA_SRC_NONE;
+                t->ch[i].text[0] = '\0';
+            }
+        }
+    }
+}
+
+void sdata_telemetry_set_raw(sdata_telemetry_t *t, uint8_t ecu, const uint8_t *rsp, size_t len)
+{
+    size_t n;
+    if (!t || !rsp) return;
+    n = (len > sizeof(t->last_raw_rsp)) ? sizeof(t->last_raw_rsp) : len;
+    t->last_raw_ecu = ecu;
+    t->last_raw_len = (uint16_t)n;
+    memcpy(t->last_raw_rsp, rsp, n);
+}
+
+static int ecu_slot(uint8_t ecu)
+{
+    if (ecu == SDATA_ECU_JBE)    return 0;
+    if (ecu == SDATA_ECU_MSV80)  return 1;
+    if (ecu == SDATA_ECU_GS1912) return 2;
+    if (ecu == SDATA_ECU_KOMBI)  return 3;
+    return -1;
+}
+
+void sdata_telemetry_set_ecu_ident(sdata_telemetry_t *t, uint8_t ecu, const uint8_t *rsp, size_t len)
+{
+    int slot = ecu_slot(ecu);
+    size_t n;
+    if (!t || !rsp || slot < 0) return;
+    t->ecu_ident[slot][0] = '\0';
+    n = (len > 12u) ? 12u : len;
+    sdata_append_hex_bytes(t->ecu_ident[slot], sizeof(t->ecu_ident[slot]), rsp, n, ' ');
+}
+
+static void decode_bmw_gear(uint8_t code, char out[8])
+{
+    switch (code) {
+    case 0x00u: sdata_str_copy(out, 8u, "P"); break;
+    case 0x01u: sdata_str_copy(out, 8u, "R"); break;
+    case 0x02u: sdata_str_copy(out, 8u, "N"); break;
+    case 0x03u: sdata_str_copy(out, 8u, "D"); break;
+    case 0x11u: sdata_str_copy(out, 8u, "D1"); break;
+    case 0x12u: sdata_str_copy(out, 8u, "D2"); break;
+    case 0x13u: sdata_str_copy(out, 8u, "D3"); break;
+    case 0x14u: sdata_str_copy(out, 8u, "D4"); break;
+    case 0x15u: sdata_str_copy(out, 8u, "D5"); break;
+    case 0x16u: sdata_str_copy(out, 8u, "D6"); break;
+    case 0x21u: sdata_str_copy(out, 8u, "S1"); break;
+    case 0x22u: sdata_str_copy(out, 8u, "S2"); break;
+    case 0x23u: sdata_str_copy(out, 8u, "S3"); break;
+    case 0x24u: sdata_str_copy(out, 8u, "S4"); break;
+    case 0x25u: sdata_str_copy(out, 8u, "S5"); break;
+    case 0x26u: sdata_str_copy(out, 8u, "S6"); break;
+    case 0x31u: sdata_str_copy(out, 8u, "M1"); break;
+    case 0x32u: sdata_str_copy(out, 8u, "M2"); break;
+    case 0x33u: sdata_str_copy(out, 8u, "M3"); break;
+    case 0x34u: sdata_str_copy(out, 8u, "M4"); break;
+    case 0x35u: sdata_str_copy(out, 8u, "M5"); break;
+    case 0x36u: sdata_str_copy(out, 8u, "M6"); break;
+    default:
+        out[0] = '0';
+        out[1] = 'x';
+        out[2] = '\0';
+        sdata_append_hex_u8(out, 8u, code);
+        break;
+    }
+}
+
+int sdata_pid_decode_and_apply(const sdata_pid_rule_t *rule,
+                               const uint8_t *rsp, size_t len,
+                               sdata_telemetry_t *t, uint32_t now_ms)
+{
+    uint32_t raw = 0u;
+    int32_t val;
+    if (!rule || !rule->enabled || !rsp || !t || rule->req_len == 0u) return 0;
+    if (len == 0u || rsp[0] != (uint8_t)(rule->req[0] + 0x40u)) return 0;
+    /* 若请求为 0x22 <hi> <lo>（UDS ReadDataByIdentifier），要求正响应回显相同 DID */
+    if (rule->req[0] == 0x22u && rule->req_len >= 3u) {
+        if (len < 3u || rsp[1] != rule->req[1] || rsp[2] != rule->req[2]) return 0;
+    }
+    /* 若请求为 0x21 <lid>（KWP ReadDataByLocalIdentifier），要求正响应回显相同 LID */
+    if (rule->req[0] == 0x21u && rule->req_len >= 2u) {
+        if (len < 2u || rsp[1] != rule->req[1]) return 0;
+    }
+    /* 响应长度范围校验，防止异构车型将未知大块随机字节误锁为温度/转速 */
+    if (rule->min_rsp_len > 0u && len < (size_t)rule->min_rsp_len) return 0;
+    if (rule->max_rsp_len > 0u && len > (size_t)rule->max_rsp_len) return 0;
+    if (rule->offset >= len) return 0;
+
+    if (rule->channel == SDATA_CH_GEAR) {
+        char gbuf[8];
+        memset(gbuf, 0, sizeof(gbuf));
+        if (rule->enc == SDATA_ENC_GEAR_ASCII) {
+            size_t i = 0u;
+            while (rule->offset + i < len && i < 6u) {
+                char c = (char)rsp[rule->offset + i];
+                if (c < 0x20 || c > 0x7e) break;
+                gbuf[i++] = c;
+            }
+            if (i == 0u) return 0;
+        } else {
+            decode_bmw_gear(rsp[rule->offset], gbuf);
+        }
+        sdata_telemetry_set_gear(t, gbuf, SDATA_SRC_MOIP, now_ms);
+        return 1;
+    }
+
+    switch (rule->enc) {
+    case SDATA_ENC_U8:
+        raw = rsp[rule->offset];
+        break;
+    case SDATA_ENC_U16_BE:
+        if (rule->offset + 1u >= len) return 0;
+        raw = ((uint32_t)rsp[rule->offset] << 8) | (uint32_t)rsp[rule->offset + 1u];
+        break;
+    case SDATA_ENC_U16_LE:
+        if (rule->offset + 1u >= len) return 0;
+        raw = ((uint32_t)rsp[rule->offset + 1u] << 8) | (uint32_t)rsp[rule->offset];
+        break;
+    default:
+        return 0;
+    }
+
+    /* 限制 |scale_num| <= 32767，确保最大 u16(65535) * scale_num 永不触发 int32 溢出 UB */
+    if (rule->scale_num < -32767 || rule->scale_num > 32767) return 0;
+    {
+        int32_t den = (rule->scale_den == 0) ? 1 : rule->scale_den;
+        int32_t prod = (int32_t)raw * rule->scale_num;
+        val = sdata_sdiv32(prod, den) + rule->offset_val;
+    }
+
+    if (rule->min_valid > rule->max_valid) return 0;
+    if (rule->min_valid < rule->max_valid) {
+        if (val < rule->min_valid || val > rule->max_valid) return 0;
+    }
+
+    sdata_telemetry_set_num(t, rule->channel, val, SDATA_SRC_MOIP, now_ms);
+    return 1;
+}
+
+void sdata_pid_map_load_defaults(sdata_pid_map_t *map, int enable_unverified_candidates)
+{
+    if (!map) return;
+    memset(map, 0, sizeof(*map));
+    sdata_str_copy(map->source_note, sizeof(map->source_note),
+                   enable_unverified_candidates ? "DEFAULT_UNVERIFIED_CANDIDATES" : "PROBE_ONLY_NO_ACTIVE_PIDS");
+
+    /*
+     * 重要说明：
+     * 以下规则仅作占位与协议联调模板，未经本车 E92 330i (MSV80 / GS1912 / KOMBI)
+     * 的 moip_probe 实车抓包校验前，全部标记 unverified_candidate = 1。
+     */
+    {
+        sdata_pid_rule_t *r;
+
+        /* WT 候选 (MSV80 0x12, KWP 21 0B 仅为示例占位) */
+        r = &map->rules[map->count++];
+        r->enabled = enable_unverified_candidates ? 1 : 0;
+        r->unverified_candidate = 1;
+        r->channel = SDATA_CH_WT;
+        r->ecu = SDATA_ECU_MSV80;
+        r->req_len = 2u; r->req[0] = 0x21u; r->req[1] = 0x0bu;
+        r->offset = 2u; r->enc = SDATA_ENC_U8;
+        r->scale_num = 1; r->scale_den = 1; r->offset_val = -40;
+        r->min_valid = -40; r->max_valid = 150;
+
+        /* OIL 候选 (MSV80 0x12) */
+        r = &map->rules[map->count++];
+        r->enabled = enable_unverified_candidates ? 1 : 0;
+        r->unverified_candidate = 1;
+        r->channel = SDATA_CH_OIL;
+        r->ecu = SDATA_ECU_MSV80;
+        r->req_len = 2u; r->req[0] = 0x21u; r->req[1] = 0x0cu;
+        r->offset = 2u; r->enc = SDATA_ENC_U8;
+        r->scale_num = 1; r->scale_den = 1; r->offset_val = -40;
+        r->min_valid = -40; r->max_valid = 180;
+
+        /* RPM 候选 (MSV80 0x12) */
+        r = &map->rules[map->count++];
+        r->enabled = enable_unverified_candidates ? 1 : 0;
+        r->unverified_candidate = 1;
+        r->channel = SDATA_CH_RPM;
+        r->ecu = SDATA_ECU_MSV80;
+        r->req_len = 2u; r->req[0] = 0x21u; r->req[1] = 0x0du;
+        r->offset = 2u; r->enc = SDATA_ENC_U16_BE;
+        r->scale_num = 1; r->scale_den = 4; r->offset_val = 0;
+        r->min_valid = 0; r->max_valid = 9000;
+
+        /* THR 候选 (MSV80 0x12) */
+        r = &map->rules[map->count++];
+        r->enabled = enable_unverified_candidates ? 1 : 0;
+        r->unverified_candidate = 1;
+        r->channel = SDATA_CH_THR;
+        r->ecu = SDATA_ECU_MSV80;
+        r->req_len = 2u; r->req[0] = 0x21u; r->req[1] = 0x0eu;
+        r->offset = 2u; r->enc = SDATA_ENC_U8;
+        r->scale_num = 100; r->scale_den = 255; r->offset_val = 0;
+        r->min_valid = 0; r->max_valid = 100;
+
+        /* GEAR 候选 (GS1912 0x18) */
+        r = &map->rules[map->count++];
+        r->enabled = enable_unverified_candidates ? 1 : 0;
+        r->unverified_candidate = 1;
+        r->channel = SDATA_CH_GEAR;
+        r->ecu = SDATA_ECU_GS1912;
+        r->req_len = 2u; r->req[0] = 0x21u; r->req[1] = 0x01u;
+        r->offset = 2u; r->enc = SDATA_ENC_GEAR_BMW_CODE;
+        r->scale_num = 1; r->scale_den = 1; r->offset_val = 0;
+
+        /* VOLT 候选 (MSV80 0x12, 0.1V) */
+        r = &map->rules[map->count++];
+        r->enabled = enable_unverified_candidates ? 1 : 0;
+        r->unverified_candidate = 1;
+        r->channel = SDATA_CH_VOLT;
+        r->ecu = SDATA_ECU_MSV80;
+        r->req_len = 2u; r->req[0] = 0x21u; r->req[1] = 0x0fu;
+        r->offset = 2u; r->enc = SDATA_ENC_U8;
+        r->scale_num = 1; r->scale_den = 1; r->offset_val = 0;
+        r->min_valid = 60; r->max_valid = 180;
+
+        /* FUEL 候选 (KOMBI 0x60, 0.1L) */
+        r = &map->rules[map->count++];
+        r->enabled = enable_unverified_candidates ? 1 : 0;
+        r->unverified_candidate = 1;
+        r->channel = SDATA_CH_FUEL;
+        r->ecu = SDATA_ECU_KOMBI;
+        r->req_len = 2u; r->req[0] = 0x21u; r->req[1] = 0x10u;
+        r->offset = 2u; r->enc = SDATA_ENC_U16_BE;
+        r->scale_num = 1; r->scale_den = 1; r->offset_val = 0;
+        r->min_valid = 0; r->max_valid = 1000;
+    }
+}
+
+static void add_u22_rule(sdata_pid_map_t *map, uint8_t ch, uint8_t ecu,
+                         uint8_t hi, uint8_t lo, uint8_t off, sdata_enc_t enc,
+                         uint16_t min_rsp_len, uint16_t max_rsp_len,
+                         int32_t snum, int32_t sden, int32_t oval,
+                         int32_t vmin, int32_t vmax)
+{
+    sdata_pid_rule_t *r;
+    if (!map || map->count >= SDATA_PID_MAX_RULES) return;
+    r = &map->rules[map->count++];
+    r->enabled = 1;
+    r->unverified_candidate = 1;
+    r->channel = ch;
+    r->ecu = ecu;
+    r->req_len = 3u;
+    r->req[0] = 0x22u;
+    r->req[1] = hi;
+    r->req[2] = lo;
+    r->offset = off;
+    r->enc = enc;
+    r->min_rsp_len = min_rsp_len;
+    r->max_rsp_len = max_rsp_len;
+    r->scale_num = snum;
+    r->scale_den = sden;
+    r->offset_val = oval;
+    r->min_valid = vmin;
+    r->max_valid = vmax;
+}
+
+static void add_u21_rule(sdata_pid_map_t *map, uint8_t ch, uint8_t ecu,
+                         uint8_t lid, uint8_t off, sdata_enc_t enc,
+                         uint16_t min_rsp_len, uint16_t max_rsp_len,
+                         int32_t snum, int32_t sden, int32_t oval,
+                         int32_t vmin, int32_t vmax)
+{
+    sdata_pid_rule_t *r;
+    if (!map || map->count >= SDATA_PID_MAX_RULES) return;
+    r = &map->rules[map->count++];
+    r->enabled = 1;
+    r->unverified_candidate = 1;
+    r->channel = ch;
+    r->ecu = ecu;
+    r->req_len = 2u;
+    r->req[0] = 0x21u;
+    r->req[1] = lid;
+    r->offset = off;
+    r->enc = enc;
+    r->min_rsp_len = min_rsp_len;
+    r->max_rsp_len = max_rsp_len;
+    r->scale_num = snum;
+    r->scale_den = sden;
+    r->offset_val = oval;
+    r->min_valid = vmin;
+    r->max_valid = vmax;
+}
+
+void sdata_pid_map_load_universal_autoprobe(sdata_pid_map_t *map)
+{
+    if (!map) return;
+    memset(map, 0, sizeof(*map));
+    sdata_str_copy(map->source_note, sizeof(map->source_note), "UNIVERSAL_CIC_AUTOPROBE");
+
+    /*
+     * 全系 BMW CIC 通用只读多候选探测表（全部经过 sdata_diag_allowed()，仅 0x22 / 0x21）：
+     *   - 优先带精确响应长度保护的 SAE 标准 UDS (22 F4 05/5C len=4, 22 F4 0C/42 len=5)，
+     *     防止非 MSV80 车型误锁专有大块 22 40 00；
+     *   - 紧接 E92 N52 MSV80 实车 47B 规则 22 40 00 (min_rsp_len=40)，在 MSV80 上
+     *     因 22 F4xx 返回 NRC，仍在第 1 轮内自动落入 22 40 00 精确锁定、零退化；
+     *   - 已移除未经验证、易全 0 误锁的占位规则 21 0B/0C/0D/0F/10；
+     *   - FUEL 上限 1000 (100.0L) 覆盖 X5/X6/7 系大油箱车型。
+     */
+    /* WT 冷却液温度 (°C, -40..150) */
+    add_u22_rule(map, SDATA_CH_WT, SDATA_ECU_DME, 0xf4u, 0x05u,  3u, SDATA_ENC_U8,      4u,  4u,  1,   1, -40, -40, 150);
+    add_u22_rule(map, SDATA_CH_WT, SDATA_ECU_DME, 0x40u, 0x00u, 19u, SDATA_ENC_U8,     40u,  0u,  3,   4, -48, -40, 150);
+    add_u22_rule(map, SDATA_CH_WT, SDATA_ECU_DME, 0x58u, 0x05u,  3u, SDATA_ENC_U8,      4u,  6u,  3,   4, -48, -40, 150);
+
+    /* OIL 机油温度 (°C, -40..180) */
+    add_u22_rule(map, SDATA_CH_OIL, SDATA_ECU_DME, 0xf4u, 0x5cu,  3u, SDATA_ENC_U8,     4u,  4u,  1,   1, -40, -40, 180);
+    add_u22_rule(map, SDATA_CH_OIL, SDATA_ECU_DME, 0x40u, 0x00u, 30u, SDATA_ENC_U8,    40u,  0u,  3,   4, -48, -40, 180);
+    add_u22_rule(map, SDATA_CH_OIL, SDATA_ECU_DME, 0x58u, 0x1du,  3u, SDATA_ENC_U8,     4u,  6u,  3,   4, -48, -40, 180);
+
+    /* RPM 发动机转速 (rpm, 0..9000) */
+    add_u22_rule(map, SDATA_CH_RPM, SDATA_ECU_DME, 0xf4u, 0x0cu,  3u, SDATA_ENC_U16_BE, 5u,  5u,  1,   4,   0,   0, 9000);
+    add_u22_rule(map, SDATA_CH_RPM, SDATA_ECU_DME, 0x40u, 0x00u, 10u, SDATA_ENC_U16_BE,40u,  0u,  1,   1,   0,   0, 9000);
+
+    /*
+     * VOLT 系统电压 (0.1V 定点, 90..165 => 9.0..16.5V)：
+     *   - 先试 DME 标准 UDS 22 F4 42 (mV, 5B, F 系 / MEVD172 优先)；
+     *   - 再试 E 系 KOMBI 0x60 21 21 (mV, 4B，实车双工况 3-ECU 交叉验证：
+     *       怠速 61 21 38 BA = 14522 mV => 14.5V，同期 GS1912 21 0C=0x8C, MSV80 b27=0x8E..0x91；
+     *       熄火 61 21 2E 5F = 11871 mV => 11.8V，同期 GS1912 21 0C=0x72, MSV80 b27=0x74)；
+     *   - 最后回退 CIC 本机 (0x63) 22 17 0C (mV, 5B, 实车 fs0.img 符号实证)；
+     *   - 原 GS1912 0x18 21 02 已实车冷/温/热抓包证实为 6HP 变速箱油温 (ATF)，已永久移除。
+     */
+    add_u22_rule(map, SDATA_CH_VOLT, SDATA_ECU_DME,   0xf4u, 0x42u, 3u, SDATA_ENC_U16_BE, 5u, 5u, 1, 100, 0, 90, 165);
+    add_u21_rule(map, SDATA_CH_VOLT, SDATA_ECU_KOMBI, 0x21u,        2u, SDATA_ENC_U16_BE, 4u, 4u, 1, 100, 0, 90, 165);
+    add_u22_rule(map, SDATA_CH_VOLT, SDATA_ECU_CIC,   0x17u, 0x0cu, 3u, SDATA_ENC_U16_BE, 5u, 5u, 1, 100, 0, 90, 165);
+
+    /* FUEL 剩余燃油 (0.1L 定点, 0..1000 => 0.0..100.0L) */
+    add_u21_rule(map, SDATA_CH_FUEL, SDATA_ECU_KOMBI, 0x0au,      8u, SDATA_ENC_U16_BE,10u,  0u, 10, 128,   0,   0, 1000);
+    add_u22_rule(map, SDATA_CH_FUEL, SDATA_ECU_KOMBI, 0xd1u, 0x0du,3u, SDATA_ENC_U16_BE,5u,  6u,  1,  10,   0,   0, 1000);
+    add_u22_rule(map, SDATA_CH_FUEL, SDATA_ECU_KOMBI, 0x20u, 0x10u,3u, SDATA_ENC_U16_BE,5u,  6u,  1,   1,   0,   0, 1000);
+}
+
+void sdata_pid_map_load_e92_autoprobe(sdata_pid_map_t *map)
+{
+    sdata_pid_map_load_universal_autoprobe(map);
+}
+
+void sdata_autoprobe_init(sdata_autoprobe_t *ap)
+{
+    if (!ap) return;
+    memset(ap, 0, sizeof(*ap));
+}
+
+void sdata_autoprobe_reset(sdata_autoprobe_t *ap)
+{
+    sdata_autoprobe_init(ap);
+}
+
+int sdata_autoprobe_locked_count(const sdata_autoprobe_t *ap)
+{
+    int cnt = 0;
+    unsigned i;
+    if (!ap) return 0;
+    for (i = 0u; i < SDATA_CH_COUNT; ++i) {
+        if (ap->locked[i]) ++cnt;
+    }
+    return cnt;
+}
+
+void sdata_autoprobe_mark_miss(sdata_autoprobe_t *ap, uint32_t rule_idx)
+{
+    if (!ap || rule_idx >= SDATA_PID_MAX_RULES) return;
+    if (ap->rule_misses[rule_idx] < 255u) ++ap->rule_misses[rule_idx];
+    if (ap->rule_misses[rule_idx] >= 2u) {
+        ap->rule_dead[rule_idx] = 1u;
+    }
+}
+
+void sdata_autoprobe_note_locked_fail(sdata_autoprobe_t *ap, const sdata_pid_map_t *map,
+                                      uint8_t ch, uint32_t rule_idx)
+{
+    uint32_t i;
+    int has_other = 0;
+    if (!ap || ch >= SDATA_CH_COUNT || rule_idx >= SDATA_PID_MAX_RULES) return;
+    if (!ap->locked[ch] || ap->locked_rule[ch] != (uint8_t)rule_idx) return;
+    if (ap->locked_fails[ch] < 255u) ++ap->locked_fails[ch];
+    if (ap->locked_fails[ch] < SDATA_AUTOPROBE_UNLOCK_FAILS) return;
+
+    /* 连续失败达阈值：自动解锁该通道并复活同通道其他候选，实现自愈重探 */
+    ap->locked[ch] = 0u;
+    ap->locked_rule[ch] = 0u;
+    ap->locked_fails[ch] = 0u;
+    if (map) {
+        for (i = 0u; i < map->count && i < SDATA_PID_MAX_RULES; ++i) {
+            if (i != rule_idx && map->rules[i].enabled && map->rules[i].channel == ch) {
+                ap->rule_dead[i] = 0u;
+                ap->rule_misses[i] = 0u;
+                has_other = 1;
+            }
+        }
+    }
+    if (has_other) {
+        ap->rule_dead[rule_idx] = 1u;
+        ap->rule_misses[rule_idx] = 2u;
+    } else {
+        ap->rule_dead[rule_idx] = 0u;
+        ap->rule_misses[rule_idx] = 0u;
+    }
+}
+
+int sdata_autoprobe_maybe_revive(sdata_autoprobe_t *ap, const sdata_pid_map_t *map,
+                                 uint32_t now_ms, uint32_t revive_ms)
+{
+    uint32_t eff_ms;
+    unsigned ch;
+    int revived = 0;
+
+    if (!ap || !map) return 0;
+    eff_ms = (revive_ms > 0u) ? revive_ms : SDATA_AUTOPROBE_REVIVE_MS;
+
+    for (ch = 0u; ch < SDATA_CH_COUNT; ++ch) {
+        uint32_t i, total = 0u, alive = 0u;
+        if (ap->locked[ch]) {
+            ap->ch_all_dead[ch] = 0u;
+            ap->ch_dead_since_ms[ch] = 0u;
+            continue;
+        }
+        for (i = 0u; i < map->count && i < SDATA_PID_MAX_RULES; ++i) {
+            if (map->rules[i].enabled && map->rules[i].channel == (uint8_t)ch) {
+                ++total;
+                if (!ap->rule_dead[i]) ++alive;
+            }
+        }
+        if (total > 0u && alive == 0u) {
+            if (!ap->ch_all_dead[ch]) {
+                ap->ch_all_dead[ch] = 1u;
+                ap->ch_dead_since_ms[ch] = now_ms;
+            } else if ((uint32_t)(now_ms - ap->ch_dead_since_ms[ch]) >= eff_ms) {
+                for (i = 0u; i < map->count && i < SDATA_PID_MAX_RULES; ++i) {
+                    if (map->rules[i].enabled && map->rules[i].channel == (uint8_t)ch) {
+                        ap->rule_dead[i] = 0u;
+                        ap->rule_misses[i] = 0u;
+                    }
+                }
+                ap->ch_all_dead[ch] = 0u;
+                ap->ch_dead_since_ms[ch] = 0u;
+                if (ap->revive_count < 99999999u) ++ap->revive_count;
+                ++revived;
+            }
+        } else {
+            ap->ch_all_dead[ch] = 0u;
+            ap->ch_dead_since_ms[ch] = 0u;
+        }
+    }
+    return revived;
+}
+
+int sdata_autoprobe_try_lock(sdata_autoprobe_t *ap, const sdata_pid_map_t *map,
+                             uint32_t rule_idx, const uint8_t *rsp, size_t len,
+                             sdata_telemetry_t *t, uint32_t now_ms)
+{
+    const sdata_pid_rule_t *r;
+    if (!ap || !map || !t || rule_idx >= map->count || rule_idx >= SDATA_PID_MAX_RULES) return 0;
+    r = &map->rules[rule_idx];
+    if (!r->enabled || r->channel >= SDATA_CH_COUNT) return 0;
+    if (!sdata_pid_decode_and_apply(r, rsp, len, t, now_ms)) {
+        return 0;
+    }
+    ap->locked[r->channel] = 1u;
+    ap->locked_rule[r->channel] = (uint8_t)rule_idx;
+    ap->locked_fails[r->channel] = 0u;
+    ap->ch_all_dead[r->channel] = 0u;
+    ap->ch_dead_since_ms[r->channel] = 0u;
+    ap->rule_misses[rule_idx] = 0u;
+    ap->rule_dead[rule_idx] = 0u;
+    if (ap->probe_hits_count < 99999999u) ++ap->probe_hits_count;
+    return 1;
+}
+
+/* append_deg_temp 已随 v6 独立中文行排版移除 */
+
+void sdata_format_native_lines(const sdata_telemetry_t *t,
+                               int top_temp_on,
+                               int bar_native_sync,
+                               int ecu_online_count,
+                               int locked_channels,
+                               const char *hint,
+                               char lines[6][96])
+{
+    unsigned i;
+    (void)top_temp_on;
+    (void)bar_native_sync;
+    (void)ecu_online_count;
+    (void)locked_channels;
+    (void)hint;
+    if (!t || !lines) return;
+    for (i = 0u; i < 6u; ++i) lines[i][0] = '\0';
+
+    /* 行 0: 冷却水温      93 °C */
+    sdata_str_append(lines[0], 96u, "\xe5\x86\xb7\xe5\x8d\xb4\xe6\xb0\xb4\xe6\xb8\xa9      ");
+    if (t->ch[SDATA_CH_WT].valid) {
+        sdata_append_i32(lines[0], 96u, t->ch[SDATA_CH_WT].value);
+        sdata_str_append(lines[0], 96u, " \xc2\xb0" "C");
+    } else {
+        sdata_str_append(lines[0], 96u, "--");
+    }
+
+    /* 行 1: 机油温度      85 °C */
+    sdata_str_append(lines[1], 96u, "\xe6\x9c\xba\xe6\xb2\xb9\xe6\xb8\xa9\xe5\xba\xa6      ");
+    if (t->ch[SDATA_CH_OIL].valid) {
+        sdata_append_i32(lines[1], 96u, t->ch[SDATA_CH_OIL].value);
+        sdata_str_append(lines[1], 96u, " \xc2\xb0" "C");
+    } else {
+        sdata_str_append(lines[1], 96u, "--");
+    }
+
+    /* 行 2: 引擎转速      733 rpm */
+    sdata_str_append(lines[2], 96u, "\xe5\xbc\x95\xe6\x93\x8e\xe8\xbd\xac\xe9\x80\x9f      ");
+    if (t->ch[SDATA_CH_RPM].valid) {
+        sdata_append_i32(lines[2], 96u, t->ch[SDATA_CH_RPM].value);
+        sdata_str_append(lines[2], 96u, " rpm");
+    } else {
+        sdata_str_append(lines[2], 96u, "--");
+    }
+
+    /* 行 3: 实时车速      0 km/h */
+    sdata_str_append(lines[3], 96u, "\xe5\xae\x9e\xe6\x97\xb6\xe8\xbd\xa6\xe9\x80\x9f      ");
+    if (t->ch[SDATA_CH_SPD].valid) {
+        sdata_append_i32(lines[3], 96u, t->ch[SDATA_CH_SPD].value);
+        sdata_str_append(lines[3], 96u, " km/h");
+    } else {
+        sdata_str_append(lines[3], 96u, "--");
+    }
+
+    /* 行 4: 电瓶电压      13.3 V */
+    sdata_str_append(lines[4], 96u, "\xe7\x94\xb5\xe7\x93\xb6\xe7\x94\xb5\xe5\x8e\x8b      ");
+    if (t->ch[SDATA_CH_VOLT].valid) {
+        sdata_append_fixed(lines[4], 96u, t->ch[SDATA_CH_VOLT].value, 1u);
+        sdata_str_append(lines[4], 96u, " V");
+    } else {
+        sdata_str_append(lines[4], 96u, "--");
+    }
+
+    /* 行 5: 剩余油量      14.8 L  (185 km) */
+    sdata_str_append(lines[5], 96u, "\xe5\x89\xa9\xe4\xbd\x99\xe6\xb2\xb9\xe9\x87\x8f      ");
+    if (t->ch[SDATA_CH_FUEL].valid) {
+        sdata_append_fixed(lines[5], 96u, t->ch[SDATA_CH_FUEL].value, 1u);
+        sdata_str_append(lines[5], 96u, " L");
+    } else {
+        sdata_str_append(lines[5], 96u, "--");
+    }
+    if (t->tank_range_valid && t->tank_range_km > 0) {
+        sdata_str_append(lines[5], 96u, "  (");
+        sdata_append_i32(lines[5], 96u, t->tank_range_km);
+        sdata_str_append(lines[5], 96u, " km)");
+    }
+}
+
+void sdata_format_main_lines_lang(const sdata_telemetry_t *t,
+                                  int bar_mode,
+                                  int split_enabled,
+                                  int lang,
+                                  int native_status,
+                                  char lines[8][96])
+{
+    unsigned i;
+    int is_en = (lang == SDATA_LANG_EN) ? 1 : 0;
+    int no_prof = (native_status == SDATA_NATIVE_NO_PROFILE) ? 1 : 0;
+    if (!t || !lines) return;
+    for (i = 0u; i < 8u; ++i) lines[i][0] = '\0';
+
+    /* 行 0: WT */
+    sdata_str_append(lines[0], 96u, is_en ? "Coolant Temp  " : "\xe5\x86\xb7\xe5\x8d\xb4\xe6\xb0\xb4\xe6\xb8\xa9      ");
+    if (t->ch[SDATA_CH_WT].valid) {
+        sdata_append_i32(lines[0], 96u, t->ch[SDATA_CH_WT].value);
+        sdata_str_append(lines[0], 96u, " \xc2\xb0" "C");
+    } else {
+        sdata_str_append(lines[0], 96u, "--");
+    }
+
+    /* 行 1: OIL */
+    sdata_str_append(lines[1], 96u, is_en ? "Oil Temp      " : "\xe6\x9c\xba\xe6\xb2\xb9\xe6\xb8\xa9\xe5\xba\xa6      ");
+    if (t->ch[SDATA_CH_OIL].valid) {
+        sdata_append_i32(lines[1], 96u, t->ch[SDATA_CH_OIL].value);
+        sdata_str_append(lines[1], 96u, " \xc2\xb0" "C");
+    } else {
+        sdata_str_append(lines[1], 96u, "--");
+    }
+
+    /* 行 2: RPM */
+    sdata_str_append(lines[2], 96u, is_en ? "Engine RPM    " : "\xe5\xbc\x95\xe6\x93\x8e\xe8\xbd\xac\xe9\x80\x9f      ");
+    if (t->ch[SDATA_CH_RPM].valid) {
+        sdata_append_i32(lines[2], 96u, t->ch[SDATA_CH_RPM].value);
+        sdata_str_append(lines[2], 96u, " rpm");
+    } else {
+        sdata_str_append(lines[2], 96u, "--");
+    }
+
+    /* 行 3: VOLT */
+    sdata_str_append(lines[3], 96u, is_en ? "Battery Volt  " : "\xe7\x94\xb5\xe7\x93\xb6\xe7\x94\xb5\xe5\x8e\x8b      ");
+    if (t->ch[SDATA_CH_VOLT].valid) {
+        sdata_append_fixed(lines[3], 96u, t->ch[SDATA_CH_VOLT].value, 1u);
+        sdata_str_append(lines[3], 96u, " V");
+    } else {
+        sdata_str_append(lines[3], 96u, "--");
+    }
+
+    /* 行 4: FUEL */
+    sdata_str_append(lines[4], 96u, is_en ? "Fuel Level    " : "\xe5\x89\xa9\xe4\xbd\x99\xe6\xb2\xb9\xe9\x87\x8f      ");
+    if (t->ch[SDATA_CH_FUEL].valid) {
+        sdata_append_fixed(lines[4], 96u, t->ch[SDATA_CH_FUEL].value, 1u);
+        sdata_str_append(lines[4], 96u, " L");
+    } else {
+        sdata_str_append(lines[4], 96u, "--");
+    }
+    if (t->tank_range_valid && t->tank_range_km > 0) {
+        sdata_str_append(lines[4], 96u, "  (");
+        sdata_append_i32(lines[4], 96u, t->tank_range_km);
+        sdata_str_append(lines[4], 96u, " km)");
+    }
+
+    /* 行 5: 顶栏显示 */
+    if (is_en) {
+        sdata_str_append(lines[5], 96u, "Top Bar       ");
+        if (no_prof) {
+            sdata_str_append(lines[5], 96u, "Needs Profile >");
+        } else {
+            sdata_str_append(lines[5], 96u, sdata_bar_mode_label(bar_mode, SDATA_LANG_EN));
+            sdata_str_append(lines[5], 96u, " >");
+        }
+    } else {
+        sdata_str_append(lines[5], 96u, "\xe9\xa1\xb6\xe6\xa0\x8f\xe6\x98\xbe\xe7\xa4\xba      ");
+        if (no_prof) {
+            sdata_str_append(lines[5], 96u, "\xe9\x9c\x80\xe5\x8c\xb9\xe9\x85\x8dProfile >");
+        } else {
+            sdata_str_append(lines[5], 96u, sdata_bar_mode_label(bar_mode, SDATA_LANG_ZH));
+            sdata_str_append(lines[5], 96u, " >");
+        }
+    }
+
+    /* 行 6: 右侧分屏 */
+    if (is_en) {
+        sdata_str_append(lines[6], 96u, "Splitscreen   ");
+        if (no_prof) {
+            sdata_str_append(lines[6], 96u, "Needs Profile");
+        } else if (split_enabled) {
+            sdata_str_append(lines[6], 96u, "ON (pick Sport Data)");
+        } else {
+            sdata_str_append(lines[6], 96u, "OFF");
+        }
+    } else {
+        sdata_str_append(lines[6], 96u, "\xe5\x8f\xb3\xe4\xbe\xa7\xe5\x88\x86\xe5\xb1\x8f      ");
+        if (no_prof) {
+            sdata_str_append(lines[6], 96u, "\xe9\x9c\x80\xe5\x8c\xb9\xe9\x85\x8dProfile");
+        } else if (split_enabled) {
+            sdata_str_append(lines[6], 96u, "\xe5\xb7\xb2\xe5\xbc\x80\xe5\x90\xaf(\xe9\x80\x89Sport Data)");
+        } else {
+            sdata_str_append(lines[6], 96u, "\xe5\xb7\xb2\xe5\x85\xb3\xe9\x97\xad");
+        }
+    }
+
+    /* 行 7: 语言切换 */
+    if (is_en) {
+        sdata_str_copy(lines[7], 96u, "Language      English >");
+    } else {
+        sdata_str_copy(lines[7], 96u, "\xe7\x95\x8c\xe9\x9d\xa2\xe8\xaf\xad\xe8\xa8\x80      \xe7\xae\x80\xe4\xbd\x93\xe4\xb8\xad\xe6\x96\x87 >");
+    }
+}
+
+void sdata_format_v7_main_lines(const sdata_telemetry_t *t,
+                                int bar_mode,
+                                int split_enabled,
+                                char lines[7][96])
+{
+    char tmp[8][96];
+    unsigned i;
+    if (!t || !lines) return;
+    sdata_format_main_lines_lang(t, bar_mode, split_enabled, SDATA_LANG_ZH, SDATA_NATIVE_IDLE, tmp);
+    for (i = 0u; i < 7u; ++i) {
+        sdata_str_copy(lines[i], 96u, tmp[i]);
+    }
+}
+
+void sdata_format_top_menu_lang(int bar_mode,
+                                int lang,
+                                char opts[6][64],
+                                char hint[96])
+{
+    int i;
+    int is_en = (lang == SDATA_LANG_EN) ? 1 : 0;
+    if (!opts || !hint) return;
+    for (i = 0; i < 6; ++i) {
+        opts[i][0] = '\0';
+        if (i == bar_mode) {
+            sdata_str_append(opts[i], 64u, "\xe2\x9c\x93 ");
+        } else {
+            sdata_str_append(opts[i], 64u, "   ");
+        }
+        sdata_str_append(opts[i], 64u, sdata_bar_mode_label(i, lang));
+    }
+    hint[0] = '\0';
+    if (is_en) {
+        sdata_str_copy(hint, 96u, "Show 1 item next to clock; press Back after selecting");
+    } else {
+        sdata_str_copy(hint, 96u,
+            "\xe9\xa1\xb6\xe9\x83\xa8\xe6\x97\xb6\xe9\x97\xb4\xe6\x97\x81\xe6\x9c\x80\xe5\xa4\x9a\xe6\x98\xbe\xe7\xa4\xba 1 \xe9\xa1\xb9\xef\xbc\x8c\xe9\x80\x89\xe5\x90\x8e\xe6\x8c\x89\xe8\xbf\x94\xe5\x9b\x9e\xe9\x94\xae\xe7\x94\x9f\xe6\x95\x88");
+    }
+}
+
+void sdata_format_v7_top_menu(int bar_mode,
+                              char opts[6][64],
+                              char hint[96])
+{
+    sdata_format_top_menu_lang(bar_mode, SDATA_LANG_ZH, opts, hint);
+}
+
+void sdata_format_split_rows_lang(const sdata_telemetry_t *t,
+                                  int lang,
+                                  char col1[5][32],
+                                  char col2[5][16])
+{
+    unsigned i;
+    int is_en = (lang == SDATA_LANG_EN) ? 1 : 0;
+    if (!t || !col1 || !col2) return;
+    for (i = 0u; i < 5u; ++i) {
+        col1[i][0] = '\0';
+        col2[i][0] = '\0';
+    }
+
+    if (t->ch[SDATA_CH_WT].valid) sdata_append_i32(col1[0], 32u, t->ch[SDATA_CH_WT].value);
+    else sdata_str_copy(col1[0], 32u, "--");
+    sdata_str_copy(col2[0], 16u, is_en ? "\xc2\xb0" "C WT" : "\xc2\xb0" "C \xe6\xb0\xb4\xe6\xb8\xa9");
+
+    if (t->ch[SDATA_CH_OIL].valid) sdata_append_i32(col1[1], 32u, t->ch[SDATA_CH_OIL].value);
+    else sdata_str_copy(col1[1], 32u, "--");
+    sdata_str_copy(col2[1], 16u, is_en ? "\xc2\xb0" "C OIL" : "\xc2\xb0" "C \xe6\x9c\xba\xe6\xb2\xb9");
+
+    if (t->ch[SDATA_CH_RPM].valid) sdata_append_i32(col1[2], 32u, t->ch[SDATA_CH_RPM].value);
+    else sdata_str_copy(col1[2], 32u, "--");
+    sdata_str_copy(col2[2], 16u, is_en ? "rpm" : "rpm \xe8\xbd\xac\xe9\x80\x9f");
+
+    if (t->ch[SDATA_CH_VOLT].valid) sdata_append_fixed(col1[3], 32u, t->ch[SDATA_CH_VOLT].value, 1u);
+    else sdata_str_copy(col1[3], 32u, "--");
+    sdata_str_copy(col2[3], 16u, is_en ? "V BAT" : "V \xe7\x94\xb5\xe5\x8e\x8b");
+
+    if (t->ch[SDATA_CH_FUEL].valid) sdata_append_fixed(col1[4], 32u, t->ch[SDATA_CH_FUEL].value, 1u);
+    else sdata_str_copy(col1[4], 32u, "--");
+    sdata_str_copy(col2[4], 16u, is_en ? "L FUEL" : "L \xe6\xb2\xb9\xe9\x87\x8f");
+}
+
+void sdata_format_v7_split_rows(const sdata_telemetry_t *t,
+                                char col1[5][32],
+                                char col2[5][16])
+{
+    sdata_format_split_rows_lang(t, SDATA_LANG_ZH, col1, col2);
+}
+
+static int parse_channel_name(const char *name, uint8_t *out_ch)
+{
+    if (sdata_str_eq(name, "WT"))   { *out_ch = SDATA_CH_WT; return 0; }
+    if (sdata_str_eq(name, "OIL"))  { *out_ch = SDATA_CH_OIL; return 0; }
+    if (sdata_str_eq(name, "RPM"))  { *out_ch = SDATA_CH_RPM; return 0; }
+    if (sdata_str_eq(name, "THR"))  { *out_ch = SDATA_CH_THR; return 0; }
+    if (sdata_str_eq(name, "GEAR")) { *out_ch = SDATA_CH_GEAR; return 0; }
+    if (sdata_str_eq(name, "SPD"))  { *out_ch = SDATA_CH_SPD; return 0; }
+    if (sdata_str_eq(name, "VOLT")) { *out_ch = SDATA_CH_VOLT; return 0; }
+    if (sdata_str_eq(name, "FUEL")) { *out_ch = SDATA_CH_FUEL; return 0; }
+    return -1;
+}
+
+static int parse_enc_name(const char *name, sdata_enc_t *out_enc)
+{
+    if (sdata_str_eq(name, "u8"))          { *out_enc = SDATA_ENC_U8; return 0; }
+    if (sdata_str_eq(name, "u16be"))       { *out_enc = SDATA_ENC_U16_BE; return 0; }
+    if (sdata_str_eq(name, "u16le"))       { *out_enc = SDATA_ENC_U16_LE; return 0; }
+    if (sdata_str_eq(name, "gear_ascii"))  { *out_enc = SDATA_ENC_GEAR_ASCII; return 0; }
+    if (sdata_str_eq(name, "gear_bmw"))    { *out_enc = SDATA_ENC_GEAR_BMW_CODE; return 0; }
+    return -1;
+}
+
+static void trim_ws(char *s)
+{
+    size_t len, start = 0u;
+    if (!s) return;
+    while (s[start] == ' ' || s[start] == '\t' || s[start] == '\r') ++start;
+    if (start > 0u) {
+        size_t i = 0u;
+        while (s[start + i] != '\0') {
+            s[i] = s[start + i];
+            ++i;
+        }
+        s[i] = '\0';
+    }
+    len = sdata_str_len(s);
+    while (len > 0u && (s[len - 1u] == ' ' || s[len - 1u] == '\t' || s[len - 1u] == '\r')) {
+        s[--len] = '\0';
+    }
+}
+
+static char *find_char(char *s, char c)
+{
+    while (s && *s != '\0') {
+        if (*s == c) return s;
+        ++s;
+    }
+    return (char *)0;
+}
+
+/* 静态工作缓冲（避免在 QNX SH-4 线程栈上分配 3.7KB+4KB 局部数组导致栈溢出） */
+static sdata_pid_map_t s_pid_parse_tmp;
+static char            s_pid_file_buf[8192];
+
+static int parse_len_opt_token(const char *tok, sdata_pid_rule_t *rule)
+{
+    uint32_t v = 0u;
+    if (!tok || !rule) return -1;
+    if (sdata_str_eq(tok, "verified")) {
+        rule->unverified_candidate = 0;
+        return 0;
+    }
+    if (tok[0] == 'l' && tok[1] == 'e' && tok[2] == 'n' && tok[3] == '=') {
+        const char *val = tok + 4;
+        const char *dots = val;
+        while (*dots != '\0' && !(dots[0] == '.' && dots[1] == '.')) ++dots;
+        if (dots[0] == '.' && dots[1] == '.') {
+            char lo_buf[16];
+            size_t lo_n = (size_t)(dots - val);
+            uint32_t lo = 0u, hi = 0u;
+            if (lo_n == 0u || lo_n >= sizeof(lo_buf)) return -1;
+            memcpy(lo_buf, val, lo_n);
+            lo_buf[lo_n] = '\0';
+            if (sdata_parse_u32(lo_buf, &lo) != 0 || sdata_parse_u32(dots + 2, &hi) != 0) return -1;
+            if (lo > SDATA_DIAG_MAX_RSP || hi > SDATA_DIAG_MAX_RSP || (hi > 0u && lo > hi)) return -1;
+            rule->min_rsp_len = (uint16_t)lo;
+            rule->max_rsp_len = (uint16_t)hi;
+            return 0;
+        }
+        if (sdata_parse_u32(val, &v) != 0 || v == 0u || v > SDATA_DIAG_MAX_RSP) return -1;
+        rule->min_rsp_len = (uint16_t)v;
+        rule->max_rsp_len = (uint16_t)v;
+        return 0;
+    }
+    if (tok[0] == 'm' && tok[1] == 'i' && tok[2] == 'n' &&
+        tok[3] == 'l' && tok[4] == 'e' && tok[5] == 'n' && tok[6] == '=') {
+        if (sdata_parse_u32(tok + 7, &v) != 0 || v > SDATA_DIAG_MAX_RSP) return -1;
+        rule->min_rsp_len = (uint16_t)v;
+        return 0;
+    }
+    if (tok[0] == 'm' && tok[1] == 'a' && tok[2] == 'x' &&
+        tok[3] == 'l' && tok[4] == 'e' && tok[5] == 'n' && tok[6] == '=') {
+        if (sdata_parse_u32(tok + 7, &v) != 0 || v > SDATA_DIAG_MAX_RSP) return -1;
+        rule->max_rsp_len = (uint16_t)v;
+        return 0;
+    }
+    return -1;
+}
+
+/*
+ * pid_map.ini 格式（每行一条规则，严格只读校验）：
+ *   CH=ECU,REQHEX,OFFSET,ENC,SCALE_NUM,SCALE_DEN,OFFSET_VAL,MIN,MAX[,verified][,len=N|minlen=N|maxlen=N]
+ * 示例:
+ *   WT=12,224000,19,u8,3,4,-48,-40,150,verified,minlen=40
+ *   WT=12,22F405,3,u8,1,1,-40,-40,150,len=4
+ */
+int sdata_pid_map_parse_text(sdata_pid_map_t *map, const char *text, size_t len)
+{
+    size_t pos = 0u;
+    if (!map || !text) return -1;
+    memset(&s_pid_parse_tmp, 0, sizeof(s_pid_parse_tmp));
+    s_pid_parse_tmp.loaded_from_file = 1;
+    sdata_str_copy(s_pid_parse_tmp.source_note, sizeof(s_pid_parse_tmp.source_note), "PID_MAP_INI");
+
+    while (pos < len) {
+        char line[160];
+        size_t li = 0u;
+        char *eq;
+        char *toks[13];
+        unsigned nt = 0u, ti;
+        char *p;
+        sdata_pid_rule_t rule;
+        size_t req_len = 0u;
+        int32_t v;
+        int opt_bad = 0;
+
+        while (pos < len && text[pos] != '\n') {
+            if (li + 1u < sizeof(line)) line[li++] = text[pos];
+            ++pos;
+        }
+        if (pos < len && text[pos] == '\n') ++pos;
+        line[li] = '\0';
+        trim_ws(line);
+        if (line[0] == '\0' || line[0] == '#' || line[0] == ';' || line[0] == '[') continue;
+
+        eq = find_char(line, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        trim_ws(line);
+        memset(&rule, 0, sizeof(rule));
+        if (parse_channel_name(line, &rule.channel) != 0) continue;
+
+        p = eq + 1;
+        while (nt < 13u) {
+            char *comma = find_char(p, ',');
+            if (comma) *comma = '\0';
+            trim_ws(p);
+            toks[nt++] = p;
+            if (!comma) break;
+            p = comma + 1;
+        }
+        if (nt < 9u) continue;
+        if (sdata_parse_hex_u8(toks[0], &rule.ecu) != 0) continue;
+        /* 禁止广播地址 0xDF / 0xFF，防全车并发回包风暴 */
+        if (!sdata_ecu_addr_allowed(rule.ecu)) continue;
+        if (sdata_parse_hex_bytes(toks[1], rule.req, sizeof(rule.req), &req_len) != 0) continue;
+        /* 关键安全校验：配置文件中的请求同样必须通过严格只读白名单！ */
+        if (!sdata_diag_allowed(rule.req, req_len)) continue;
+        rule.req_len = (uint8_t)req_len;
+
+        if (sdata_parse_i32(toks[2], &v) != 0 || v < 0 || v > 250) continue;
+        rule.offset = (uint8_t)v;
+        if (parse_enc_name(toks[3], &rule.enc) != 0) continue;
+        if (sdata_parse_i32(toks[4], &rule.scale_num) != 0) continue;
+        /* 限制 |scale_num| <= 32767 防 int32 乘法溢出 UB */
+        if (rule.scale_num < -32767 || rule.scale_num > 32767) continue;
+        if (sdata_parse_i32(toks[5], &rule.scale_den) != 0 || rule.scale_den == 0) continue;
+        if (sdata_parse_i32(toks[6], &rule.offset_val) != 0) continue;
+        if (sdata_parse_i32(toks[7], &rule.min_valid) != 0) continue;
+        if (sdata_parse_i32(toks[8], &rule.max_valid) != 0) continue;
+        if (rule.channel != SDATA_CH_GEAR && rule.min_valid > rule.max_valid) continue;
+
+        rule.unverified_candidate = 1;
+        for (ti = 9u; ti < nt; ++ti) {
+            if (toks[ti][0] == '\0') continue;
+            if (parse_len_opt_token(toks[ti], &rule) != 0) {
+                opt_bad = 1;
+                break;
+            }
+        }
+        if (opt_bad) continue;
+        if (rule.max_rsp_len > 0u && rule.min_rsp_len > rule.max_rsp_len) continue;
+        rule.enabled = 1;
+
+        if (s_pid_parse_tmp.count < SDATA_PID_MAX_RULES) {
+            memcpy(&s_pid_parse_tmp.rules[s_pid_parse_tmp.count], &rule, sizeof(rule));
+            ++s_pid_parse_tmp.count;
+        }
+    }
+
+    if (s_pid_parse_tmp.count == 0u) return -1;
+    memcpy(map, &s_pid_parse_tmp, sizeof(*map));
+    return 0;
+}
+
+int sdata_pid_map_load_file(sdata_pid_map_t *map, const char *path)
+{
+    size_t n = 0u;
+    if (!map || !path) return -1;
+    if (sdata_file_read_all(path, s_pid_file_buf, sizeof(s_pid_file_buf), &n) != 0) return -1;
+    /* 若文件触及缓冲上限，截断至最后一个换行符，防止半行被错误解析 */
+    if (n >= sizeof(s_pid_file_buf) - 1u) {
+        while (n > 0u && s_pid_file_buf[n - 1u] != '\n') --n;
+        s_pid_file_buf[n] = '\0';
+    }
+    return sdata_pid_map_parse_text(map, s_pid_file_buf, n);
+}
+
+static void append_ch_snap(char *out, size_t cap, const char *label,
+                           const sdata_channel_val_t *c, unsigned fixed_dec)
+{
+    sdata_str_append(out, cap, label);
+    sdata_str_append(out, cap, "=");
+    if (!c->valid) {
+        sdata_str_append(out, cap, "--");
+    } else if (c->text[0] != '\0') {
+        sdata_str_append(out, cap, c->text);
+    } else if (fixed_dec > 0u) {
+        sdata_append_fixed(out, cap, c->value, fixed_dec);
+    } else {
+        sdata_append_i32(out, cap, c->value);
+    }
+    sdata_str_append(out, cap, " src=");
+    sdata_str_append(out, cap, c->source == SDATA_SRC_MOIP ? "MOIP" :
+                               (c->source == SDATA_SRC_RHMI ? "RHMI" : "NONE"));
+    sdata_str_append(out, cap, " upd=");
+    sdata_append_u32(out, cap, c->updates);
+    sdata_str_append(out, cap, "\n");
+}
+
+size_t sdata_telemetry_format_snapshot(const sdata_telemetry_t *t,
+                                       const sdata_pid_map_t *map,
+                                       int top_temp_on,
+                                       uint32_t now_ms,
+                                       char *out, size_t cap)
+{
+    if (!t || !out || cap == 0u) return 0u;
+    out[0] = '\0';
+    sdata_str_append(out, cap, "=== E92 CIC Sport Data Snapshot (READ-ONLY) ===\n");
+    sdata_str_append(out, cap, "ms="); sdata_append_u32(out, cap, now_ms);
+    sdata_str_append(out, cap, " top_temp="); sdata_str_append(out, cap, top_temp_on ? "ON" : "OFF");
+    sdata_str_append(out, cap, " clock="); sdata_str_append(out, cap, t->last_clock);
+    sdata_str_append(out, cap, "\nmoip_state="); sdata_append_i32(out, cap, t->moip_state);
+    sdata_str_append(out, cap, " conn="); sdata_append_i32(out, cap, t->moip_connected);
+    sdata_str_append(out, cap, " tester=0x"); sdata_append_hex_u8(out, cap, t->moip_tester);
+    sdata_str_append(out, cap, " ok="); sdata_append_u32(out, cap, t->poll_ok);
+    sdata_str_append(out, cap, " err="); sdata_append_u32(out, cap, t->poll_err);
+    sdata_str_append(out, cap, " to="); sdata_append_u32(out, cap, t->poll_timeouts);
+    sdata_str_append(out, cap, " nrc=0x"); sdata_append_hex_u8(out, cap, t->moip_last_nrc);
+    sdata_str_append(out, cap, " most_err=0x"); sdata_append_hex_u8(out, cap, t->moip_last_err);
+    sdata_str_append(out, cap, "\n");
+    if (map) {
+        sdata_str_append(out, cap, "pid_map=");
+        sdata_str_append(out, cap, map->source_note);
+        sdata_str_append(out, cap, " rules=");
+        sdata_append_u32(out, cap, map->count);
+        sdata_str_append(out, cap, "\n");
+    }
+
+    append_ch_snap(out, cap, "WT",   &t->ch[SDATA_CH_WT],   0u);
+    append_ch_snap(out, cap, "OIL",  &t->ch[SDATA_CH_OIL],  0u);
+    append_ch_snap(out, cap, "RPM",  &t->ch[SDATA_CH_RPM],  0u);
+    append_ch_snap(out, cap, "THR",  &t->ch[SDATA_CH_THR],  0u);
+    append_ch_snap(out, cap, "GEAR", &t->ch[SDATA_CH_GEAR], 0u);
+    append_ch_snap(out, cap, "SPD",  &t->ch[SDATA_CH_SPD],  0u);
+    append_ch_snap(out, cap, "VOLT", &t->ch[SDATA_CH_VOLT], 1u);
+    append_ch_snap(out, cap, "FUEL", &t->ch[SDATA_CH_FUEL], 1u);
+
+    sdata_str_append(out, cap, "rhmi spd="); sdata_append_u32(out, cap, t->rhmi_speed_events);
+    sdata_str_append(out, cap, " fuel="); sdata_append_u32(out, cap, t->rhmi_fuel_events);
+    sdata_str_append(out, cap, " clk="); sdata_append_u32(out, cap, t->rhmi_clock_events);
+    sdata_str_append(out, cap, "\n");
+
+    if (t->last_raw_len > 0u) {
+        sdata_str_append(out, cap, "last_raw ecu=0x");
+        sdata_append_hex_u8(out, cap, t->last_raw_ecu);
+        sdata_str_append(out, cap, " data=");
+        sdata_append_hex_bytes(out, cap, t->last_raw_rsp, t->last_raw_len, ' ');
+        sdata_str_append(out, cap, "\n");
+    }
+    return sdata_str_len(out);
+}

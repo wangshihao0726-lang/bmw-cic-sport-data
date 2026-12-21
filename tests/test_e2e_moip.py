@@ -1,0 +1,651 @@
+#!/usr/bin/env python3
+"""端到端 MOIP 1.2 本地 TCP 仿真验收测试。
+
+验证场景:
+  1. 模拟完整 MOIP 1.2 服务端 (版本协商 1.2 -> 网络 ON 04 -> 注册表快照含 06/F7 -> REG_MODEL -> 0050 应答 + 0B processing + 7F xx 78 pending)。
+  2. 运行 moip_probe --scan-e92 验证 4 个 ECU (00/60/12/18) 1A 80 读取及日志文件落盘。
+  3. 运行 moip_probe 发送禁止指令 14FFFFFF 与 2EF190，验证客户端拦截且服务端收到 0 条禁止指令。
+  4. 运行 test_module_host 验证后台线程轮询刷新、Top Temp 切换、Debug Snapshot 写入、超时撤回 --、干净退出。
+"""
+import os
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+from pathlib import Path
+
+
+def make_fblock_diag_reply(tester: int, ecu: int, payload: bytes, op: int = 0x0C) -> bytes:
+    body = bytes([0x02, 0xDB, 0x00, 0x00, 0x06, tester, 0x00, 0x50, op, 0x00, ecu, tester]) + payload
+    return struct.pack(">H", len(body) + 2) + body
+
+
+def make_processing(tester: int) -> bytes:
+    body = bytes([0x02, 0xDB, 0x00, 0x00, 0x06, tester, 0x00, 0x50, 0x0B, 0x00])
+    return struct.pack(">H", len(body) + 2) + body
+
+
+class FakeMoipServer:
+    def __init__(self, only_fa: bool = False, manual_mt: bool = False, inject_inc_reg: bool = True, inject_stale_did: bool = True):
+        self.only_fa = only_fa
+        self.manual_mt = manual_mt
+        self.inject_inc_reg = inject_inc_reg
+        self.inject_stale_did = inject_stale_did
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(8)
+        self.port = self.sock.getsockname()[1]
+        self.stop_ev = threading.Event()
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.forbidden_seen = []
+        self.broadcast_seen = []
+        self.requests_seen = []
+        self.accept_count = 0
+        self.pending_sent_once = False
+        self.inc_reg_sent_once = False
+        self.stale_did_sent_once = False
+        self.lock = threading.Lock()
+
+    def start(self):
+        self.thread.start()
+
+    def stop(self):
+        self.stop_ev.set()
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+        self.thread.join(timeout=2.0)
+
+    def _serve(self):
+        while not self.stop_ev.is_set():
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                break
+            with self.lock:
+                self.accept_count += 1
+            threading.Thread(target=self._handle_client, args=(conn,), daemon=True).start()
+
+    def _read_frame(self, conn: socket.socket):
+        hdr = b""
+        while len(hdr) < 2:
+            chunk = conn.recv(2 - len(hdr))
+            if not chunk:
+                return None
+            hdr += chunk
+        flen = struct.unpack(">H", hdr)[0]
+        if flen < 4:
+            return None
+        rest = b""
+        while len(rest) < flen - 2:
+            chunk = conn.recv(flen - 2 - len(rest))
+            if not chunk:
+                return None
+            rest += chunk
+        return hdr + rest
+
+    def _handle_client(self, conn: socket.socket):
+        try:
+            conn.settimeout(5.0)
+            while not self.stop_ev.is_set():
+                frame = self._read_frame(conn)
+                if frame is None:
+                    break
+                # 版本协商 -> 回应 1.2
+                if frame[2] == 0x06:
+                    conn.sendall(bytes.fromhex("000806DB00010002"))
+                # DevDeviceRegReady -> 发送网络 ON + 注册表快照
+                elif frame[2] == 0x01 and frame[3] == 0x09:
+                    conn.sendall(bytes.fromhex("00040304"))
+                    if self.only_fa:
+                        pairs = [0x06, 0xFA]
+                    else:
+                        pairs = [0x06, 0xF4, 0x06, 0xF7, 0x06, 0xFA]
+                    reg_body = bytes([0x02, 0xDB, 0x00, 0x00, 0x02, 0x00, 0x0A, 0x01, 0x0C, 0x00] + pairs)
+                    conn.sendall(struct.pack(">H", len(reg_body) + 2) + reg_body)
+                # REG_MODEL
+                elif frame[2] == 0x01 and frame[3] == 0x00:
+                    pass
+                # 诊断请求
+                elif frame[2] == 0x02 and frame[3] == 0xDB and len(frame) >= 15 and frame[6] == 0x06 and frame[8:10] == b"\x00\x50":
+                    tester = frame[12]
+                    ecu = frame[13]
+                    req = frame[14:]
+                    sid = req[0]
+                    with self.lock:
+                        self.requests_seen.append((ecu, req.hex().upper()))
+                        if ecu in (0xDF, 0xFF):
+                            self.broadcast_seen.append((ecu, req.hex().upper()))
+                        if sid in (0x14, 0x2E, 0x27, 0x31, 0x10, 0x11, 0x34, 0x36, 0x37):
+                            self.forbidden_seen.append((ecu, req.hex().upper()))
+                    # P1-3 回归：插入不含 06/<tester> 的 MOIP 1.2 增量注册表变更帧 (0A 00)，客户端不可误判注销断连
+                    if self.inject_inc_reg and not self.inc_reg_sent_once:
+                        self.inc_reg_sent_once = True
+                        inc_body = bytes([0x02, 0xDB, 0x00, 0x00, 0x02, 0x00, 0x0A, 0x00, 0x0C, 0x00, 0x32, 0x01])
+                        conn.sendall(struct.pack(">H", len(inc_body) + 2) + inc_body)
+                    # P1-2 回归：在 22 F4 05 应答前注入一条同 ECU 同 SID 但错 DID (62 99 99) 的迟到包，验证客户端丢弃
+                    if self.inject_stale_did and ecu == 0x12 and req == b"\x22\xF4\x05" and not self.stale_did_sent_once:
+                        self.stale_did_sent_once = True
+                        conn.sendall(make_fblock_diag_reply(tester, ecu, bytes([0x62, 0x99, 0x99, 0xFF])))
+                    # 模拟一次 0B processing + 7F xx 78 Response Pending
+                    if ecu == 0x12 and req == b"\x1A\x80" and not self.pending_sent_once:
+                        self.pending_sent_once = True
+                        conn.sendall(make_processing(tester))
+                        conn.sendall(make_fblock_diag_reply(tester, ecu, bytes([0x7F, 0x1A, 0x78])))
+                    # 手动挡场景：无 0x18 EGS（静默超时，验证不断连），且 DME 走标准 UDS
+                    if self.manual_mt and ecu == 0x18:
+                        continue
+                    reply = self._make_ecu_reply(ecu, req)
+                    if reply is not None:
+                        conn.sendall(make_fblock_diag_reply(tester, ecu, reply))
+        except OSError:
+            pass
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def _make_ecu_reply(self, ecu: int, req: bytes):
+        if self.manual_mt:
+            if req == b"\x1A\x80":
+                return bytes([0x5A, 0x80, ecu, 0x01, 0x02, 0x03])
+            if ecu == 0x12 and req == b"\x22\x40\x00":
+                # 非 MSV80 31B 短响应干扰包（测试防误锁）
+                return bytes([0x62, 0x40, 0x00]) + bytes([0xAA] * 28)
+            if ecu == 0x12 and req == b"\x22\xF4\x05":
+                return bytes([0x62, 0xF4, 0x05, 132])        # WT = 92C (4B)
+            if ecu == 0x12 and req == b"\x22\xF4\x5C":
+                return bytes([0x62, 0xF4, 0x5C, 128])        # OIL = 88C (4B)
+            if ecu == 0x12 and req == b"\x22\xF4\x0C":
+                return bytes([0x62, 0xF4, 0x0C]) + struct.pack(">H", 961 * 4)  # RPM = 961 (5B)
+            if ecu == 0x12 and req == b"\x22\xF4\x42":
+                return bytes([0x62, 0xF4, 0x42]) + struct.pack(">H", 14200)    # VOLT = 14.2V (5B)
+            if ecu == 0x60 and req == b"\x21\x0A":
+                return bytes([0x61, 0x0A, 0x08, 0xC0, 0x00, 0x00, 0x08, 0xC0, 0x07, 0x6E, 0x01])
+            return bytes([0x7F, req[0], 0x31])
+        return _make_shared_ecu_reply(ecu, req)
+
+
+def _make_shared_ecu_reply(ecu: int, req: bytes):
+    if req == b"\x1A\x80":
+        return bytes([0x5A, 0x80, ecu, 0x01, 0x02, 0x03])
+    if req == b"\x22\xF1\x50":
+        return bytes([0x62, 0xF1, 0x50, ecu, 0x10])
+    if ecu == 0x12 and req == b"\x22\x40\x00":
+        # 实车 47 字节 MSV80 22 40 00 仿真帧: RPM=961, WT=92C(187), OIL=88C(182)
+        rsp = bytearray(47)
+        rsp[0:3] = b"\x62\x40\x00"
+        rsp[10:12] = struct.pack(">H", 961)
+        rsp[19] = 187
+        rsp[30] = 182
+        return bytes(rsp)
+    if ecu == 0x12 and req == b"\x22\xF4\x05":
+        return bytes([0x62, 0xF4, 0x05, 132])   # WT = 92C
+    if ecu == 0x12 and req == b"\x22\xF4\x5C":
+        return bytes([0x62, 0xF4, 0x5C, 128])   # OIL = 88C
+    if ecu == 0x12 and req == b"\x21\x0B":
+        return bytes([0x61, 0x0B, 132])          # WT = 92C
+    if ecu == 0x12 and req == b"\x21\x0C":
+        return bytes([0x61, 0x0C, 128])          # OIL = 88C
+    if ecu == 0x12 and req == b"\x21\x0D":
+        rpm_raw = 961 * 4                        # 961 RPM
+        return bytes([0x61, 0x0D]) + struct.pack(">H", rpm_raw)
+    if ecu == 0x12 and req == b"\x21\x0E":
+        return bytes([0x61, 0x0E, 32])           # THR = 12%
+    if ecu == 0x12 and req == b"\x21\x0F":
+        return bytes([0x61, 0x0F, 142])          # VOLT = 14.2V
+    if ecu == 0x18 and req == b"\x22\x40\x02":
+        return bytes([0x62, 0x40, 0x02, 0x13])   # GEAR = D3
+    if ecu == 0x18 and req == b"\x21\x02":
+        return bytes([0x61, 0x02, 0x5E])         # GS1912 6HP 变速箱油温 raw=94 (不可误当 9.4V!)
+    if ecu == 0x63 and req == b"\x22\x17\x0c":
+        return bytes([0x62, 0x17, 0x0C]) + struct.pack(">H", 14200)  # CIC 供电电压 = 14.2V (5B)
+    if ecu == 0x18 and req == b"\x21\x01":
+        return bytes([0x61, 0x01, 0x13])         # GEAR = D3 (兼容 test_module_host)
+    if ecu == 0x60 and req == b"\x21\x0A":
+        # 实车 KOMBI 21 0A 响应: 阻尼表显 0x076E = 1902 -> 1902*10/128 = 148 (14.8L)
+        return bytes([0x61, 0x0A, 0x08, 0xC0, 0x00, 0x00, 0x08, 0xC0, 0x07, 0x6E, 0x01])
+    if ecu == 0x60 and req == b"\x21\x10":
+        return bytes([0x61, 0x10]) + struct.pack(">H", 385) # FUEL = 38.5L
+    if ecu == 0x60 and req == b"\x21\x21":
+        return bytes([0x61, 0x21]) + struct.pack(">H", 14200) # KOMBI 电池电压 = 14.2V (4B)
+    return bytes([0x7F, req[0], 0x31])
+
+
+def make_gmtp_reg_frame(new_entries, inv_entries=()):
+    body = bytearray([0x07, 0x01])
+    body += struct.pack(">HH", len(new_entries), len(inv_entries))
+    for dev_id, fblk, inst in new_entries:
+        body += struct.pack(">HBB", dev_id, fblk, inst)
+    for dev_id, fblk, inst in inv_entries:
+        body += struct.pack(">HBB", dev_id, fblk, inst)
+    return struct.pack(">H", len(body) + 2) + bytes(body)
+
+
+def make_gmtp_diag_reply(src_dev: int, tester: int, ecu: int, payload: bytes, op: int = 0x0C, flags: int = 0x01) -> bytes:
+    """B0909 实车回包头为 02 00 且 flags=0x01 (第 3 轮实车实证)。"""
+    body = bytes([0x02, 0x00, (src_dev >> 8) & 0xFF, src_dev & 0xFF,
+                  0x06, tester, 0x00, 0x50, op, flags, ecu, tester]) + payload
+    return struct.pack(">H", len(body) + 2) + body
+
+
+def make_gmtp_fblock_error(src_dev: int, tester: int, err: int = 0x07, info: int = 0x02) -> bytes:
+    """MOST FBlock Error (OpType=0x0F)，用于验证单次路由拒绝不会炸毁健康会话。"""
+    body = bytes([0x02, 0x00, (src_dev >> 8) & 0xFF, src_dev & 0xFF,
+                  0x06, tester, 0x00, 0x50, 0x0F, 0x00, err, info])
+    return struct.pack(">H", len(body) + 2) + body
+
+
+class FakeGmtpB0909Server:
+    """严格重放实车 B0909 GMTP v1 协议行为（mtp03 + ChannelSocketAdapter）。"""
+
+    def __init__(self, only_fa: bool = False, msv80_real_only: bool = False, merr_cic_volt_once: bool = False):
+        self.only_fa = only_fa
+        self.msv80_real_only = msv80_real_only
+        self.merr_cic_volt_once = merr_cic_volt_once
+        self.merr_cic_volt_sent = False
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(8)
+        self.port = self.sock.getsockname()[1]
+        self.stop_ev = threading.Event()
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.forbidden_seen = []
+        self.hb_resps = 0
+        self.reg_models = []
+        self.accept_count = 0
+        self.diag_noise_sent = False
+        self.lock = threading.Lock()
+
+    def start(self):
+        self.thread.start()
+
+    def stop(self):
+        self.stop_ev.set()
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+        self.thread.join(timeout=2.0)
+
+    def _serve(self):
+        while not self.stop_ev.is_set():
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                break
+            with self.lock:
+                self.accept_count += 1
+            threading.Thread(target=self._handle_client, args=(conn,), daemon=True).start()
+
+    def _read_frame(self, conn: socket.socket):
+        hdr = b""
+        while len(hdr) < 2:
+            chunk = conn.recv(2 - len(hdr))
+            if not chunk:
+                return None
+            hdr += chunk
+        flen = struct.unpack(">H", hdr)[0]
+        if flen < 4:
+            return None
+        rest = b""
+        while len(rest) < flen - 2:
+            chunk = conn.recv(flen - 2 - len(rest))
+            if not chunk:
+                return None
+            rest += chunk
+        return hdr + rest
+
+    def _handle_client(self, conn: socket.socket):
+        try:
+            conn.settimeout(5.0)
+            while not self.stop_ev.is_set():
+                frame = self._read_frame(conn)
+                if frame is None:
+                    break
+                mtype, msub = frame[2], frame[3]
+                # 06 DB 在 B0909 跳表被无害忽略
+                if mtype == 0x06:
+                    continue
+                # DevDeviceRegReady -> 依次发送 04DB, 0BDB, 372B 0701 (91条), 0500 (不发 0304/0A01!)
+                elif mtype == 0x01 and msub == 0x09:
+                    conn.sendall(bytes.fromhex("000604DB0000"))
+                    conn.sendall(bytes.fromhex("00060BDB0100"))
+                    if self.only_fa:
+                        entries = [(0x0100, 0x06, 0xFA)]
+                    else:
+                        entries = [
+                            (0x0100, 0x06, 0xF4),
+                            (0x0100, 0x06, 0xF7),
+                            (0x0100, 0x06, 0xFA),
+                        ]
+                    idx = 0
+                    while len(entries) < 91:
+                        entries.append((0x0100, 0x20 + idx, idx % 16))
+                        idx += 1
+                    reg = make_gmtp_reg_frame(entries)
+                    assert len(reg) == 372
+                    conn.sendall(reg)
+                    conn.sendall(bytes.fromhex("00040500"))
+                # 心跳应答 0004 0501
+                elif mtype == 0x05 and msub == 0x01:
+                    with self.lock:
+                        self.hb_resps += 1
+                # REG_MODEL
+                elif mtype == 0x01 and msub == 0x00 and len(frame) == 8:
+                    with self.lock:
+                        self.reg_models.append(frame)
+                # 诊断请求 02 DB
+                elif mtype == 0x02 and msub == 0xDB and len(frame) >= 15 and frame[6] == 0x06 and frame[8:10] == b"\x00\x50":
+                    tester = frame[12]
+                    ecu = frame[13]
+                    req = frame[14:]
+                    sid = req[0]
+                    with self.lock:
+                        if sid in (0x14, 0x2E, 0x27, 0x31, 0x10, 0x11, 0x34, 0x36, 0x37):
+                            self.forbidden_seen.append((ecu, req.hex().upper()))
+                    # 首次诊断插入无关 0701 上线 + 心跳 + flags=0x12 Async Close 帧
+                    if not self.diag_noise_sent:
+                        self.diag_noise_sent = True
+                        conn.sendall(make_gmtp_reg_frame([(0x0100, 0x32, 0x01)]))
+                        conn.sendall(bytes.fromhex("00040500"))
+                        conn.sendall(make_gmtp_diag_reply(0x0100, tester, ecu, b"\x00", flags=0x12))
+                    if self.merr_cic_volt_once and not self.merr_cic_volt_sent and ecu == 0x63 and req == b"\x22\x17\x0c":
+                        self.merr_cic_volt_sent = True
+                        conn.sendall(make_gmtp_fblock_error(0x0100, tester, 0x07, 0x02))
+                        continue
+                    if self.msv80_real_only and ecu == 0x12 and req in (b"\x22\xF4\x05", b"\x22\xF4\x5C", b"\x22\xF4\x0C", b"\x22\xF4\x42"):
+                        reply = bytes([0x7F, 0x22, 0x31])
+                    else:
+                        reply = _make_shared_ecu_reply(ecu, req)
+                    if reply is not None:
+                        conn.sendall(make_gmtp_diag_reply(0x0100, tester, ecu, reply))
+        except OSError:
+            pass
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+
+def main():
+    if len(sys.argv) not in (3, 4):
+        raise SystemExit(f"usage: {sys.argv[0]} <moip_probe_bin> <test_module_host_bin> [test_sd_plugin_host_bin]")
+    probe_bin = sys.argv[1]
+    mod_bin = sys.argv[2]
+    sd_bin = sys.argv[3] if len(sys.argv) >= 4 else None
+
+    srv = FakeMoipServer()
+    srv.start()
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            log_path = os.path.join(td, "scan.log")
+
+            # 1. --scan-e92
+            r1 = subprocess.run(
+                [probe_bin, "-p", str(srv.port), "--settle", "0", "--log", log_path, "--scan-e92"],
+                capture_output=True, text=True, timeout=15
+            )
+            print(r1.stdout)
+            if r1.returncode != 0:
+                raise SystemExit(f"moip_probe --scan-e92 failed: {r1.returncode}\n{r1.stderr}")
+            log_txt = Path(log_path).read_text()
+            for ecu_tag in ("ecu=00", "ecu=60", "ecu=12", "ecu=18"):
+                if f"{ecu_tag} req=1A80 result=OK" not in log_txt:
+                    raise SystemExit(f"missing {ecu_tag} OK in scan.log:\n{log_txt}")
+            if not srv.pending_sent_once:
+                raise SystemExit("expected 7F 1A 78 response pending path to execute")
+            if "MOIP_REGISTRY testers=F4,F7,FA" not in r1.stdout:
+                raise SystemExit(f"missing MOIP_REGISTRY testers=F4,F7,FA:\n{r1.stdout}")
+
+            # 1b. --e92-discovery
+            disc_log = os.path.join(td, "discovery.log")
+            r1b = subprocess.run(
+                [probe_bin, "-p", str(srv.port), "--settle", "0", "--log", disc_log, "--e92-discovery"],
+                capture_output=True, text=True, timeout=15
+            )
+            if r1b.returncode != 0:
+                raise SystemExit(f"moip_probe --e92-discovery failed: {r1b.returncode}\n{r1b.stderr}")
+            disc_txt = Path(disc_log).read_text()
+            for marker in ("MOIP_REGISTRY testers=F4,F7,FA", "ecu=12 req=1A80 result=OK", "ecu=12 req=210B result=OK", "ecu=18 req=2101 result=OK"):
+                if marker not in disc_txt:
+                    raise SystemExit(f"missing {marker} in discovery.log:\n{disc_txt}")
+
+            # 1b2. --e92-full-scan
+            full_log = os.path.join(td, "full_scan.log")
+            r1b2 = subprocess.run(
+                [probe_bin, "-p", str(srv.port), "--settle", "0", "--log", full_log, "--e92-full-scan"],
+                capture_output=True, text=True, timeout=20
+            )
+            if r1b2.returncode != 0:
+                raise SystemExit(f"moip_probe --e92-full-scan failed: {r1b2.returncode}\n{r1b2.stderr}")
+            full_txt = Path(full_log).read_text()
+            for marker in (
+                "MOIP_REGISTRY testers=F4,F7,FA",
+                "ecu=12 req=22F405 result=OK",
+                "ecu=12 req=22F45C result=OK",
+                "ecu=12 req=210B result=OK",
+                "ecu=18 req=2101 result=OK",
+                "ecu=60 req=2110 result=OK",
+                "SCAN_SUMMARY ecu=12 range=2100..21FF",
+            ):
+                if marker not in full_txt:
+                    raise SystemExit(f"missing {marker} in full_scan.log:\n{full_txt}")
+
+            # 1c. encdec_sh.py / make_probe_usb.py 编解码双向校验
+            tools_dir = Path(__file__).resolve().parent.parent / "tools"
+            sys.path.insert(0, str(tools_dir))
+            from encdec_sh import transform
+            usb_dir = os.path.join(td, "usb_out")
+            r1c = subprocess.run(
+                [sys.executable, str(tools_dir / "make_probe_usb.py"), "--out", usb_dir],
+                capture_output=True, text=True, timeout=10
+            )
+            if r1c.returncode != 0:
+                raise SystemExit(f"make_probe_usb.py failed:\n{r1c.stderr}")
+            enc_bytes = (Path(usb_dir) / "copie_scr.sh").read_bytes()
+            plain_bytes = (Path(usb_dir) / "E92_MOIP_PROBE" / "copie_scr_plain.ksh").read_bytes()
+            if transform(enc_bytes) != plain_bytes:
+                raise SystemExit("copie_scr.sh round-trip decode mismatch")
+            if b"\r\n" in plain_bytes or b"\r" in plain_bytes:
+                raise SystemExit("copie_scr_plain.ksh must use LF only")
+
+            # 2. 禁止写服务/清码服务、广播 ECU 地址 (DF/FF) 及 32 位回绕端口必须被客户端拦截
+            r2 = subprocess.run(
+                [probe_bin, "-p", str(srv.port), "--settle", "0", "12", "14FFFFFF", "2EF190"],
+                capture_output=True, text=True, timeout=15
+            )
+            print(r2.stdout)
+            if "REFUSED" not in r2.stdout or r2.returncode == 0:
+                raise SystemExit("expected forbidden commands to be refused by moip_probe")
+            if srv.forbidden_seen:
+                raise SystemExit(f"SERVER RECEIVED FORBIDDEN REQUESTS: {srv.forbidden_seen}")
+
+            r2b = subprocess.run(
+                [probe_bin, "-p", str(srv.port), "--settle", "0", "DF", "1A80"],
+                capture_output=True, text=True, timeout=15
+            )
+            if r2b.returncode == 0:
+                raise SystemExit("expected broadcast ECU 0xDF to be refused by moip_probe")
+            if srv.broadcast_seen:
+                raise SystemExit(f"SERVER RECEIVED BROADCAST REQUEST: {srv.broadcast_seen}")
+
+            r2c = subprocess.run(
+                [probe_bin, "-p", "4294967296", "--settle", "0", "--scan-e92"],
+                capture_output=True, text=True, timeout=15
+            )
+            if r2c.returncode == 0:
+                raise SystemExit("expected uint32 overflow port 4294967296 to be rejected")
+
+            # 验证 MOIP 1.2 增量注册表帧 (0A 00) 与错 DID 迟到包均已被安全消化未触发误断连
+            if not srv.inc_reg_sent_once:
+                raise SystemExit("expected MOIP 1.2 incremental registry 0A00 injection to run")
+            if not srv.stale_did_sent_once:
+                raise SystemExit("expected stale/mismatched DID injection to run")
+
+            # 3. 宿主机 CFW 模块后台线程联调测试
+            r3 = subprocess.run(
+                [mod_bin, str(srv.port), td],
+                capture_output=True, text=True, timeout=20
+            )
+            print(r3.stdout)
+            if r3.returncode != 0:
+                raise SystemExit(f"test_module_host failed ({r3.returncode}):\n{r3.stderr}\n{r3.stdout}")
+            if srv.forbidden_seen:
+                raise SystemExit(f"SERVER RECEIVED FORBIDDEN REQUESTS FROM MODULE: {srv.forbidden_seen}")
+
+        print("ALL E2E MOIP 1.2 TESTS PASSED.")
+    finally:
+        srv.stop()
+
+    # 4. B0909 GMTP v1 双协议全套仿真测试（含 372B 注册表、心跳、无关通知、Async Close 过滤）
+    gsrv = FakeGmtpB0909Server(only_fa=False)
+    gsrv.start()
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            glog = os.path.join(td, "gmtp_full.log")
+            rg = subprocess.run(
+                [probe_bin, "-p", str(gsrv.port), "--settle", "80", "--log", glog, "--e92-full-scan"],
+                capture_output=True, text=True, timeout=20
+            )
+            print(rg.stdout)
+            if rg.returncode != 0:
+                raise SystemExit(f"GMTP moip_probe --e92-full-scan failed: {rg.returncode}\n{rg.stderr}")
+            gtxt = Path(glog).read_text()
+            for marker in (
+                "proto=GMTP dev=0000 real=0100",
+                "MOIP_REGISTRY testers=F4,F7,FA",
+                "MOIP_REG_ALL count=91",
+                "ecu=12 req=22F405 result=OK",
+                "ecu=18 req=2101 result=OK",
+                "ecu=60 req=2110 result=OK",
+                "MOIP_DONE hb_replied=",
+            ):
+                if marker not in gtxt:
+                    raise SystemExit(f"missing {marker} in gmtp_full.log:\n{gtxt}")
+            if gsrv.hb_resps < 2:
+                raise SystemExit(f"expected >=2 GMTP heartbeat responses, got {gsrv.hb_resps}")
+            expected_reg = bytes.fromhex("000801000506F7DB")
+            if expected_reg not in gsrv.reg_models:
+                raise SystemExit(f"expected GMTP REG_MODEL {expected_reg.hex().upper()}, got {[r.hex().upper() for r in gsrv.reg_models]}")
+
+            # GMTP 禁止写服务/清码服务仍必须被拦截
+            rg_ref = subprocess.run(
+                [probe_bin, "-p", str(gsrv.port), "--settle", "0", "12", "14FFFFFF", "2EF190"],
+                capture_output=True, text=True, timeout=15
+            )
+            if "REFUSED" not in rg_ref.stdout or rg_ref.returncode == 0:
+                raise SystemExit("expected forbidden commands to be refused in GMTP mode")
+            if gsrv.forbidden_seen:
+                raise SystemExit(f"GMTP SERVER RECEIVED FORBIDDEN REQUESTS: {gsrv.forbidden_seen}")
+
+            # 宿主机 CFW 模块连接 B0909 GMTP v1 仿真服务端联调测试
+            rg_mod = subprocess.run(
+                [mod_bin, str(gsrv.port), td],
+                capture_output=True, text=True, timeout=20
+            )
+            print(rg_mod.stdout)
+            if rg_mod.returncode != 0:
+                raise SystemExit(f"test_module_host (GMTP) failed ({rg_mod.returncode}):\n{rg_mod.stderr}\n{rg_mod.stdout}")
+            if gsrv.forbidden_seen:
+                raise SystemExit(f"GMTP SERVER RECEIVED FORBIDDEN REQUESTS FROM MODULE: {gsrv.forbidden_seen}")
+
+            # 宿主机原生 HmiMain 双层插件核心 (sd_core_main.c) 连接 B0909 GMTP v1 仿真服务端联调测试
+            if sd_bin:
+                with tempfile.TemporaryDirectory() as sd_td:
+                    rsd = subprocess.run(
+                        [sd_bin, str(gsrv.port), sd_td],
+                        capture_output=True, text=True, timeout=25
+                    )
+                    print(rsd.stdout)
+                    if rsd.returncode != 0:
+                        raise SystemExit(f"test_sd_plugin_host (GMTP) failed ({rsd.returncode}):\n{rsd.stderr}\n{rsd.stdout}")
+                    if gsrv.forbidden_seen:
+                        raise SystemExit(f"GMTP SERVER RECEIVED FORBIDDEN REQUESTS FROM SD_CORE: {gsrv.forbidden_seen}")
+    finally:
+        gsrv.stop()
+
+    # 5. B0909 GMTP v1 仅注册 06/FA（无 06/F7）自动回退测试
+    gsrv_fa = FakeGmtpB0909Server(only_fa=True)
+    gsrv_fa.start()
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            falog = os.path.join(td, "gmtp_fa.log")
+            rfa = subprocess.run(
+                [probe_bin, "-p", str(gsrv_fa.port), "--settle", "0", "--log", falog, "--e92-full-scan"],
+                capture_output=True, text=True, timeout=20
+            )
+            print(rfa.stdout)
+            if rfa.returncode != 0:
+                raise SystemExit(f"GMTP only-FA fallback failed: {rfa.returncode}\n{rfa.stderr}")
+            fatxt = Path(falog).read_text()
+            for marker in ("tester=FA rc=0", "MOIP_REGISTRY testers=FA", "ecu=12 req=22F405 result=OK"):
+                if marker not in fatxt:
+                    raise SystemExit(f"missing {marker} in gmtp_fa.log:\n{fatxt}")
+            expected_fa_reg = bytes.fromhex("000801000506FADB")
+            if expected_fa_reg not in gsrv_fa.reg_models:
+                raise SystemExit(f"expected GMTP FA REG_MODEL {expected_fa_reg.hex().upper()}, got {[r.hex().upper() for r in gsrv_fa.reg_models]}")
+    finally:
+        gsrv_fa.stop()
+
+    # 6. 实车 E92 N52 MSV80 纯模式（22 F4xx 全返 NRC 0x31，且 0x63 22 17 0C 首次回 MOST OpType=0x0F EV_ERROR）
+    #    验证: (a) 22 40 00 47B 第 1 轮精确锁定、零退化；
+    #          (b) 单次 EV_ERROR 绝不断开健康连接（accept_count == 1），且 probe_hits.txt 记录 MERR。
+    if sd_bin:
+        gsrv_msv80 = FakeGmtpB0909Server(only_fa=False, msv80_real_only=True, merr_cic_volt_once=True)
+        gsrv_msv80.start()
+        try:
+            with tempfile.TemporaryDirectory() as sd_td:
+                rsd_m = subprocess.run(
+                    [sd_bin, str(gsrv_msv80.port), sd_td],
+                    capture_output=True, text=True, timeout=25
+                )
+                print(rsd_m.stdout)
+                if rsd_m.returncode != 0:
+                    raise SystemExit(f"test_sd_plugin_host (MSV80-real-only) failed ({rsd_m.returncode}):\n{rsd_m.stderr}\n{rsd_m.stdout}")
+                if not gsrv_msv80.merr_cic_volt_sent:
+                    raise SystemExit("expected MOST EV_ERROR injection for 0x63 22 17 0C to run")
+                if gsrv_msv80.accept_count != 1:
+                    raise SystemExit(f"expected single stable connection for MSV80 (EV_ERROR must not disconnect), got {gsrv_msv80.accept_count}")
+                hits_txt = (Path(sd_td) / "probe_hits.txt").read_text()
+                if "MERR ecu=0x63 req=22170C err=0x07 info=0x02" not in hits_txt:
+                    raise SystemExit(f"missing MERR log for 0x63 22 17 0C in probe_hits.txt:\n{hits_txt}")
+        finally:
+            gsrv_msv80.stop()
+
+    # 7. 手动挡 + 非 MSV80 + MOIP 1.2 仅 06/FA 车型仿真：
+    #    - 0x18 EGS 静默无应答（验证单条超时绝不摧毁健康 MOIP 会话，无重连风暴）
+    #    - 22 40 00 返回 31B 短干扰帧（验证不误锁，准确走标准 UDS 22 F4 05/5C/0C/42）
+    #    - 仅暴露 06/FA（验证 TCP MOIP 1.2 回退依次尝试 3 个 tester 成功连通）
+    if sd_bin:
+        srv_mt = FakeMoipServer(only_fa=True, manual_mt=True, inject_inc_reg=True, inject_stale_did=True)
+        srv_mt.start()
+        try:
+            with tempfile.TemporaryDirectory() as mt_td:
+                rmt = subprocess.run(
+                    [sd_bin, str(srv_mt.port), mt_td],
+                    capture_output=True, text=True, timeout=25
+                )
+                print(rmt.stdout)
+                if rmt.returncode != 0:
+                    raise SystemExit(f"test_sd_plugin_host (MT + only-FA + non-MSV80) failed ({rmt.returncode}):\n{rmt.stderr}\n{rmt.stdout}")
+                # 仅允许初始尝试 06/F7 被拒 (-3) + 06/FA 建连成功 = 共 2 次 accept，0x18 超时不得引发任何重连！
+                if srv_mt.accept_count != 2:
+                    raise SystemExit(f"expected exactly 2 accepts (F7->FA, zero timeout reconnect storm), got {srv_mt.accept_count}")
+                if srv_mt.forbidden_seen or srv_mt.broadcast_seen:
+                    raise SystemExit(f"forbidden/broadcast requests seen: {srv_mt.forbidden_seen} {srv_mt.broadcast_seen}")
+        finally:
+            srv_mt.stop()
+
+    print("ALL E2E MOIP 1.2 + B0909 GMTP V1 TESTS PASSED.")
+
+
+if __name__ == "__main__":
+    main()

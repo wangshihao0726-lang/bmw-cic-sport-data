@@ -1,0 +1,28 @@
+# Build outputs & generated packages
+out/
+toolchain/
+
+# Compiled / intermediate artifacts
+*.o
+*.s
+*.so
+*.a
+*.zip
+*.log
+*.exe
+*.pdb
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc
+.vscode/
+.idea/
+
+# Local private dumps (never commit car binaries!)
+HmiMain
+*.img
+*.bin
+CIC_HMIMAIN_DUMP/
+SDATA_EXPORT/

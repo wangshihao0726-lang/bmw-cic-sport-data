@@ -1,0 +1,22 @@
+# BMW E92 330i (N52 / MSV80 0x12 / GS1912 0x18 / KOMBI 0x60) 只读 PID 映射模板
+#
+# 使用前请先在实车上运行:
+#   moip_probe --scan-e92 --log /fs/usb0/e92_moip_scan.log
+# 核实本车 MSV80 / GS1912 / KOMBI 真实支持的 KWP 只读请求与字节偏移后再去掉注释并标记 verified。
+#
+# 格式:
+#   CH=ECU_HEX,REQ_HEX,OFFSET,ENC,SCALE_NUM,SCALE_DEN,OFFSET_VAL,MIN_VALID,MAX_VALID[,verified]
+#
+# ENC 支持: u8 | u16be | u16le | gear_ascii | gear_bmw
+# VOLT 与 FUEL 的换算单位为 0.1 (例如 142 => 14.2V, 385 => 38.5L)
+#
+# 安全规则: 加载时会再次经过严格只读白名单检查，任何包含 0x14 或写入服务的条目都会被丢弃。
+#
+# 示例（UNVERIFIED_CANDIDATE，实车核验后替换）:
+# WT=12,210B,2,u8,1,1,-40,-40,150
+# OIL=12,210C,2,u8,1,1,-40,-40,180
+# RPM=12,210D,2,u16be,1,4,0,0,9000
+# THR=12,210E,2,u8,100,255,0,0,100
+# GEAR=18,2101,2,gear_bmw,1,1,0,0,0
+# VOLT=12,210F,2,u8,1,1,0,60,180
+# FUEL=60,2110,2,u16be,1,1,0,0,1000

@@ -1,0 +1,66 @@
+<?xml version='1.0' encoding='utf-8'?>
+<!-- IDs must match include/sdata/sd_core_abi.h -->
+<pluginApps>
+  <pluginApp applicationType="VehicleInformation" applicationWeight="0" text="Sport Data">
+    <actions>
+      <hmiAction id="503" target="50" />
+      <hmiAction id="504" target="70" />
+      <raAction id="572" />
+      <raAction id="573" />
+      <raAction id="574" />
+      <raAction id="575" />
+      <raAction id="576" />
+      <raAction id="577" />
+      <raAction id="578" />
+      <raAction id="579" />
+      <raAction id="580" />
+    </actions>
+    <models>
+      <raDataModel id="590" />
+      <raDataModel id="591" />
+      <raDataModel id="592" />
+      <raDataModel id="593" />
+      <raDataModel id="594" />
+      <raDataModel id="595" />
+      <raDataModel id="596" />
+      <raDataModel id="597" />
+      <raDataModel id="560" />
+      <raDataModel id="561" />
+      <raDataModel id="562" />
+      <raDataModel id="563" />
+      <raDataModel id="564" />
+      <raDataModel id="565" />
+      <raDataModel id="566" />
+      <raDataRequestModel id="531" modelType="vehicle.tankrange" />
+    </models>
+    <hmiStates>
+      <hmiState id="50" text="Sport Data">
+        <components>
+          <label id="60" text="" model="590" />
+          <label id="61" text="" model="591" />
+          <label id="62" text="" model="592" />
+          <label id="63" text="" model="593" />
+          <label id="64" text="" model="594" />
+          <button id="65" action="574" text="Top Bar" model="595" />
+          <button id="66" action="573" text="Splitscreen" model="596" />
+          <button id="67" action="572" text="Language" model="597" />
+        </components>
+      </hmiState>
+      <hmiState id="70" text="Top Bar">
+        <components>
+          <button id="71" action="575" text="Off" model="560" />
+          <button id="72" action="576" text="Coolant" model="561" />
+          <button id="73" action="577" text="Oil" model="562" />
+          <button id="74" action="578" text="RPM" model="563" />
+          <button id="75" action="579" text="Voltage" model="564" />
+          <button id="76" action="580" text="Fuel" model="565" />
+          <label id="77" text="" model="566" />
+        </components>
+      </hmiState>
+    </hmiStates>
+    <events>
+      <actionEvent id="506" action="503" />
+      <actionEvent id="507" action="504" />
+    </events>
+  </pluginApp>
+</pluginApps>

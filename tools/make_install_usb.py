@@ -1,0 +1,778 @@
+#!/usr/bin/env python3
+"""Generate FAT32 glovebox USB installer and clean uninstaller packages for BMW CIC Sport Data.
+
+Outputs:
+  out/usb_install/                     Universal installer USB files (unplug after install)
+  out/BMW-CIC-SportData-Install.zip    Universal installer archive
+  out/usb_uninstall/                   Standalone clean uninstaller USB (leaves CarPlay untouched)
+  out/BMW-CIC-SportData-Uninstall.zip  Uninstaller archive
+
+Safety:
+  - Only writes /mnt/EFS_RO/Hmi/data/ro/Plugins/SDATA/ (~20 KB thin shim)
+  - Only writes /mnt/hbdebug/sdata/ (core engine, configs, optional hmi_profile.ini & logs)
+  - Checks /mnt/EFS_RO free space before fresh install and auto-avoids connector <id> collisions
+  - Never touches CarPlay Plugins/CPL, /mnt/hbdebug/cpl, HmiMain, or dvd_dm642.bin
+  - trap ensures sync and remount -ur /mnt/EFS_RO on every exit path
+"""
+import hashlib
+import shutil
+import sys
+import xml.etree.ElementTree as ET
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+OUT = ROOT / "out"
+ASSETS = ROOT / "assets" / "sdata"
+HMI_PROFILES_DIR = ROOT / "profiles" / "hmi_profiles"
+SHIM_SO = OUT / "build" / "sh4_sd_shim" / "SDPlugin.so"
+CORE_SO = OUT / "build" / "sh4_sd_core" / "libsportdata_core.so"
+
+sys.path.insert(0, str(ROOT / "tools"))
+from encdec_sh import transform  # noqa: E402
+
+INSTALL_COPIE = r"""#!/bin/ksh
+# BMW CIC Sport Data - internal installer (USB can be unplugged after install)
+PATH=/bin:/usr/bin:/sbin:/usr/sbin:/opt/bin:/mnt/EFS_RO/bin:/mnt/EFS_RO/usr/bin:/mnt/EFS_RO/sbin:/mnt/EFS_RO/usr/sbin:/mnt/EFS_RO/opt/bin:/proc/boot
+export PATH
+umask 022
+USB=""
+for d in /fs/usb0 /fs/usb1 /fs/usb2; do
+  if [ -f "$d/SDATA/install.sh" ]; then
+    USB="$d"
+    break
+  fi
+done
+[ -n "$USB" ] || exit 1
+/bin/ksh "$USB/SDATA/install.sh" "$USB" > "$USB/SDATA_INSTALL.log" 2>&1
+/bin/sync 2>/dev/null
+sync 2>/dev/null
+exit 0
+"""
+
+INSTALL_SH = r"""#!/bin/ksh
+PATH=/bin:/usr/bin:/sbin:/usr/sbin:/opt/bin:/mnt/EFS_RO/bin:/mnt/EFS_RO/usr/bin:/mnt/EFS_RO/sbin:/mnt/EFS_RO/usr/sbin:/mnt/EFS_RO/opt/bin:/proc/boot
+export PATH
+umask 022
+
+USB="$1"
+SRC="$USB/SDATA"
+PLUG="/mnt/EFS_RO/Hmi/data/ro/Plugins"
+EFS_DIR="$PLUG/SDATA"
+HDD_DIR="/mnt/hbdebug/sdata"
+EXPORT_DIR="$USB/SDATA_EXPORT"
+EFS_RW=0
+
+flush() {
+  /bin/sync 2>/dev/null
+  sync 2>/dev/null
+}
+
+remount_rw() {
+  mount -uw /mnt/EFS_RO 2>/dev/null && return 0
+  mount -u -o rw /mnt/EFS_RO 2>/dev/null && return 0
+  mount -uw -o noatime /mnt/EFS_RO 2>/dev/null && return 0
+  return 1
+}
+
+remount_ro() {
+  mount -ur /mnt/EFS_RO 2>/dev/null && return 0
+  mount -u -o ro /mnt/EFS_RO 2>/dev/null && return 0
+  mount -ur -o noatime /mnt/EFS_RO 2>/dev/null && return 0
+  return 1
+}
+
+cleanup() {
+  flush
+  if [ "$EFS_RW" -eq 1 ]; then
+    sleep 1 2>/dev/null || true
+    if remount_ro; then
+      EFS_RW=0
+    else
+      echo "WARN: cleanup remount_ro failed"
+    fi
+  fi
+  rm -f /tmp/SDPlugin.manifest.inst 2>/dev/null || true
+  flush
+}
+trap cleanup EXIT
+
+fail() {
+  CODE="$1"
+  MSG="$2"
+  echo "ERROR: $MSG"
+  echo "$CODE" > "$USB/DONE"
+  exit 1
+}
+
+rollback_efs_and_fail() {
+  CODE="$1"
+  MSG="$2"
+  echo "ERROR: $MSG -> rolling back partial $EFS_DIR (Plugins/CPL untouched)"
+  if [ "$EFS_RW" -eq 1 ] && [ "$EFS_DIR" = "$PLUG/SDATA" ] && [ -d "$EFS_DIR" ]; then
+    rm -rf "$EFS_DIR" 2>/dev/null || true
+    flush
+  fi
+  fail "$CODE" "$MSG"
+}
+
+has_active_pid_rules() {
+  _pf="$1"
+  [ -f "$_pf" ] || return 1
+  while IFS= read -r _ln || [ -n "$_ln" ]; do
+    while :; do
+      case "$_ln" in
+        " "*|"	"*) _ln="${_ln#?}" ;;
+        *) break ;;
+      esac
+    done
+    case "$_ln" in
+      ""|"#"*|";"*) continue ;;
+      [A-Z]*=*)
+        _key="${_ln%%=*}"
+        case "$_key" in
+          ''|*[!A-Z]*) ;;
+          *) return 0 ;;
+        esac
+        ;;
+    esac
+  done < "$_pf"
+  return 1
+}
+
+get_efs_avail_kb() {
+  (df -kP /mnt/EFS_RO 2>/dev/null || df -k /mnt/EFS_RO 2>/dev/null) | {
+    _found=""
+    while read _c1 _c2 _c3 _c4 _rest; do
+      case "$_c2" in ''|*[!0-9]*) _ok2=0 ;; *) _ok2=1 ;; esac
+      case "$_c3" in ''|*[!0-9]*) _ok3=0 ;; *) _ok3=1 ;; esac
+      case "$_c4" in ''|*[!0-9]*) _ok4=0 ;; *) _ok4=1 ;; esac
+      if [ "$_ok2" -eq 1 ] && [ "$_ok3" -eq 1 ] && [ "$_ok4" -eq 1 ]; then
+        _found="$_c4"
+        break
+      fi
+      case "$_c1" in ''|*[!0-9]*) _ok1=0 ;; *) _ok1=1 ;; esac
+      if [ "$_ok1" -eq 1 ] && [ "$_ok2" -eq 1 ] && [ "$_ok3" -eq 1 ]; then
+        _found="$_c3"
+        break
+      fi
+    done
+    echo "$_found"
+  }
+}
+
+inst_file() {
+  ISRC="$1"
+  IDST="$2"
+  IMODE="$3"
+  ALLOW_LOWSPACE="$4"
+
+  rm -f "$IDST.new"
+  if cp "$ISRC" "$IDST.new" && [ -s "$IDST.new" ]; then
+    chmod "$IMODE" "$IDST.new" || return 1
+    mv -f "$IDST.new" "$IDST" || {
+      rm -f "$IDST.new"
+      return 1
+    }
+    [ -s "$IDST" ] || return 1
+    return 0
+  fi
+  rm -f "$IDST.new"
+  if [ "$ALLOW_LOWSPACE" = "1" ] && [ -f "$IDST" ]; then
+    echo "INFO: low-space fallback replace for $IDST"
+    rm -f "$IDST" || return 1
+    flush
+    cp "$ISRC" "$IDST" || return 1
+    chmod "$IMODE" "$IDST" || return 1
+    [ -s "$IDST" ] || return 1
+    return 0
+  fi
+  return 1
+}
+
+echo "=== BMW CIC Sport Data Universal Internal Installer ==="
+date 2>/dev/null || true
+uname -a 2>/dev/null || true
+echo "USB=$USB"
+
+if [ ! -d /mnt/EFS_RO/Hmi/data/ro ]; then
+  fail "FAIL_NO_EFS_RO" "/mnt/EFS_RO/Hmi/data/ro not found"
+fi
+if [ ! -d /mnt/hbdebug ]; then
+  fail "FAIL_NO_HBDEBUG" "/mnt/hbdebug not found"
+fi
+
+[ -f /etc/L6Version.txt ] && echo "L6Version: $(cat /etc/L6Version.txt)"
+[ -f /mnt/hbdata/.version ] && echo "hbdata_version: $(cat /mnt/hbdata/.version)"
+ls -la /usr/Hmi/bin/HmiMain 2>/dev/null || ls -la /mnt/EFS_RO/Hmi/bin/HmiMain 2>/dev/null || echo "(HmiMain path not directly visible)"
+
+echo "--- df before ---"
+df -kP /mnt/EFS_RO /mnt/hbdebug 2>/dev/null || df -k /mnt/EFS_RO /mnt/hbdebug 2>/dev/null || df 2>/dev/null || true
+
+# Safety check: on fresh install require >= 40 KB free on /mnt/EFS_RO (pure ksh, no awk)
+# Supports both POSIX 2-line (with header) and QNX 1-line (no header) df outputs.
+if [ ! -d "$EFS_DIR" ]; then
+  EFS_AVAIL=$(get_efs_avail_kb)
+  case "$EFS_AVAIL" in
+    ''|*[!0-9]*) echo "WARN: could not parse /mnt/EFS_RO free space" ;;
+    *)
+      if [ "$EFS_AVAIL" -lt 40 ]; then
+        fail "FAIL_LOW_NOR" "/mnt/EFS_RO free space too low (${EFS_AVAIL} KB < 40 KB)"
+      fi
+      echo "INFO: /mnt/EFS_RO free space = ${EFS_AVAIL} KB"
+      ;;
+  esac
+fi
+
+echo "--- dir state before ---"
+ls -la "$PLUG" 2>/dev/null || echo "(Plugins dir does not exist yet)"
+ls -la /mnt/hbdebug 2>/dev/null || true
+
+# 1. Backup existing logs/configs back to USB before upgrading
+if [ -d "$HDD_DIR" ]; then
+  [ -d "$EXPORT_DIR" ] || mkdir "$EXPORT_DIR" 2>/dev/null || true
+  for f in probe_hits.txt sdata.log shim.log native_try.lock top_bar.cfg split_bar.cfg top_temp.cfg lang.cfg pid_map.ini hmi_profile.ini did_scan.done; do
+    if [ -f "$HDD_DIR/$f" ]; then
+      cp "$HDD_DIR/$f" "$EXPORT_DIR/$f" 2>/dev/null || true
+      echo "EXPORTED: $f"
+    fi
+  done
+  sloginfo > "$EXPORT_DIR/slog.txt" 2>&1 && echo "EXPORTED: slog.txt" || true
+  rm -f "$HDD_DIR/shim.log" "$HDD_DIR/native_try.lock"
+  echo "INFO: cleared old shim.log & native_try.lock for fresh boot (kept user configs)"
+fi
+
+# 2. Validate package integrity
+for f in SDPlugin.so SDPlugin.manifest SDPlugin.xml libsportdata_core.so pid_map.ini; do
+  if [ ! -s "$SRC/$f" ]; then
+    fail "FAIL_MISSING_$f" "missing or empty $SRC/$f"
+  fi
+done
+
+# 3. Check CarPlay coexistence & auto-select free pluginAppConnector <id>
+if [ -d "$PLUG/CPL" ]; then
+  echo "INFO: CarPlay Plugins/CPL detected -> keeping untouched"
+fi
+
+USED_IDS=" "
+for mf in "$PLUG"/*/*.manifest /mnt/hbuser/*/ro/Plugins/*/*.manifest; do
+  [ -f "$mf" ] || continue
+  case "$mf" in
+    *"/SDATA/"*) continue ;;
+  esac
+  MID=""
+  IN_CONN=0
+  while IFS= read -r line || [ -n "$line" ]; do
+    work="$line"
+    if [ "$IN_CONN" -eq 0 ]; then
+      case "$work" in
+        *"<pluginAppConnector>"*)
+          IN_CONN=1
+          work="${work#*<pluginAppConnector>}"
+          ;;
+      esac
+    fi
+    if [ "$IN_CONN" -eq 1 ]; then
+      seg="$work"
+      case "$seg" in
+        *"</pluginAppConnector>"*)
+          seg="${seg%%</pluginAppConnector>*}"
+          IN_CONN=0
+          ;;
+      esac
+      case "$seg" in
+        *"<id>"*"</id>"*)
+          tmp_id="${seg#*<id>}"
+          tmp_id="${tmp_id%%</id>*}"
+          case "$tmp_id" in
+            ''|*[!0-9]*) ;;
+            *) MID="$tmp_id"; break ;;
+          esac
+          ;;
+      esac
+    fi
+  done < "$mf"
+  if [ -n "$MID" ]; then
+    case "$USED_IDS" in
+      *" $MID "*) ;;
+      *) USED_IDS="${USED_IDS}${MID} " ;;
+    esac
+    echo "INFO: existing plugin $mf uses connector id=$MID"
+  fi
+done
+
+CONN_ID=17
+case "$USED_IDS" in
+  *" 17 "*)
+    CONN_ID=""
+    for cand in 18 19 20 21 22 23 24 25 26 27 28 29; do
+      case "$USED_IDS" in
+        *" $cand "*) ;;
+        *) CONN_ID="$cand"; break ;;
+      esac
+    done
+    [ -n "$CONN_ID" ] || fail "FAIL_NO_FREE_ID" "no free pluginAppConnector id in 17..29"
+    echo "INFO: connector id=17 occupied -> auto-selected id=$CONN_ID"
+    ;;
+esac
+
+MANIFEST_SRC="$SRC/SDPlugin.manifest"
+if [ "$CONN_ID" != "17" ]; then
+  rm -f /tmp/SDPlugin.manifest.inst
+  IN_CONN=0
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      *"<pluginAppConnector>"*) IN_CONN=1 ;;
+    esac
+    if [ "$IN_CONN" -eq 1 ]; then
+      case "$line" in
+        *"<id>17</id>"*)
+          print -r -- "                <id>${CONN_ID}</id>"
+          ;;
+        *)
+          print -r -- "$line"
+          ;;
+      esac
+    else
+      print -r -- "$line"
+    fi
+    case "$line" in
+      *"</pluginAppConnector>"*) IN_CONN=0 ;;
+    esac
+  done < "$SRC/SDPlugin.manifest" > /tmp/SDPlugin.manifest.inst || \
+    fail "FAIL_PATCH_MANIFEST" "cannot generate patched manifest for id=$CONN_ID"
+  [ -s /tmp/SDPlugin.manifest.inst ] || fail "FAIL_PATCH_MANIFEST" "empty patched manifest"
+  MANIFEST_SRC="/tmp/SDPlugin.manifest.inst"
+fi
+
+# 3b. Ensure /usr/Hmi/data/rw/hmigen exists
+if [ -d /usr/Hmi/data/rw ] && [ ! -d /usr/Hmi/data/rw/hmigen ]; then
+  mkdir /usr/Hmi/data/rw/hmigen && echo "INFO: created /usr/Hmi/data/rw/hmigen" || echo "WARN: cannot create /usr/Hmi/data/rw/hmigen"
+fi
+
+# 4. Deploy core engine & configs to HDD (/mnt/hbdebug/sdata)
+[ -d "$HDD_DIR" ] || mkdir "$HDD_DIR" || fail "FAIL_MKDIR_HBDEBUG" "cannot create $HDD_DIR"
+inst_file "$SRC/libsportdata_core.so" "$HDD_DIR/libsportdata_core.so" 755 0 || fail "FAIL_COPY_CORE" "failed to install libsportdata_core.so"
+
+if [ ! -f "$HDD_DIR/pid_map.ini" ]; then
+  inst_file "$SRC/pid_map.ini" "$HDD_DIR/pid_map.ini" 644 0 || fail "FAIL_COPY_PIDMAP" "failed to install pid_map.ini"
+  echo "INFO: deployed default universal pid_map.ini"
+elif ! has_active_pid_rules "$HDD_DIR/pid_map.ini"; then
+  inst_file "$SRC/pid_map.ini" "$HDD_DIR/pid_map.ini" 644 0 || fail "FAIL_COPY_PIDMAP" "failed to refresh pid_map.ini"
+  echo "INFO: refreshed comment-only pid_map.ini"
+else
+  echo "INFO: preserved customized pid_map.ini"
+fi
+
+# Optional hmi_profile.ini on USB: always overwrite when explicitly provided
+# (previous copy was already backed up to SDATA_EXPORT/hmi_profile.ini above)
+if [ -s "$SRC/hmi_profile.ini" ]; then
+  inst_file "$SRC/hmi_profile.ini" "$HDD_DIR/hmi_profile.ini" 644 0 && echo "INFO: deployed/updated hmi_profile.ini" || echo "WARN: failed to copy hmi_profile.ini"
+fi
+
+# Optional lang.cfg on USB (only on fresh install so user toggle is preserved)
+if [ -s "$SRC/lang.cfg" ] && [ ! -f "$HDD_DIR/lang.cfg" ]; then
+  inst_file "$SRC/lang.cfg" "$HDD_DIR/lang.cfg" 644 0 && echo "INFO: deployed initial lang.cfg" || echo "WARN: failed to copy lang.cfg"
+fi
+flush
+
+# 5. Deploy thin shim to NOR Flash (/mnt/EFS_RO/Hmi/data/ro/Plugins/SDATA)
+remount_rw || fail "FAIL_REMOUNT_RW" "cannot remount /mnt/EFS_RO read-write"
+EFS_RW=1
+[ -d "$PLUG" ] || mkdir "$PLUG" || fail "FAIL_MKDIR_PLUGINS" "cannot create $PLUG"
+[ -d "$EFS_DIR" ] || mkdir "$EFS_DIR" || fail "FAIL_MKDIR_SDATA" "cannot create $EFS_DIR"
+inst_file "$SRC/SDPlugin.so" "$EFS_DIR/SDPlugin.so" 555 1 || rollback_efs_and_fail "FAIL_COPY_SHIM_SO" "failed to install SDPlugin.so"
+inst_file "$MANIFEST_SRC" "$EFS_DIR/SDPlugin.manifest" 555 1 || rollback_efs_and_fail "FAIL_COPY_MANIFEST" "failed to install SDPlugin.manifest"
+inst_file "$SRC/SDPlugin.xml" "$EFS_DIR/SDPlugin.xml" 555 1 || rollback_efs_and_fail "FAIL_COPY_XML" "failed to install SDPlugin.xml"
+flush
+if remount_ro; then
+  EFS_RW=0
+else
+  echo "WARN: remount_ro returned non-zero (cleanup will retry)"
+fi
+flush
+
+# 6. Compatibility sync for custom-remapped region plugin directories (/mnt/hbuser/*/ro/Plugins)
+# Note: Stock B0909 HmiMain scans /usr/Hmi/data/ro/Plugins only; this branch only aids remapped setups.
+for ALT in /mnt/hbuser/*/ro/Plugins; do
+  [ -d "$ALT" ] || continue
+  [ -d "$ALT/SDATA" ] || mkdir "$ALT/SDATA" || {
+    echo "WARN: cannot create $ALT/SDATA"
+    continue
+  }
+  inst_file "$SRC/SDPlugin.xml" "$ALT/SDATA/SDPlugin.xml" 644 0 || echo "WARN: failed to copy $ALT/SDATA/SDPlugin.xml"
+  inst_file "$MANIFEST_SRC" "$ALT/SDATA/SDPlugin.manifest" 644 0 || echo "WARN: failed to copy $ALT/SDATA/SDPlugin.manifest"
+  echo "INFO: synced alt plugin dir $ALT/SDATA"
+done
+flush
+
+# 7. Final verification
+for vf in "$EFS_DIR/SDPlugin.so" "$EFS_DIR/SDPlugin.manifest" "$EFS_DIR/SDPlugin.xml" "$HDD_DIR/libsportdata_core.so" "$HDD_DIR/pid_map.ini"; do
+  if [ ! -s "$vf" ]; then
+    fail "FAIL_VERIFY" "final verification missing or empty: $vf"
+  fi
+done
+
+echo "--- Plugins dir after ---"
+ls -la "$PLUG" 2>/dev/null || true
+echo "--- SDATA NOR after ---"
+ls -la "$EFS_DIR"
+echo "--- sdata HDD after ---"
+ls -la "$HDD_DIR"
+echo "--- df after ---"
+df -kP /mnt/EFS_RO /mnt/hbdebug 2>/dev/null || df -k /mnt/EFS_RO /mnt/hbdebug 2>/dev/null || df 2>/dev/null || true
+
+echo "OK" > "$USB/DONE"
+flush
+echo "=== INSTALL COMPLETE: Safe to unplug USB and reboot CIC (hold volume knob 25s) ==="
+"""
+
+UNINSTALL_COPIE = r"""#!/bin/ksh
+# BMW CIC Sport Data - clean uninstaller (keeps CarPlay and stock files)
+PATH=/bin:/usr/bin:/sbin:/usr/sbin:/opt/bin:/mnt/EFS_RO/bin:/mnt/EFS_RO/usr/bin:/mnt/EFS_RO/sbin:/mnt/EFS_RO/usr/sbin:/mnt/EFS_RO/opt/bin:/proc/boot
+export PATH
+umask 022
+USB=""
+for d in /fs/usb0 /fs/usb1 /fs/usb2; do
+  if [ -f "$d/SDATA_UNINSTALL/uninstall.sh" ]; then
+    USB="$d"
+    break
+  fi
+done
+[ -n "$USB" ] || exit 1
+/bin/ksh "$USB/SDATA_UNINSTALL/uninstall.sh" "$USB" > "$USB/SDATA_UNINSTALL.log" 2>&1
+/bin/sync 2>/dev/null
+sync 2>/dev/null
+exit 0
+"""
+
+UNINSTALL_SH = r"""#!/bin/ksh
+PATH=/bin:/usr/bin:/sbin:/usr/sbin:/opt/bin:/mnt/EFS_RO/bin:/mnt/EFS_RO/usr/bin:/mnt/EFS_RO/sbin:/mnt/EFS_RO/usr/sbin:/mnt/EFS_RO/opt/bin:/proc/boot
+export PATH
+umask 022
+
+USB="$1"
+PLUG="/mnt/EFS_RO/Hmi/data/ro/Plugins"
+EFS_DIR="$PLUG/SDATA"
+HDD_DIR="/mnt/hbdebug/sdata"
+EXPORT_DIR="$USB/SDATA_EXPORT"
+EFS_RW=0
+
+flush() {
+  /bin/sync 2>/dev/null
+  sync 2>/dev/null
+}
+
+remount_rw() {
+  mount -uw /mnt/EFS_RO 2>/dev/null && return 0
+  mount -u -o rw /mnt/EFS_RO 2>/dev/null && return 0
+  mount -uw -o noatime /mnt/EFS_RO 2>/dev/null && return 0
+  return 1
+}
+
+remount_ro() {
+  mount -ur /mnt/EFS_RO 2>/dev/null && return 0
+  mount -u -o ro /mnt/EFS_RO 2>/dev/null && return 0
+  mount -ur -o noatime /mnt/EFS_RO 2>/dev/null && return 0
+  return 1
+}
+
+cleanup() {
+  flush
+  if [ "$EFS_RW" -eq 1 ]; then
+    sleep 1 2>/dev/null || true
+    if remount_ro; then
+      EFS_RW=0
+    else
+      echo "WARN: cleanup remount_ro failed"
+    fi
+  fi
+  flush
+}
+trap cleanup EXIT
+
+fail() {
+  CODE="$1"
+  MSG="$2"
+  echo "ERROR: $MSG"
+  echo "$CODE" > "$USB/DONE"
+  exit 1
+}
+
+echo "=== BMW CIC Sport Data Clean Uninstaller ==="
+date 2>/dev/null || true
+uname -a 2>/dev/null || true
+
+# 1. Backup logs & configs to USB before removing
+if [ -d "$HDD_DIR" ]; then
+  [ -d "$EXPORT_DIR" ] || mkdir "$EXPORT_DIR" 2>/dev/null || true
+  for f in probe_hits.txt sdata.log shim.log top_bar.cfg split_bar.cfg top_temp.cfg lang.cfg pid_map.ini hmi_profile.ini; do
+    if [ -f "$HDD_DIR/$f" ]; then
+      cp "$HDD_DIR/$f" "$EXPORT_DIR/$f" 2>/dev/null || true
+      echo "EXPORTED: $f"
+    fi
+  done
+fi
+
+# 2. Remove only Plugins/SDATA (never touches Plugins/CPL)
+if [ -d "$EFS_DIR" ]; then
+  remount_rw || fail "FAIL_REMOUNT_RW" "cannot remount /mnt/EFS_RO read-write"
+  EFS_RW=1
+  rm -rf "$EFS_DIR" || fail "FAIL_REMOVE_EFS" "failed to remove $EFS_DIR"
+  flush
+  if remount_ro; then
+    EFS_RW=0
+  else
+    echo "WARN: remount_ro returned non-zero (cleanup will retry)"
+  fi
+  echo "REMOVED: $EFS_DIR"
+fi
+
+# 3. Clean alternate region plugin dirs
+for ALT in /mnt/hbuser/*/ro/Plugins; do
+  [ -d "$ALT/SDATA" ] || continue
+  rm -rf "$ALT/SDATA" || echo "WARN: failed to remove $ALT/SDATA"
+  echo "REMOVED: $ALT/SDATA"
+done
+
+# 4. Remove only /mnt/hbdebug/sdata (never touches /mnt/hbdebug/cpl)
+if [ -d "$HDD_DIR" ]; then
+  rm -rf "$HDD_DIR" || fail "FAIL_REMOVE_HDD" "failed to remove $HDD_DIR"
+  echo "REMOVED: $HDD_DIR"
+fi
+
+if [ -d "$PLUG/CPL" ]; then
+  echo "VERIFIED: CarPlay Plugins/CPL untouched"
+fi
+
+echo "OK" > "$USB/DONE"
+flush
+echo "=== UNINSTALL COMPLETE: Safe to unplug USB and reboot CIC ==="
+"""
+
+README_INSTALL = """BMW CIC Sport Data - Universal Installer / 通用内建安装包
+=========================================================
+
+[English]
+- Persistent native HmiMain PluginApp (Vehicle Information -> Sport Data).
+  Unplug the USB after install to keep your glovebox USB free for CarPlay!
+- Prerequisite: CIC coding must have REMOTE_HMI = aktiv (same as bmw-cic-mmi CarPlay).
+- Universal across CIC firmware versions (C08..C1A):
+  * Main Sport Data page works safely on ALL CIC firmware versions.
+  * Status-bar clock slot & Splitscreen auto-match hmi_profile.ini (built-in: B0909/CIC.C0D).
+    On unknown firmware, they automatically downgrade safely (zero crash / zero bootloop).
+  * To enable status-bar & splitscreen on another firmware, dump HmiMain using the
+    read-only dumper USB and run tools/gen_hmi_profile.py -> place hmi_profile.ini in SDATA/.
+  * OPTIONAL_HMI_PROFILES/ contains reference firmware profiles (B0909 is already built in).
+- Upgrade behavior:
+  * Existing customized pid_map.ini on CIC is preserved on upgrade (uninstall first to switch templates).
+  * Placing SDATA/hmi_profile.ini on the USB overwrites the existing profile (previous copy backed up to SDATA_EXPORT/).
+- Strictly read-only diagnostic allowlist (1A / 21 / 22 / 2C10 / 2C01|03(F2xx/F3xx) / 3E only). 0x14 & writes blocked.
+- Coexists safely with CarPlay (Plugins/CPL): auto-avoids connector <id> collisions.
+- Language toggle (English / 简体中文) built into the main page (persists to lang.cfg).
+
+Install steps:
+1. Copy all files in this folder to the root of a FAT32 USB drive.
+2. Turn ignition ON, let CIC finish booting, plug into the GLOVEBOX USB port.
+3. Wait 15-20 seconds, then unplug (confirm DONE contains OK on a PC).
+4. Hold the CIC volume knob for ~25 seconds to reboot.
+5. Open iDrive -> Vehicle Information -> Sport Data!
+
+[简体中文]
+- 直接写入 CIC 内部持久运行（装完即可拔掉 U 盘，把原车手套箱 USB 口空出来接 CarPlay）。
+- 前置条件：CIC 编码需为 REMOTE_HMI = aktiv（与 bmw-cic-mmi CarPlay 相同）。
+- 全系 CIC 通用（C08~C1A）：
+  * 主页面「车辆信息 -> Sport Data」在所有 CIC 固件版本安全通用。
+  * 顶部时间旁框与右侧分屏通过 11 符号指纹动态匹配 hmi_profile.ini（内置实车已验 B0909 / CIC.C0D）。
+    未知固件自动静默降级关闭顶栏/分屏，保证主页面 100% 零崩溃可用。
+  * 如需在其它固件开启顶栏与分屏，用只读提取盘导出 HmiMain（或 fs0.img）并运行 tools/gen_hmi_profile.py，
+    将生成的 hmi_profile.ini 放入 SDATA/ 目录即可。
+  * OPTIONAL_HMI_PROFILES/ 存放参考固件 Profile（B0909 已内置，一般无需手动复制）。
+- 升级说明：
+  * 升级时默认保留车机上已自定义的 pid_map.ini（如需更换模板请先用卸载盘清理）。
+  * 手动放入 SDATA/hmi_profile.ini 会直接覆盖更新车机配置（旧版自动备份至 SDATA_EXPORT/）。
+- 严格只读诊断白名单（仅 1A/21/22/2C10/2C01|03(F2xx/F3xx)/3E），永久禁绝 0x14 清码与一切写/刷写服务。
+- 自动扫描避开 CarPlay (Plugins/CPL) 及已有插件的 connector <id>，零冲突共存。
+- 主页面内置「界面语言」按钮，支持简体中文 / English 一键切换并持久化。
+
+安装步骤：
+1. 将本目录下所有文件拷贝到 FAT32 格式 U 盘根目录。
+2. 车辆通电启动 CIC 后，插入手套箱 USB 口。
+3. 等待 15~20 秒后拔盘（可在电脑确认 U 盘生成 DONE 且内容为 OK）。
+4. 长按音量旋钮约 25 秒重启 CIC。
+5. 在 iDrive 进入「车辆信息 -> Sport Data」即可使用！
+
+License: MITNC-NC-1.0 (Non-Commercial, see LICENSE)
+"""
+
+README_UNINSTALL = """BMW CIC Sport Data - Clean Uninstaller / 独立一键无损卸载包
+===========================================================
+
+[EN]
+1. Copy all files in this folder to the root of a FAT32 USB drive.
+2. Turn ignition ON, let CIC boot, insert into the GLOVEBOX USB port (~15 seconds).
+3. Confirm DONE (OK), unplug (logs/configs are backed up to SDATA_EXPORT/), and reboot CIC.
+   Never touches CarPlay (Plugins/CPL, /mnt/hbdebug/cpl) or stock BMW files.
+
+[中文]
+1. 将本目录下所有文件拷贝到 FAT32 格式 U 盘根目录。
+2. 车辆通电启动 CIC 后插入手套箱 USB 口，等待约 15 秒。
+3. 确认 U 盘生成 DONE (OK) 后拔盘（原日志与配置自动备份至 SDATA_EXPORT/），长按音量旋钮约 25 秒重启 CIC。
+   绝不触碰 CarPlay (Plugins/CPL、/mnt/hbdebug/cpl) 或任何原厂文件。
+
+License: MITNC-NC-1.0 (Non-Commercial, see LICENSE)
+"""
+
+
+def sha256_file(p: Path) -> str:
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+def verify_xml_and_ids():
+    manifest_p = ASSETS / "SDPlugin.manifest"
+    xml_p = ASSETS / "SDPlugin.xml"
+    manifest_raw = manifest_p.read_bytes()
+    xml_raw = xml_p.read_bytes()
+    if not all(b < 128 for b in manifest_raw):
+        raise SystemExit("SDPlugin.manifest must contain pure ASCII bytes only")
+    if not all(b < 128 for b in xml_raw):
+        raise SystemExit("SDPlugin.xml must contain pure ASCII bytes only")
+    m_root = ET.fromstring(manifest_raw.decode("ascii"))
+    conn_id = m_root.findtext(".//pluginAppConnector/id")
+    if conn_id != "17":
+        raise SystemExit(f"manifest default connector id must be 17, got {conn_id!r}")
+    x_root = ET.fromstring(xml_raw.decode("ascii"))
+    app = x_root.find("pluginApp")
+    if app is None or app.attrib.get("applicationType") != "VehicleInformation":
+        raise SystemExit("SDPlugin.xml must mount under VehicleInformation")
+    states = {el.attrib.get("id"): el for el in x_root.findall(".//hmiStates/hmiState")}
+    if "50" not in states or "70" not in states or len(states) != 2:
+        raise SystemExit(f"SDPlugin.xml must have hmiState 50 and 70, got {sorted(states.keys())!r}")
+    main_labels = states["50"].findall(".//components/label")
+    main_buttons = states["50"].findall(".//components/button")
+    if len(main_labels) != 5 or len(main_buttons) != 3:
+        raise SystemExit(f"hmiState 50 must have 5 labels and 3 buttons, got labels={len(main_labels)} buttons={len(main_buttons)}")
+    sub_labels = states["70"].findall(".//components/label")
+    sub_buttons = states["70"].findall(".//components/button")
+    if len(sub_labels) != 1 or len(sub_buttons) != 6:
+        raise SystemExit(f"hmiState 70 must have 6 buttons and 1 label, got labels={len(sub_labels)} buttons={len(sub_buttons)}")
+    req_models = {(el.attrib.get("id"), el.attrib.get("modelType")) for el in x_root.findall(".//models/raDataRequestModel")}
+    if any(mt == "vehicle.speed" for _, mt in req_models):
+        raise SystemExit(f"vehicle.speed must be removed in SDPlugin.xml, got {req_models!r}")
+    if ("531", "vehicle.tankrange") not in req_models:
+        raise SystemExit(f"missing vehicle.tankrange raDataRequestModel in SDPlugin.xml, got {req_models!r}")
+    hmi_actions = {(el.attrib.get("id"), el.attrib.get("target")) for el in x_root.findall(".//actions/hmiAction")}
+    for pair in (("503", "50"), ("504", "70")):
+        if pair not in hmi_actions:
+            raise SystemExit(f"missing hmiAction {pair} in SDPlugin.xml")
+    events = {(el.attrib.get("id"), el.attrib.get("action")) for el in x_root.findall(".//events/actionEvent")}
+    for pair in (("506", "503"), ("507", "504")):
+        if pair not in events:
+            raise SystemExit(f"missing actionEvent {pair} in SDPlugin.xml")
+    seen_ids = {}
+    for el in x_root.iter():
+        eid = el.attrib.get("id")
+        if eid is not None:
+            if eid in seen_ids:
+                raise SystemExit(f"Duplicate XML id={eid!r} between <{seen_ids[eid]}> and <{el.tag}>")
+            seen_ids[eid] = el.tag
+    ra_actions = {el.attrib.get("id") for el in x_root.findall(".//actions/raAction")}
+    for req_a in ("572", "573", "574", "575", "576", "577", "578", "579", "580"):
+        if req_a not in ra_actions:
+            raise SystemExit(f"missing raAction id {req_a} in SDPlugin.xml")
+    mdl_ids = {el.attrib["id"] for el in x_root.findall(".//models/raDataModel")}
+    for req_m in ("590", "591", "592", "593", "594", "595", "596", "597", "560", "561", "562", "563", "564", "565", "566"):
+        if req_m not in mdl_ids:
+            raise SystemExit(f"missing raDataModel id {req_m} in SDPlugin.xml")
+    print(f"PASS: universal XML schema, ASCII-only & global ID uniqueness ({len(seen_ids)} unique IDs) verified.")
+
+
+def write_encoded_script(dst_dir: Path, plain_text: str, plain_backup: Path):
+    lf = plain_text.replace("\r\n", "\n").encode("utf-8")
+    plain_backup.write_bytes(lf)
+    enc = transform(lf)
+    if transform(enc) != lf:
+        raise SystemExit(f"copie_scr.sh round-trip mismatch for {dst_dir}")
+    (dst_dir / "copie_scr.sh").write_bytes(enc)
+
+
+def make_zip(src_dir: Path, zip_path: Path):
+    if zip_path.exists():
+        zip_path.unlink()
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
+        for p in sorted(src_dir.rglob("*")):
+            if p.is_file():
+                z.write(p, p.relative_to(src_dir))
+
+
+def build_packages():
+    if not SHIM_SO.exists() or not CORE_SO.exists():
+        raise SystemExit("Missing SH-4 binaries. Run `python3 tools/build.py --all` first.")
+    verify_xml_and_ids()
+    lic = ROOT / "LICENSE"
+    if not lic.exists():
+        raise SystemExit(f"Missing repository LICENSE file: {lic}")
+
+    # Remove legacy E92-named archives if present so stale releases cannot be uploaded by mistake
+    for legacy_name in ("E92-SportData-Install.zip", "E92-SportData-Uninstall.zip"):
+        legacy_p = OUT / legacy_name
+        if legacy_p.exists():
+            legacy_p.unlink()
+            print(f"INFO: removed legacy archive {legacy_p.name}")
+
+    # 1. Universal installer USB
+    usb_inst = OUT / "usb_install"
+    if usb_inst.exists():
+        shutil.rmtree(usb_inst)
+    pay = usb_inst / "SDATA"
+    pay.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(SHIM_SO, pay / "SDPlugin.so")
+    shutil.copy2(CORE_SO, pay / "libsportdata_core.so")
+    shutil.copy2(ASSETS / "SDPlugin.manifest", pay / "SDPlugin.manifest")
+    shutil.copy2(ASSETS / "SDPlugin.xml", pay / "SDPlugin.xml")
+    shutil.copy2(ASSETS / "pid_map.ini", pay / "pid_map.ini")
+    if HMI_PROFILES_DIR.exists():
+        ref_dir = usb_inst / "OPTIONAL_HMI_PROFILES"
+        ref_dir.mkdir(parents=True, exist_ok=True)
+        for ini in sorted(HMI_PROFILES_DIR.glob("*.ini")):
+            shutil.copy2(ini, ref_dir / ini.name)
+    (pay / "install.sh").write_bytes(INSTALL_SH.replace("\r\n", "\n").encode("utf-8"))
+    write_encoded_script(usb_inst, INSTALL_COPIE, pay / "copie_scr_plain.ksh")
+    (usb_inst / "README.txt").write_bytes(README_INSTALL.replace("\r\n", "\n").encode("utf-8"))
+    shutil.copy2(lic, usb_inst / "LICENSE")
+
+    inst_zip = OUT / "BMW-CIC-SportData-Install.zip"
+    make_zip(usb_inst, inst_zip)
+
+    # 2. Clean uninstaller USB
+    usb_uninst = OUT / "usb_uninstall"
+    if usb_uninst.exists():
+        shutil.rmtree(usb_uninst)
+    upay = usb_uninst / "SDATA_UNINSTALL"
+    upay.mkdir(parents=True, exist_ok=True)
+    (upay / "uninstall.sh").write_bytes(UNINSTALL_SH.replace("\r\n", "\n").encode("utf-8"))
+    write_encoded_script(usb_uninst, UNINSTALL_COPIE, upay / "copie_scr_plain.ksh")
+    (usb_uninst / "README.txt").write_bytes(README_UNINSTALL.replace("\r\n", "\n").encode("utf-8"))
+    shutil.copy2(lic, usb_uninst / "LICENSE")
+
+    uninst_zip = OUT / "BMW-CIC-SportData-Uninstall.zip"
+    make_zip(usb_uninst, uninst_zip)
+
+    sums = [
+        f"{sha256_file(pay / 'SDPlugin.so')}  SDATA/SDPlugin.so ({(pay / 'SDPlugin.so').stat().st_size} B)",
+        f"{sha256_file(pay / 'libsportdata_core.so')}  SDATA/libsportdata_core.so ({(pay / 'libsportdata_core.so').stat().st_size} B)",
+        f"{sha256_file(usb_inst / 'copie_scr.sh')}  usb_install/copie_scr.sh",
+        f"{sha256_file(inst_zip)}  BMW-CIC-SportData-Install.zip ({inst_zip.stat().st_size} B)",
+        f"{sha256_file(usb_uninst / 'copie_scr.sh')}  usb_uninstall/copie_scr.sh",
+        f"{sha256_file(uninst_zip)}  BMW-CIC-SportData-Uninstall.zip ({uninst_zip.stat().st_size} B)",
+    ]
+    (OUT / "INSTALL_SHA256SUMS.txt").write_text("\n".join(sums) + "\n")
+    print("=== USB Install & Uninstall Packages Built ===")
+    for s in sums:
+        print(" ", s)
+    nor_total = sum((pay / fn).stat().st_size for fn in ("SDPlugin.so", "SDPlugin.manifest", "SDPlugin.xml"))
+    print(f"NOR Flash footprint (/mnt/EFS_RO/Hmi/data/ro/Plugins/SDATA): {nor_total} bytes")
+
+
+if __name__ == "__main__":
+    build_packages()

@@ -1,0 +1,852 @@
+/*
+ * 核心纯 C 模块单元测试：
+ *   - 严格只读白名单（含 0x14 与所有写入/安全/复位/刷写服务拒绝）
+ *   - MOIP 1.2 组帧与解帧（版本、状态、注册表、诊断应答、processing、MOST 错误）
+ *   - 整数无除法辅助、遥测解码、超时撤回、pid_map.ini 安全过滤
+ *   - B0909 状态栏指纹与合成、UI 7 行渲染与按键交互、Debug Snapshot 生成
+ */
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include "sdata/hmi_native_b0909.h"
+#include "sdata/hmi_profile.h"
+#include "sdata/math_u32.h"
+#include "sdata/moip_ro.h"
+#include "sdata/statusbar_b0909.h"
+#include "sdata/telemetry.h"
+#include "sdata/ui_model.h"
+
+static void test_math(void)
+{
+    char buf[64];
+    assert(sdata_udiv32(1000u, 10u) == 100u);
+    assert(sdata_umod32(1007u, 10u) == 7u);
+    assert(sdata_udiv32(0xffffffffu, 1000000u) == 4294u);
+    assert(sdata_sdiv32(-105, 4) == -26);
+    assert(sdata_sdiv32(105, -4) == -26);
+    assert(sdata_sdiv32(-105, -4) == 26);
+    assert(sdata_smod32(-105, 4) == -1);
+    assert(sdata_udiv32(10u, 0u) == 0u);
+    assert(sdata_sdiv32(10, 0) == 0);
+
+    buf[0] = '\0';
+    sdata_append_fixed(buf, sizeof(buf), 142, 1u);
+    assert(sdata_str_eq(buf, "14.2"));
+    buf[0] = '\0';
+    sdata_append_fixed(buf, sizeof(buf), -5, 1u);
+    assert(sdata_str_eq(buf, "-0.5"));
+    buf[0] = '\0';
+    sdata_append_u32_pad(buf, sizeof(buf), 7u, 3u, '0');
+    assert(sdata_str_eq(buf, "007"));
+
+    {
+        uint8_t out[8];
+        size_t n = 0u;
+        assert(sdata_parse_hex_bytes("22 F1 50", out, sizeof(out), &n) == 0);
+        assert(n == 3u && out[0] == 0x22u && out[1] == 0xf1u && out[2] == 0x50u);
+    }
+    {
+        uint32_t hv = 0u;
+        int32_t iv = 0;
+        uint32_t uv = 0u;
+        assert(sdata_parse_hex_u32("0x08c4e9d4", &hv) == 0 && hv == 0x08c4e9d4u);
+        assert(sdata_parse_hex_u32("  0XDEADBEEF  ", &hv) == 0 && hv == 0xdeadbeefu);
+        assert(sdata_parse_hex_u32("1a2b", &hv) == 0 && hv == 0x1a2bu);
+        assert(sdata_parse_hex_u32("", &hv) != 0);
+        assert(sdata_parse_hex_u32("0x", &hv) != 0);
+        assert(sdata_parse_hex_u32("0x123456789", &hv) != 0);
+        assert(sdata_parse_hex_u32("0x12GG", &hv) != 0);
+
+        /* P1-7 / #8 P1-5: 严格整数解析边界（拒小数/尾垃圾/32位溢出回绕） */
+        assert(sdata_parse_i32("2147483647", &iv) == 0 && iv == 2147483647);
+        assert(sdata_parse_i32("-2147483648", &iv) == 0 && iv == (-2147483647 - 1));
+        assert(sdata_parse_i32("  -42 \r\n", &iv) == 0 && iv == -42);
+        assert(sdata_parse_i32("0.75", &iv) != 0);
+        assert(sdata_parse_i32("68abc", &iv) != 0);
+        assert(sdata_parse_i32("12 34", &iv) != 0);
+        assert(sdata_parse_i32("2147483648", &iv) != 0);
+        assert(sdata_parse_i32("-2147483649", &iv) != 0);
+
+        assert(sdata_parse_u32("0", &uv) == 0 && uv == 0u);
+        assert(sdata_parse_u32("4294967295", &uv) == 0 && uv == 4294967295u);
+        assert(sdata_parse_u32("  10200  ", &uv) == 0 && uv == 10200u);
+        assert(sdata_parse_u32("4294967296", &uv) != 0);
+        assert(sdata_parse_u32("4294967299", &uv) != 0);
+        assert(sdata_parse_u32("68abc", &uv) != 0);
+        assert(sdata_parse_u32("1.5", &uv) != 0);
+        assert(sdata_parse_u32("-1", &uv) != 0);
+    }
+    printf("[PASS] test_math\n");
+}
+
+static void test_allowlist(void)
+{
+    /* 允许的只读服务 */
+    static const uint8_t ok_1a[]   = { 0x1a, 0x80 };
+    static const uint8_t ok_21[]   = { 0x21, 0x0b };
+    static const uint8_t ok_22[]   = { 0x22, 0xf1, 0x50 };
+    static const uint8_t ok_22m[]  = { 0x22, 0xf1, 0x50, 0xf1, 0x90 };
+    static const uint8_t ok_2c10[] = { 0x2c, 0x10, 0x01, 0x02, 0x03, 0x04 };
+    static const uint8_t ok_2c01[] = { 0x2c, 0x01, 0xf2, 0x00, 0x12, 0x34, 0x01, 0x01 };
+    static const uint8_t ok_2c03[] = { 0x2c, 0x03, 0xf3, 0x01 };
+    static const uint8_t ok_3e[]   = { 0x3e, 0x80 };
+
+    /* 必须严格拒绝的服务（包含全部 0x14 ClearDTC 形式） */
+    static const uint8_t ng_14a[]  = { 0x14, 0xff, 0x00 };
+    static const uint8_t ng_14b[]  = { 0x14, 0xff, 0xff };
+    static const uint8_t ng_14c[]  = { 0x14, 0xff, 0xff, 0xff };
+    static const uint8_t ng_10[]   = { 0x10, 0x03 };
+    static const uint8_t ng_11[]   = { 0x11, 0x01 };
+    static const uint8_t ng_27[]   = { 0x27, 0x01 };
+    static const uint8_t ng_2e[]   = { 0x2e, 0xf1, 0x90, 0x00 };
+    static const uint8_t ng_2f[]   = { 0x2f, 0x12, 0x34, 0x03 };
+    static const uint8_t ng_30[]   = { 0x30, 0x01 };
+    static const uint8_t ng_31[]   = { 0x31, 0x01, 0xff, 0x00 };
+    static const uint8_t ng_34[]   = { 0x34, 0x00, 0x44 };
+    static const uint8_t ng_36[]   = { 0x36, 0x01, 0xaa };
+    static const uint8_t ng_37[]   = { 0x37 };
+    static const uint8_t ng_3b[]   = { 0x3b, 0x01 };
+    static const uint8_t ng_85[]   = { 0x85, 0x02 };
+    static const uint8_t ng_2c_bad[] = { 0x2c, 0x03, 0x10, 0x01 };
+    static const uint8_t ng_22_even[] = { 0x22, 0xf1 };
+    static const uint8_t ng_2c10_odd[] = { 0x2c, 0x10, 0x01, 0x02, 0x03 };
+
+    assert(sdata_diag_allowed(ok_1a, sizeof(ok_1a)) == 1);
+    assert(sdata_diag_allowed(ok_21, sizeof(ok_21)) == 1);
+    assert(sdata_diag_allowed(ok_22, sizeof(ok_22)) == 1);
+    assert(sdata_diag_allowed(ok_22m, sizeof(ok_22m)) == 1);
+    assert(sdata_diag_allowed(ok_2c10, sizeof(ok_2c10)) == 1);
+    assert(sdata_diag_allowed(ok_2c01, sizeof(ok_2c01)) == 1);
+    assert(sdata_diag_allowed(ok_2c03, sizeof(ok_2c03)) == 1);
+    assert(sdata_diag_allowed(ok_3e, sizeof(ok_3e)) == 1);
+
+    assert(sdata_diag_allowed(ng_14a, sizeof(ng_14a)) == 0);
+    assert(sdata_diag_allowed(ng_14b, sizeof(ng_14b)) == 0);
+    assert(sdata_diag_allowed(ng_14c, sizeof(ng_14c)) == 0);
+    assert(sdata_diag_allowed(ng_10, sizeof(ng_10)) == 0);
+    assert(sdata_diag_allowed(ng_11, sizeof(ng_11)) == 0);
+    assert(sdata_diag_allowed(ng_27, sizeof(ng_27)) == 0);
+    assert(sdata_diag_allowed(ng_2e, sizeof(ng_2e)) == 0);
+    assert(sdata_diag_allowed(ng_2f, sizeof(ng_2f)) == 0);
+    assert(sdata_diag_allowed(ng_30, sizeof(ng_30)) == 0);
+    assert(sdata_diag_allowed(ng_31, sizeof(ng_31)) == 0);
+    assert(sdata_diag_allowed(ng_34, sizeof(ng_34)) == 0);
+    assert(sdata_diag_allowed(ng_36, sizeof(ng_36)) == 0);
+    assert(sdata_diag_allowed(ng_37, sizeof(ng_37)) == 0);
+    assert(sdata_diag_allowed(ng_3b, sizeof(ng_3b)) == 0);
+    assert(sdata_diag_allowed(ng_85, sizeof(ng_85)) == 0);
+    assert(sdata_diag_allowed(ng_2c_bad, sizeof(ng_2c_bad)) == 0);
+    assert(sdata_diag_allowed(ng_22_even, sizeof(ng_22_even)) == 0);
+    assert(sdata_diag_allowed(ng_2c10_odd, sizeof(ng_2c10_odd)) == 0);
+    assert(sdata_diag_allowed(NULL, 0u) == 0);
+
+    /* 确保 build_request 同样拒绝 0x14 及广播 ECU 地址 0xDF / 0xFF */
+    {
+        uint8_t pkt[64];
+        assert(sdata_ecu_addr_allowed(0x12u) == 1);
+        assert(sdata_ecu_addr_allowed(0xdfu) == 0);
+        assert(sdata_ecu_addr_allowed(0xffu) == 0);
+        assert(sdata_moip_build_request(pkt, sizeof(pkt), 0xf7u, 0xdfu, ok_1a, sizeof(ok_1a)) < 0);
+        assert(sdata_moip_build_request(pkt, sizeof(pkt), 0xf7u, 0xffu, ok_1a, sizeof(ok_1a)) < 0);
+        assert(sdata_moip_build_request(pkt, sizeof(pkt), 0xf7u, 0x12u, ng_14c, sizeof(ng_14c)) < 0);
+        assert(sdata_moip_build_request(pkt, sizeof(pkt), 0xf7u, 0x12u, ok_1a, sizeof(ok_1a)) == 16);
+        assert(pkt[0] == 0x00 && pkt[1] == 0x10 && pkt[6] == 0x06 && pkt[7] == 0xf7);
+        assert(pkt[9] == 0x50 && pkt[12] == 0xf7 && pkt[13] == 0x12 && pkt[14] == 0x1a && pkt[15] == 0x80);
+    }
+    /* P0-2 回归：abort_flag 置位后 sdata_moip_open 必须保留 abort_flag 并立即失败 */
+    {
+        sdata_moip_t m;
+        sdata_moip_cfg_t cfg;
+        sdata_moip_init(&m);
+        memset(&cfg, 0, sizeof(cfg));
+        cfg.port = 10200u;
+        cfg.tester = 0xf7u;
+        sdata_moip_request_abort(&m);
+        assert(m.abort_flag == 1);
+        assert(sdata_moip_open(&m, &cfg, 5000u) == -1);
+        assert(m.abort_flag == 1);
+        sdata_moip_clear_abort(&m);
+        assert(m.abort_flag == 0);
+    }
+    printf("[PASS] test_allowlist\n");
+}
+
+static void test_moip_parse(void)
+{
+    sdata_moip_event_t ev;
+    static const uint8_t ver[] = { 0x00, 0x08, 0x06, 0xdb, 0x00, 0x01, 0x00, 0x02 };
+    static const uint8_t on[]  = { 0x00, 0x04, 0x03, 0x04 };
+    static const uint8_t off[] = { 0x00, 0x04, 0x03, 0x05 };
+    static const uint8_t reg[] = { 0x00, 0x12, 0x02, 0xdb, 0x00, 0x00, 0x02, 0x00, 0x0a, 0x01, 0x0c, 0x00,
+                                   0x06, 0xf4, 0x06, 0xf7, 0x06, 0xfa };
+    static const uint8_t rsp[] = { 0x00, 0x11, 0x02, 0xdb, 0x00, 0x00, 0x06, 0xf7, 0x00, 0x50, 0x0c, 0x00,
+                                   0x12, 0xf7, 0x5a, 0x80, 0x01 };
+    static const uint8_t prc[] = { 0x00, 0x0c, 0x02, 0xdb, 0x00, 0x00, 0x06, 0xf7, 0x00, 0x50, 0x0b, 0x00 };
+    static const uint8_t err[] = { 0x00, 0x0e, 0x02, 0xdb, 0x00, 0x00, 0x06, 0xf7, 0x00, 0x50, 0x0f, 0x00, 0x07, 0x02 };
+
+    assert(sdata_moip_parse(ver, sizeof(ver), 0xf7u, &ev) == 0);
+    assert(ev.type == SDATA_MOIP_EV_VERSION && ev.a == 1 && ev.b == 2);
+
+    assert(sdata_moip_parse(on, sizeof(on), 0xf7u, &ev) == 0);
+    assert(ev.type == SDATA_MOIP_EV_STATUS && ev.a == 1);
+
+    assert(sdata_moip_parse(off, sizeof(off), 0xf7u, &ev) == 0);
+    assert(ev.type == SDATA_MOIP_EV_STATUS && ev.a == 0);
+
+    assert(sdata_moip_parse(reg, sizeof(reg), 0xf7u, &ev) == 0);
+    assert(ev.type == SDATA_MOIP_EV_REGISTRY && ev.a == 0 && ev.b == 1);
+
+    assert(sdata_moip_parse(reg, sizeof(reg), 0xeeu, &ev) == 0);
+    assert(ev.type == SDATA_MOIP_EV_REGISTRY && ev.b == 0);
+
+    assert(sdata_moip_parse(rsp, sizeof(rsp), 0xf7u, &ev) == 0);
+    assert(ev.type == SDATA_MOIP_EV_DIAG && ev.frame.source == 0x12 && ev.frame.target == 0xf7);
+    assert(ev.frame.size == 3 && ev.frame.bytes[0] == 0x5a && ev.frame.bytes[2] == 0x01);
+
+    assert(sdata_moip_parse(prc, sizeof(prc), 0xf7u, &ev) == 0);
+    assert(ev.type == SDATA_MOIP_EV_PROCESSING);
+
+    assert(sdata_moip_parse(err, sizeof(err), 0xf7u, &ev) == 0);
+    assert(ev.type == SDATA_MOIP_EV_ERROR && ev.a == 0x07 && ev.b == 0x02);
+
+    {
+        uint8_t testers[8];
+        static const uint8_t reg_dup[] = {
+            0x00, 0x16, 0x02, 0xdb, 0x00, 0x00, 0x02, 0x00, 0x0a, 0x01, 0x0c, 0x00,
+            0x06, 0xf4, 0x06, 0xf7, 0x06, 0xf7, 0x05, 0x12, 0x06, 0xfa
+        };
+        size_t nt = sdata_moip_extract_testers(reg_dup, sizeof(reg_dup), testers, sizeof(testers));
+        assert(nt == 3u);
+        assert(testers[0] == 0xf4u && testers[1] == 0xf7u && testers[2] == 0xfau);
+    }
+
+    /* B0909 GMTP v1 帧型解析测试 */
+    {
+        uint8_t testers[8];
+        static const uint8_t g_dev[]   = { 0x00, 0x06, 0x04, 0xdb, 0x00, 0x00 };
+        static const uint8_t g_real[]  = { 0x00, 0x06, 0x0b, 0xdb, 0x01, 0x00 };
+        static const uint8_t g_hb[]    = { 0x00, 0x04, 0x05, 0x00 };
+        static const uint8_t g_c_on[]  = { 0x00, 0x04, 0x0a, 0x01 };
+        static const uint8_t g_c_off[] = { 0x00, 0x04, 0x0a, 0x00 };
+        static const uint8_t g_reg[]   = {
+            0x00, 0x18, 0x07, 0x01, 0x00, 0x04, 0x00, 0x00,
+            0x01, 0x00, 0x06, 0xf4,
+            0x01, 0x00, 0x06, 0xf7,
+            0x01, 0x00, 0x32, 0x01,
+            0x01, 0x00, 0x06, 0xfa
+        };
+        static const uint8_t g_inv[]   = {
+            0x00, 0x0c, 0x07, 0x01, 0x00, 0x00, 0x00, 0x01,
+            0x01, 0x00, 0x06, 0xf7
+        };
+        static const uint8_t g_other[] = {
+            0x00, 0x0c, 0x07, 0x01, 0x00, 0x01, 0x00, 0x00,
+            0x01, 0x00, 0x32, 0x02
+        };
+        static const uint8_t g_bad[]   = {
+            0x00, 0x0c, 0x07, 0x01, 0x00, 0x02, 0x00, 0x00,
+            0x01, 0x00, 0x32, 0x02
+        };
+        static const uint8_t g_aclose[] = {
+            0x00, 0x10, 0x02, 0xdb, 0x01, 0x00, 0x06, 0xf7, 0x00, 0x50, 0x0c, 0x12,
+            0x12, 0xf7, 0x5a, 0x80
+        };
+        static const uint8_t g_rsp_dev[] = {
+            0x00, 0x11, 0x02, 0xdb, 0x01, 0x00, 0x06, 0xf7, 0x00, 0x50, 0x0c, 0x00,
+            0x12, 0xf7, 0x5a, 0x80, 0x01
+        };
+        /* 第 3 轮实车真实抓取字节 (B0909 02 00 + flags=0x01) */
+        static const uint8_t g_car_nrc[] = {
+            0x00, 0x11, 0x02, 0x00, 0x00, 0x00, 0x06, 0xf7, 0x00, 0x50, 0x0c, 0x01,
+            0x18, 0xf7, 0x7f, 0x22, 0x12
+        };
+        static const uint8_t g_car_ok[] = {
+            0x00, 0x11, 0x02, 0x00, 0x00, 0x00, 0x06, 0xf7, 0x00, 0x50, 0x0c, 0x01,
+            0x12, 0xf7, 0x5a, 0x80, 0x01
+        };
+
+        assert(sdata_moip_parse(g_dev, sizeof(g_dev), 0xf7u, &ev) == 0);
+        assert(ev.type == SDATA_MOIP_EV_DEVICE_ID && ev.a == 0x0000 && ev.b == 0);
+
+        assert(sdata_moip_parse(g_real, sizeof(g_real), 0xf7u, &ev) == 0);
+        assert(ev.type == SDATA_MOIP_EV_DEVICE_ID && ev.a == 0x0100 && ev.b == 1);
+
+        assert(sdata_moip_parse(g_hb, sizeof(g_hb), 0xf7u, &ev) == 0);
+        assert(ev.type == SDATA_MOIP_EV_HEARTBEAT && ev.a == 0);
+
+        assert(sdata_moip_parse(g_c_on, sizeof(g_c_on), 0xf7u, &ev) == 0);
+        assert(ev.type == SDATA_MOIP_EV_STATUS && ev.a == 1);
+
+        assert(sdata_moip_parse(g_c_off, sizeof(g_c_off), 0xf7u, &ev) == 0);
+        assert(ev.type == SDATA_MOIP_EV_STATUS && ev.a == 0);
+
+        assert(sdata_moip_parse(g_reg, sizeof(g_reg), 0xf7u, &ev) == 0);
+        assert(ev.type == SDATA_MOIP_EV_REGISTRY && ev.a == 2 && ev.b == 1);
+        assert(sdata_moip_extract_testers(g_reg, sizeof(g_reg), testers, sizeof(testers)) == 3u);
+        assert(testers[0] == 0xf4u && testers[1] == 0xf7u && testers[2] == 0xfau);
+
+        assert(sdata_moip_parse(g_inv, sizeof(g_inv), 0xf7u, &ev) == 0);
+        assert(ev.type == SDATA_MOIP_EV_REGISTRY && ev.a == 2 && ev.b == -1);
+
+        assert(sdata_moip_parse(g_other, sizeof(g_other), 0xf7u, &ev) == 0);
+        assert(ev.type == SDATA_MOIP_EV_REGISTRY && ev.a == 2 && ev.b == 0);
+
+        assert(sdata_moip_parse(g_bad, sizeof(g_bad), 0xf7u, &ev) != 0);
+
+        assert(sdata_moip_parse(g_aclose, sizeof(g_aclose), 0xf7u, &ev) == 0);
+        assert(ev.type == SDATA_MOIP_EV_OTHER);
+
+        assert(sdata_moip_parse(g_rsp_dev, sizeof(g_rsp_dev), 0xf7u, &ev) == 0);
+        assert(ev.type == SDATA_MOIP_EV_DIAG && ev.frame.source == 0x12 && ev.frame.target == 0xf7);
+        assert(ev.frame.size == 3 && ev.frame.bytes[0] == 0x5a && ev.frame.bytes[2] == 0x01);
+
+        assert(sdata_moip_parse(g_car_nrc, sizeof(g_car_nrc), 0xf7u, &ev) == 0);
+        assert(ev.type == SDATA_MOIP_EV_DIAG && ev.frame.source == 0x18 && ev.frame.target == 0xf7);
+        assert(ev.frame.size == 3 && ev.frame.bytes[0] == 0x7f && ev.frame.bytes[1] == 0x22 && ev.frame.bytes[2] == 0x12);
+
+        assert(sdata_moip_parse(g_car_ok, sizeof(g_car_ok), 0xf7u, &ev) == 0);
+        assert(ev.type == SDATA_MOIP_EV_DIAG && ev.frame.source == 0x12 && ev.frame.target == 0xf7);
+        assert(ev.frame.size == 3 && ev.frame.bytes[0] == 0x5a && ev.frame.bytes[2] == 0x01);
+    }
+    printf("[PASS] test_moip_parse\n");
+}
+
+static void test_telemetry_ui_and_bar(void)
+{
+    sdata_telemetry_t tel;
+    sdata_pid_map_t map;
+    sdata_ui_state_t ui;
+    char rows[SDATA_UI_ROW_COUNT][CICFW_ROW_MAX];
+    char snap[1024];
+    int n;
+
+    const char *ini =
+        "# comment\n"
+        "WT=12,210B,2,u8,1,1,-40,-40,150,verified\n"
+        "OIL=12,14FFFFFF,2,u8,1,1,-40,-40,180,verified\n" /* 必须被只读白名单丢弃！ */
+        "RPM=12,210D,2,u16be,1,4,0,0,9000\n"
+        "GEAR=18,2101,2,gear_bmw,1,1,0,0,0\n";
+
+    assert(sdata_pid_map_parse_text(&map, ini, strlen(ini)) == 0);
+    assert(map.count == 3u); /* 0x14FFFFFF 行必须被拒绝 */
+    assert(map.rules[0].unverified_candidate == 0);
+    assert(map.rules[1].unverified_candidate == 1);
+
+    sdata_telemetry_init(&tel, 1000u);
+    sdata_ui_init(&ui);
+    assert(ui.bar.live_write_arm == 0);
+    assert(sdata_bar_verify_fingerprint(SDATA_B0909_BUILD_STR, SDATA_B0909_SHA256) == 1);
+    assert(sdata_bar_verify_fingerprint("OTHER", SDATA_B0909_SHA256) == 0);
+
+    {
+        static const uint8_t wt_rsp[]   = { 0x61, 0x0b, 132 };      /* 132 - 40 = 92C */
+        static const uint8_t rpm_rsp[]  = { 0x61, 0x0d, 0x0e, 0x10 };/* 3600 / 4 = 900 */
+        static const uint8_t gear_rsp[] = { 0x61, 0x01, 0x13 };      /* D3 */
+        assert(sdata_pid_decode_and_apply(&map.rules[0], wt_rsp, sizeof(wt_rsp), &tel, 100u) == 1);
+        assert(sdata_pid_decode_and_apply(&map.rules[1], rpm_rsp, sizeof(rpm_rsp), &tel, 100u) == 1);
+        assert(sdata_pid_decode_and_apply(&map.rules[2], gear_rsp, sizeof(gear_rsp), &tel, 100u) == 1);
+    }
+    sdata_telemetry_set_num(&tel, SDATA_CH_OIL, 88, SDATA_SRC_MOIP, 100u);
+    sdata_telemetry_set_num(&tel, SDATA_CH_THR, 15, SDATA_SRC_MOIP, 100u);
+    sdata_telemetry_set_num(&tel, SDATA_CH_SPD, 42, SDATA_SRC_RHMI, 100u);
+    sdata_telemetry_set_num(&tel, SDATA_CH_VOLT, 141, SDATA_SRC_MOIP, 100u);
+    sdata_telemetry_set_num(&tel, SDATA_CH_FUEL, 375, SDATA_SRC_MOIP, 100u);
+    sdata_str_copy(tel.last_clock, sizeof(tel.last_clock), "16:41");
+    tel.moip_state = 2;
+
+    n = sdata_ui_render(&ui, &tel, rows, SDATA_UI_ROW_COUNT);
+    assert(n == SDATA_UI_ROW_COUNT);
+    assert(strstr(rows[0], "16:41  92C") != NULL);
+    assert(strstr(rows[1], "WT 92C | OIL 88C") != NULL);
+    assert(strstr(rows[2], "RPM 900 | THR 15%") != NULL);
+    assert(strstr(rows[3], "GEAR D3 | SPD 42 km/h") != NULL);
+    assert(strstr(rows[4], "VOLT 14.1V | FUEL 37.5L") != NULL);
+    assert(strstr(rows[5], "ON [Bar-Clock] | SYNC FF7") != NULL);
+
+    /* 点击第 0 行关闭 Top Temp */
+    assert(sdata_ui_select(&ui, SDATA_ROW_TOP_TEMP) == SDATA_UI_ACT_NONE);
+    assert(ui.bar.enabled == 0);
+    sdata_ui_render(&ui, &tel, rows, SDATA_UI_ROW_COUNT);
+    assert(strstr(rows[0], "Top Temp OFF [16:41]") != NULL);
+
+    /* 点击第 6 行触发快照 */
+    assert(sdata_ui_select(&ui, SDATA_ROW_SNAPSHOT) == SDATA_UI_ACT_SAVE_SNAPSHOT);
+
+    assert(sdata_telemetry_format_snapshot(&tel, &map, ui.bar.enabled, 150u, snap, sizeof(snap)) > 0u);
+    assert(strstr(snap, "WT=92") != NULL && strstr(snap, "GEAR=D3") != NULL);
+
+    /* 超时后 MOIP 通道撤回为 --，RHMI 原厂事件车速保持不变 */
+    sdata_telemetry_expire(&tel, 1200u);
+    sdata_ui_render(&ui, &tel, rows, SDATA_UI_ROW_COUNT);
+    assert(strstr(rows[1], "WT -- | OIL --") != NULL);
+    assert(strstr(rows[3], "GEAR -- | SPD 42 km/h") != NULL);
+
+    printf("[PASS] test_telemetry_ui_and_bar\n");
+}
+
+static void test_autoprobe_and_utf16(void)
+{
+    sdata_pid_map_t map;
+    sdata_autoprobe_t ap;
+    sdata_telemetry_t tel;
+    char lines[6][96];
+    uint16_t u16[64];
+    size_t n16;
+
+    /* 1. UTF-8 -> UTF-16LE 转换 (含 ° U+00B0 和中文) */
+    n16 = sdata_utf8_to_utf16("WT 49\xc2\xb0" "C | \xe6\xb0\xb4", u16, 64u);
+    assert(n16 == 11u);
+    assert(u16[0] == 'W' && u16[5] == 0x00b0u && u16[6] == 'C' && u16[10] == 0x6c34u && u16[11] == 0u);
+
+    /* 2. 全系通用自动探测表全部必须通过只读白名单、非广播地址且无 21 0B/0C/0D/0F/10 占位规则 */
+    sdata_pid_map_load_e92_autoprobe(&map);
+    assert(map.count >= 10u);
+    {
+        uint32_t i;
+        for (i = 0u; i < map.count; ++i) {
+            assert(sdata_ecu_addr_allowed(map.rules[i].ecu) == 1);
+            assert(sdata_diag_allowed(map.rules[i].req, map.rules[i].req_len) == 1);
+            if (map.rules[i].req[0] == 0x21u) {
+                uint8_t lid = map.rules[i].req[1];
+                assert(lid != 0x0bu && lid != 0x0cu && lid != 0x0du && lid != 0x0fu && lid != 0x10u);
+            }
+        }
+    }
+
+    /* 3. 自动探测锁存器: DID/长度校验、防 95.7% 误锁、MSV80 47B 精准锁定与连续失败自动解锁自愈 */
+    sdata_autoprobe_init(&ap);
+    sdata_telemetry_init(&tel, 1000u);
+    {
+        static const uint8_t wrong_did[] = { 0x62u, 0xf4u, 0x99u, 132u };
+        static const uint8_t bad_len_wt[]= { 0x62u, 0xf4u, 0x05u, 89u, 0x00u }; /* 5B != 精确 4B，必须拒 */
+        static const uint8_t ok_wt[]     = { 0x62u, 0xf4u, 0x05u, 89u };        /* 89 - 40 = 49C */
+        static const uint8_t ok_fuel[]   = { 0x61u, 0x0au, 0x08u, 0xc0u, 0x00u, 0x00u, 0x08u, 0xc0u, 0x07u, 0x6eu, 0x01u };
+        uint8_t short_4000[32];
+        uint8_t ok_4000[47];
+        memset(short_4000, 0, sizeof(short_4000));
+        short_4000[0] = 0x62u; short_4000[1] = 0x40u; short_4000[2] = 0x00u;
+        short_4000[19] = 190u;
+        memset(ok_4000, 0, sizeof(ok_4000));
+        ok_4000[0] = 0x62u; ok_4000[1] = 0x40u; ok_4000[2] = 0x00u;
+        ok_4000[19] = 190u; /* 190 * 3 / 4 - 48 = 94C (实车 0xBE) */
+
+        /* 规则 0: 标准 UDS 22 F4 05 (len=4)；规则 1: MSV80 22 40 00 (minlen=40) */
+        assert(sdata_autoprobe_try_lock(&ap, &map, 0u, wrong_did, sizeof(wrong_did), &tel, 100u) == 0);
+        assert(sdata_autoprobe_try_lock(&ap, &map, 0u, bad_len_wt, sizeof(bad_len_wt), &tel, 100u) == 0);
+        assert(ap.locked[SDATA_CH_WT] == 0u);
+        /* 非 MSV80 32B 短 22 40 00 响应必须被 min_rsp_len=40 拒绝，杜绝误锁 */
+        assert(sdata_autoprobe_try_lock(&ap, &map, 1u, short_4000, sizeof(short_4000), &tel, 100u) == 0);
+        assert(ap.locked[SDATA_CH_WT] == 0u);
+        /* 实车 MSV80 47B 22 40 00 精确锁定 */
+        assert(sdata_autoprobe_try_lock(&ap, &map, 1u, ok_4000, sizeof(ok_4000), &tel, 100u) == 1);
+        assert(ap.locked[SDATA_CH_WT] == 1u && ap.locked_rule[SDATA_CH_WT] == 1u && tel.ch[SDATA_CH_WT].value == 94);
+        /* 模拟已锁规则 1 连续 5 次失败 -> 自动解锁并复活同通道规则 0 实现自愈 */
+        sdata_autoprobe_mark_miss(&ap, 0u);
+        sdata_autoprobe_mark_miss(&ap, 0u);
+        assert(ap.rule_dead[0u] == 1u);
+        {
+            unsigned k;
+            for (k = 0u; k < SDATA_AUTOPROBE_UNLOCK_FAILS; ++k) {
+                sdata_autoprobe_note_locked_fail(&ap, &map, SDATA_CH_WT, 1u);
+            }
+        }
+        assert(ap.locked[SDATA_CH_WT] == 0u);
+        assert(ap.rule_dead[0u] == 0u && ap.rule_dead[1u] == 1u);
+        /* 自愈后标准 UDS 22 F4 05 (4B) 重新锁定 */
+        assert(sdata_autoprobe_try_lock(&ap, &map, 0u, ok_wt, sizeof(ok_wt), &tel, 100u) == 1);
+        assert(ap.locked[SDATA_CH_WT] == 1u && tel.ch[SDATA_CH_WT].value == 49);
+        /* 校验实车 KOMBI 21 0A 阻尼油量规则: 0x076E = 1902 -> 1902*10/128 = 148 (14.8L) */
+        {
+            uint32_t fi, fuel_idx = 0xffffffffu;
+            for (fi = 0u; fi < map.count; ++fi) {
+                if (map.rules[fi].channel == SDATA_CH_FUEL &&
+                    map.rules[fi].ecu == SDATA_ECU_KOMBI &&
+                    map.rules[fi].req[0] == 0x21u &&
+                    map.rules[fi].req[1] == 0x0au) {
+                    fuel_idx = fi;
+                    break;
+                }
+            }
+            assert(fuel_idx < map.count);
+            assert(sdata_autoprobe_try_lock(&ap, &map, fuel_idx, ok_fuel, sizeof(ok_fuel), &tel, 100u) == 1);
+            assert(ap.locked[SDATA_CH_FUEL] == 1u && tel.ch[SDATA_CH_FUEL].value == 148);
+
+            /* 回归测试：FUEL (60,210A) 连续失败触发解锁 + 其余候选全部 miss 死亡后，
+             * 冷却满 15 秒必须自动复活重探并重新锁定恢复 14.8L，杜绝永久 "--" 死锁 */
+            {
+                unsigned k;
+                uint32_t ri;
+                for (k = 0u; k < SDATA_AUTOPROBE_UNLOCK_FAILS; ++k) {
+                    sdata_autoprobe_note_locked_fail(&ap, &map, SDATA_CH_FUEL, fuel_idx);
+                }
+                assert(ap.locked[SDATA_CH_FUEL] == 0u);
+                assert(ap.rule_dead[fuel_idx] == 1u);
+                for (ri = 0u; ri < map.count; ++ri) {
+                    if (map.rules[ri].enabled && map.rules[ri].channel == SDATA_CH_FUEL && ri != fuel_idx) {
+                        sdata_autoprobe_mark_miss(&ap, ri);
+                        sdata_autoprobe_mark_miss(&ap, ri);
+                    }
+                }
+                for (ri = 0u; ri < map.count; ++ri) {
+                    if (map.rules[ri].enabled && map.rules[ri].channel == SDATA_CH_FUEL) {
+                        assert(ap.rule_dead[ri] == 1u);
+                    }
+                }
+                /* 首次检测登记死亡起始时间 t=1000，不立即复活 */
+                assert(sdata_autoprobe_maybe_revive(&ap, &map, 1000u, 15000u) == 0);
+                /* 未满 15 秒不复活 */
+                assert(sdata_autoprobe_maybe_revive(&ap, &map, 15999u, 15000u) == 0);
+                assert(ap.rule_dead[fuel_idx] == 1u);
+                /* 满 15 秒复活成功 */
+                assert(sdata_autoprobe_maybe_revive(&ap, &map, 16000u, 15000u) == 1);
+                assert(ap.revive_count == 1u);
+                for (ri = 0u; ri < map.count; ++ri) {
+                    if (map.rules[ri].enabled && map.rules[ri].channel == SDATA_CH_FUEL) {
+                        assert(ap.rule_dead[ri] == 0u);
+                    }
+                }
+                /* 再次喂入实车 61 0A 响应，立刻重新锁定并恢复 14.8L */
+                assert(sdata_autoprobe_try_lock(&ap, &map, fuel_idx, ok_fuel, sizeof(ok_fuel), &tel, 16050u) == 1);
+                assert(ap.locked[SDATA_CH_FUEL] == 1u && tel.ch[SDATA_CH_FUEL].value == 148);
+            }
+        }
+        /* 校验 VOLT 绝不含已证实为 ATF 油温的 0x18 21 02，
+         * 包含实车双工况实证 KOMBI 0x60 21 21 (4B mV) 与 CIC 0x63 22 17 0C (5B mV) */
+        {
+            uint32_t vi, kombi_volt_idx = 0xffffffffu, cic_volt_idx = 0xffffffffu;
+            static const uint8_t ok_kombi_idle[4]  = { 0x61u, 0x21u, 0x38u, 0xbau }; /* 14522 mV => 14.5V (怠速实车) */
+            static const uint8_t ok_kombi_off[4]   = { 0x61u, 0x21u, 0x2eu, 0x5fu }; /* 11871 mV => 11.8V (熄火实车) */
+            static const uint8_t short_kombi_v[3]  = { 0x61u, 0x21u, 0x8eu };
+            static const uint8_t long_kombi_v[5]   = { 0x61u, 0x21u, 0x38u, 0xbau, 0x00u };
+            static const uint8_t low_kombi_v[4]    = { 0x61u, 0x21u, 0x1fu, 0x40u }; /* 8000 mV < 9.0V */
+            static const uint8_t high_kombi_v[4]   = { 0x61u, 0x21u, 0x42u, 0x68u }; /* 17000 mV > 16.5V */
+            static const uint8_t ok_cic_v[5]       = { 0x62u, 0x17u, 0x0cu, 0x37u, 0x78u }; /* 14200 mV => 14.2V */
+            static const uint8_t short_cic_v[4]    = { 0x62u, 0x17u, 0x0cu, 0x8eu };
+            static const uint8_t long_cic_v[6]     = { 0x62u, 0x17u, 0x0cu, 0x37u, 0x78u, 0x00u };
+            static const uint8_t low_cic_v[5]      = { 0x62u, 0x17u, 0x0cu, 0x21u, 0x34u }; /* 8500 mV < 9.0V */
+            static const uint8_t high_cic_v[5]     = { 0x62u, 0x17u, 0x0cu, 0x42u, 0x68u }; /* 17000 mV > 16.5V */
+            for (vi = 0u; vi < map.count; ++vi) {
+                assert(!(map.rules[vi].ecu == SDATA_ECU_EGS &&
+                         map.rules[vi].req_len == 2u &&
+                         map.rules[vi].req[0] == 0x21u &&
+                         map.rules[vi].req[1] == 0x02u));
+                if (map.rules[vi].channel == SDATA_CH_VOLT &&
+                    map.rules[vi].ecu == SDATA_ECU_KOMBI &&
+                    map.rules[vi].req_len == 2u &&
+                    map.rules[vi].req[0] == 0x21u &&
+                    map.rules[vi].req[1] == 0x21u) {
+                    kombi_volt_idx = vi;
+                }
+                if (map.rules[vi].channel == SDATA_CH_VOLT &&
+                    map.rules[vi].ecu == SDATA_ECU_CIC &&
+                    map.rules[vi].req_len == 3u &&
+                    map.rules[vi].req[0] == 0x22u &&
+                    map.rules[vi].req[1] == 0x17u &&
+                    map.rules[vi].req[2] == 0x0cu) {
+                    cic_volt_idx = vi;
+                }
+            }
+            assert(kombi_volt_idx < map.count);
+            assert(cic_volt_idx < map.count);
+            assert(kombi_volt_idx < cic_volt_idx);
+            assert(sdata_autoprobe_try_lock(&ap, &map, kombi_volt_idx, short_kombi_v, sizeof(short_kombi_v), &tel, 100u) == 0);
+            assert(sdata_autoprobe_try_lock(&ap, &map, kombi_volt_idx, long_kombi_v, sizeof(long_kombi_v), &tel, 100u) == 0);
+            assert(sdata_autoprobe_try_lock(&ap, &map, kombi_volt_idx, low_kombi_v, sizeof(low_kombi_v), &tel, 100u) == 0);
+            assert(sdata_autoprobe_try_lock(&ap, &map, kombi_volt_idx, high_kombi_v, sizeof(high_kombi_v), &tel, 100u) == 0);
+            assert(ap.locked[SDATA_CH_VOLT] == 0u);
+            assert(sdata_autoprobe_try_lock(&ap, &map, kombi_volt_idx, ok_kombi_idle, sizeof(ok_kombi_idle), &tel, 100u) == 1);
+            assert(ap.locked[SDATA_CH_VOLT] == 1u && tel.ch[SDATA_CH_VOLT].value == 145);
+            assert(sdata_autoprobe_try_lock(&ap, &map, kombi_volt_idx, ok_kombi_off, sizeof(ok_kombi_off), &tel, 120u) == 1);
+            assert(ap.locked[SDATA_CH_VOLT] == 1u && tel.ch[SDATA_CH_VOLT].value == 118);
+
+            assert(sdata_autoprobe_try_lock(&ap, &map, cic_volt_idx, short_cic_v, sizeof(short_cic_v), &tel, 100u) == 0);
+            assert(sdata_autoprobe_try_lock(&ap, &map, cic_volt_idx, long_cic_v, sizeof(long_cic_v), &tel, 100u) == 0);
+            assert(sdata_autoprobe_try_lock(&ap, &map, cic_volt_idx, low_cic_v, sizeof(low_cic_v), &tel, 100u) == 0);
+            assert(sdata_autoprobe_try_lock(&ap, &map, cic_volt_idx, high_cic_v, sizeof(high_cic_v), &tel, 100u) == 0);
+            assert(sdata_autoprobe_try_lock(&ap, &map, cic_volt_idx, ok_cic_v, sizeof(ok_cic_v), &tel, 100u) == 1);
+            assert(ap.locked[SDATA_CH_VOLT] == 1u && tel.ch[SDATA_CH_VOLT].value == 142);
+        }
+    }
+
+    /* 3b. pid_map.ini 新长度字段、广播地址拒绝、scale_num 溢出防护与小数拦截 */
+    {
+        sdata_pid_map_t pm_check;
+        const char *bad_and_good =
+            "WT=DF,22F405,3,u8,1,1,-40,-40,150,len=4\n"          /* 广播 0xDF 拒 */
+            "WT=FF,22F405,3,u8,1,1,-40,-40,150,len=4\n"          /* 广播 0xFF 拒 */
+            "WT=12,22F405,3,u8,0.75,1,-40,-40,150,len=4\n"       /* 小数 scale_num 拒 */
+            "WT=12,22F405,3,u8,40000,1,-40,-40,150,len=4\n"      /* 超 32767 溢出拒 */
+            "WT=12,22F405,3,u8,1,1,-40,150,-40,len=4\n"          /* min > max 拒 */
+            "WT=12,224000,19,u8,3,4,-48,-40,150,verified,minlen=40\n"
+            "OIL=12,22F45C,3,u8,1,1,-40,-40,180,len=4\n"
+            "FUEL=60,22D10D,3,u16be,1,10,0,0,1000,len=5..6\n";
+        assert(sdata_pid_map_parse_text(&pm_check, bad_and_good, strlen(bad_and_good)) == 0);
+        assert(pm_check.count == 3u);
+        assert(pm_check.rules[0].unverified_candidate == 0 && pm_check.rules[0].min_rsp_len == 40u && pm_check.rules[0].max_rsp_len == 0u);
+        assert(pm_check.rules[1].min_rsp_len == 4u && pm_check.rules[1].max_rsp_len == 4u);
+        assert(pm_check.rules[2].min_rsp_len == 5u && pm_check.rules[2].max_rsp_len == 6u);
+    }
+
+    /* 4. 连续两次失败自动标记规则为 dead */
+    sdata_autoprobe_mark_miss(&ap, 2u);
+    assert(ap.rule_dead[2u] == 0u);
+    sdata_autoprobe_mark_miss(&ap, 2u);
+    assert(ap.rule_dead[2u] == 1u);
+
+    /* 5. 原生 6 行独立中文排版 + RHMI 车速不因超时清零 */
+    sdata_telemetry_set_num(&tel, SDATA_CH_OIL, 40, SDATA_SRC_MOIP, 100u);
+    sdata_telemetry_set_num(&tel, SDATA_CH_RPM, 961, SDATA_SRC_MOIP, 100u);
+    sdata_telemetry_set_num(&tel, SDATA_CH_SPD, 0, SDATA_SRC_RHMI, 100u);
+    sdata_telemetry_set_num(&tel, SDATA_CH_VOLT, 142, SDATA_SRC_MOIP, 100u);
+    sdata_telemetry_set_num(&tel, SDATA_CH_FUEL, 385, SDATA_SRC_MOIP, 100u);
+    tel.tank_range_km = 420;
+    tel.tank_range_valid = 1;
+    tel.moip_connected = 1;
+    tel.moip_state = 2;
+    tel.moip_tester = 0xf7u;
+    sdata_format_native_lines(&tel, 1, 0, 4, 6, NULL, lines);
+    assert(sdata_str_eq(lines[0], "冷却水温      49 \xc2\xb0" "C"));
+    assert(sdata_str_eq(lines[1], "机油温度      40 \xc2\xb0" "C"));
+    assert(sdata_str_eq(lines[2], "引擎转速      961 rpm"));
+    assert(sdata_str_eq(lines[3], "实时车速      0 km/h"));
+    assert(sdata_str_eq(lines[4], "电瓶电压      14.2 V"));
+    assert(sdata_str_eq(lines[5], "剩余油量      38.5 L  (420 km)"));
+
+    /* 超时后 MOIP 通道撤回为 --，而 RHMI 事件车速保持有效 */
+    sdata_telemetry_expire(&tel, 2000u);
+    assert(tel.ch[SDATA_CH_WT].valid == 0);
+    assert(tel.ch[SDATA_CH_SPD].valid == 1 && tel.ch[SDATA_CH_SPD].value == 0);
+
+    printf("[PASS] test_autoprobe_and_utf16\n");
+}
+
+static void test_v7_topbar_menu_and_split(void)
+{
+    sdata_telemetry_t tel;
+    char slot[24];
+    char main_lines[7][96];
+    char opts[6][64];
+    char hint[96];
+    char col1[5][32];
+    char col2[5][16];
+
+    sdata_telemetry_init(&tel, 1000u);
+    sdata_telemetry_set_num(&tel, SDATA_CH_WT,   93,  SDATA_SRC_MOIP, 100u);
+    sdata_telemetry_set_num(&tel, SDATA_CH_OIL,  85,  SDATA_SRC_MOIP, 100u);
+    sdata_telemetry_set_num(&tel, SDATA_CH_RPM,  733, SDATA_SRC_MOIP, 100u);
+    sdata_telemetry_set_num(&tel, SDATA_CH_VOLT, 133, SDATA_SRC_MOIP, 100u);
+    sdata_telemetry_set_num(&tel, SDATA_CH_FUEL, 148, SDATA_SRC_MOIP, 100u);
+    tel.tank_range_km = 185;
+    tel.tank_range_valid = 1;
+
+    /* 1. 顶栏 6 选 1 紧凑格式化 */
+    assert(sdata_bar_format_slot(SDATA_BAR_OFF,  &tel, slot, sizeof(slot)) == 0u);
+    assert(sdata_str_eq(slot, ""));
+    assert(sdata_bar_format_slot(SDATA_BAR_WT,   &tel, slot, sizeof(slot)) > 0u);
+    assert(sdata_str_eq(slot, "93\xc2\xb0" "C"));
+    assert(sdata_bar_format_slot(SDATA_BAR_OIL,  &tel, slot, sizeof(slot)) > 0u);
+    assert(sdata_str_eq(slot, "85\xc2\xb0" "C"));
+    assert(sdata_bar_format_slot(SDATA_BAR_RPM,  &tel, slot, sizeof(slot)) > 0u);
+    assert(sdata_str_eq(slot, "733"));
+    assert(sdata_bar_format_slot(SDATA_BAR_VOLT, &tel, slot, sizeof(slot)) > 0u);
+    assert(sdata_str_eq(slot, "13.3V"));
+    assert(sdata_bar_format_slot(SDATA_BAR_FUEL, &tel, slot, sizeof(slot)) > 0u);
+    assert(sdata_str_eq(slot, "14.8L"));
+
+    /* 2. 主界面 7 行排版（不含车速，含顶栏菜单入口与右侧分屏状态） */
+    sdata_format_v7_main_lines(&tel, SDATA_BAR_OIL, 1, main_lines);
+    assert(sdata_str_eq(main_lines[0], "冷却水温      93 \xc2\xb0" "C"));
+    assert(sdata_str_eq(main_lines[1], "机油温度      85 \xc2\xb0" "C"));
+    assert(sdata_str_eq(main_lines[2], "引擎转速      733 rpm"));
+    assert(sdata_str_eq(main_lines[3], "电瓶电压      13.3 V"));
+    assert(sdata_str_eq(main_lines[4], "剩余油量      14.8 L  (185 km)"));
+    assert(sdata_str_eq(main_lines[5], "顶栏显示      机油温度 >"));
+    assert(sdata_str_eq(main_lines[6], "右侧分屏      已开启(选Sport Data)"));
+
+    sdata_format_v7_main_lines(&tel, SDATA_BAR_OFF, 0, main_lines);
+    assert(sdata_str_eq(main_lines[5], "顶栏显示      关闭 >"));
+    assert(sdata_str_eq(main_lines[6], "右侧分屏      已关闭"));
+
+    /* 3. 二级单选菜单互斥 ✓ 标记 */
+    sdata_format_v7_top_menu(SDATA_BAR_VOLT, opts, hint);
+    assert(sdata_str_eq(opts[0], "   关闭"));
+    assert(sdata_str_eq(opts[4], "\xe2\x9c\x93 电瓶电压"));
+    assert(sdata_str_eq(opts[5], "   剩余油量"));
+    assert(strstr(hint, "1") != NULL);
+
+    /* 4. 右侧分屏 5 行数据（左列大号纯数字，右列单位+简短中文名） */
+    sdata_format_v7_split_rows(&tel, col1, col2);
+    assert(sdata_str_eq(col1[0], "93")   && sdata_str_eq(col2[0], "\xc2\xb0" "C 水温"));
+    assert(sdata_str_eq(col1[1], "85")   && sdata_str_eq(col2[1], "\xc2\xb0" "C 机油"));
+    assert(sdata_str_eq(col1[2], "733")  && sdata_str_eq(col2[2], "rpm 转速"));
+    assert(sdata_str_eq(col1[3], "13.3") && sdata_str_eq(col2[3], "V 电压"));
+    assert(sdata_str_eq(col1[4], "14.8") && sdata_str_eq(col2[4], "L 油量"));
+
+    /* 5. 超时自动清空顶栏与分屏数值（保留单位+中文标签） */
+    sdata_telemetry_expire(&tel, 2000u);
+    assert(sdata_bar_format_slot(SDATA_BAR_WT, &tel, slot, sizeof(slot)) == 0u);
+    sdata_format_v7_split_rows(&tel, col1, col2);
+    assert(sdata_str_eq(col1[0], "--") && sdata_str_eq(col2[0], "\xc2\xb0" "C 水温"));
+
+    printf("[PASS] test_v7_topbar_menu_and_split\n");
+}
+
+static void test_hmi_profile_i18n_and_pid_templates(void)
+{
+    sdata_hmi_profile_t b0909, parsed;
+    uint32_t syms_ok[SDATA_HMI_SYM_COUNT];
+    uint32_t syms_bad[SDATA_HMI_SYM_COUNT];
+    sdata_telemetry_t tel;
+    char lines[8][96];
+    char opts[6][64];
+    char hint[96];
+    char col1[5][32];
+    char col2[5][16];
+    static const char *multi_ini =
+        "# multi-section test\n"
+        "[profile:other_fw]\n"
+        "sym_active_statusbar=0x08000001\n"
+        "sym_time_ampm_lbl=0x08000002\n"
+        "sym_navi_ampm_lbl=0x08000003\n"
+        "sym_ctrl_dir=0x08000004\n"
+        "ztv_cgfxlabel=0x08000005\n"
+        "ztv_chmilist=0x08000006\n"
+        "ztv_bc2_ctrl=0x08000007\n"
+        "ztv_splitscreen_ctrl=0x08000008\n"
+        "ztv_local_conn=0x08000009\n"
+        "ztv_local_msgr=0x0800000a\n"
+        "ztv_chmitimer=0x0800000b\n"
+        "fn_hmistr_ctor=0x08100001\n"
+        "fn_hmistr_reserve=0x08100002\n"
+        "fn_hmistr_commit=0x08100003\n"
+        "fn_hmistr_isempty=0x08100004\n"
+        "fn_hmistr_dtor=0x08100005\n"
+        "fn_bar_repos_time=0x08100006\n"
+        "fn_bar_trigger_upd=0x08100007\n"
+        "fn_timer_set=0x08100008\n"
+        "fn_timer_kill=0x08100009\n"
+        "fn_astr_ctor=0x0810000a\n"
+        "fn_astr_dtor=0x0810000b\n"
+        "fn_ctrldir_find=0x0810000c\n"
+        "\n"
+        "[profile:bad_incomplete]\n"
+        "sym_active_statusbar=0x08c4e9d4\n"
+        "fn_hmistr_ctor=0x08182040\n"
+        "\n"
+        "[profile:b0909_real]\n"
+        "sym_active_statusbar=0x08c4e9d4\n"
+        "sym_time_ampm_lbl=0x08d03600\n"
+        "sym_navi_ampm_lbl=0x08d03620\n"
+        "sym_ctrl_dir=0x08d013d0\n"
+        "ztv_cgfxlabel=0x08c586ec\n"
+        "ztv_chmilist=0x08c23a6c\n"
+        "ztv_bc2_ctrl=0x08c00544\n"
+        "ztv_splitscreen_ctrl=0x08c42c18\n"
+        "ztv_local_conn=0x08bea754\n"
+        "ztv_local_msgr=0x08bea7e0\n"
+        "ztv_chmitimer=0x08c7b76c\n"
+        "fn_hmistr_ctor=0x08182040\n"
+        "fn_hmistr_reserve=0x0842521c\n"
+        "fn_hmistr_commit=0x08a04080\n"
+        "fn_hmistr_isempty=0x081f14a4\n"
+        "fn_hmistr_dtor=0x0818206c\n"
+        "fn_bar_repos_time=0x087c52a4\n"
+        "fn_bar_trigger_upd=0x087c50d0\n"
+        "fn_timer_set=0x0874ddbc\n"
+        "fn_timer_kill=0x0874dd8c\n"
+        "fn_astr_ctor=0x0818e004\n"
+        "fn_astr_dtor=0x08181fe8\n"
+        "fn_ctrldir_find=0x08716474\n";
+
+    /* 1. 内置 B0909 Profile 合法性与指纹匹配 */
+    sdata_hmi_profile_load_builtin_b0909(&b0909);
+    assert(sdata_hmi_profile_validate(&b0909) == 1);
+    syms_ok[0]  = b0909.sym_active_statusbar;
+    syms_ok[1]  = b0909.sym_time_ampm_lbl;
+    syms_ok[2]  = b0909.sym_navi_ampm_lbl;
+    syms_ok[3]  = b0909.sym_ctrl_dir;
+    syms_ok[4]  = b0909.ztv_cgfxlabel;
+    syms_ok[5]  = b0909.ztv_chmilist;
+    syms_ok[6]  = b0909.ztv_bc2_ctrl;
+    syms_ok[7]  = b0909.ztv_splitscreen_ctrl;
+    syms_ok[8]  = b0909.ztv_local_conn;
+    syms_ok[9]  = b0909.ztv_local_msgr;
+    syms_ok[10] = b0909.ztv_chmitimer;
+    memcpy(syms_bad, syms_ok, sizeof(syms_ok));
+    syms_bad[5] ^= 0x10u;
+
+    assert(sdata_hmi_profile_matches_syms(&b0909, syms_ok) == 1);
+    assert(sdata_hmi_profile_matches_syms(&b0909, syms_bad) == 0);
+
+    /* 2. 多节 INI 解析与精准匹配（跳过不匹配及残缺节） */
+    assert(sdata_hmi_profile_parse_and_match(multi_ini, strlen(multi_ini), syms_ok, &parsed) == 0);
+    assert(sdata_str_eq(parsed.name, "b0909_real"));
+    assert(parsed.fn_timer_set == 0x0874ddbcu);
+    assert(sdata_hmi_profile_parse_and_match(multi_ini, strlen(multi_ini), syms_bad, &parsed) != 0);
+
+    /* 3. 中英双语 + 未知固件安全降级提示 */
+    sdata_telemetry_init(&tel, 1000u);
+    sdata_telemetry_set_num(&tel, SDATA_CH_WT,   91,  SDATA_SRC_MOIP, 100u);
+    sdata_telemetry_set_num(&tel, SDATA_CH_OIL,  87,  SDATA_SRC_MOIP, 100u);
+    sdata_telemetry_set_num(&tel, SDATA_CH_RPM,  750, SDATA_SRC_MOIP, 100u);
+    sdata_telemetry_set_num(&tel, SDATA_CH_VOLT, 141, SDATA_SRC_MOIP, 100u);
+    sdata_telemetry_set_num(&tel, SDATA_CH_FUEL, 255, SDATA_SRC_MOIP, 100u);
+
+    sdata_format_main_lines_lang(&tel, SDATA_BAR_WT, 1, SDATA_LANG_EN, SDATA_NATIVE_ACTIVE, lines);
+    assert(sdata_str_eq(lines[0], "Coolant Temp  91 \xc2\xb0" "C"));
+    assert(sdata_str_eq(lines[5], "Top Bar       Coolant >"));
+    assert(sdata_str_eq(lines[6], "Splitscreen   ON (pick Sport Data)"));
+    assert(sdata_str_eq(lines[7], "Language      English >"));
+
+    sdata_format_main_lines_lang(&tel, SDATA_BAR_WT, 1, SDATA_LANG_EN, SDATA_NATIVE_NO_PROFILE, lines);
+    assert(sdata_str_eq(lines[5], "Top Bar       Needs Profile >"));
+    assert(sdata_str_eq(lines[6], "Splitscreen   Needs Profile"));
+
+    sdata_format_top_menu_lang(SDATA_BAR_RPM, SDATA_LANG_EN, opts, hint);
+    assert(sdata_str_eq(opts[3], "\xe2\x9c\x93 RPM"));
+    assert(strstr(hint, "clock") != NULL);
+
+    sdata_format_split_rows_lang(&tel, SDATA_LANG_EN, col1, col2);
+    assert(sdata_str_eq(col1[0], "91")   && sdata_str_eq(col2[0], "\xc2\xb0" "C WT"));
+    assert(sdata_str_eq(col1[4], "25.5") && sdata_str_eq(col2[4], "L FUEL"));
+
+    /* 4. 全部生成的 profiles/pid_maps 模板与 B0909 hmi_profile.ini 文件校验 */
+    {
+        static const char *pid_files[] = {
+            "profiles/pid_maps/e9x_e60_e70_n52_n53_n54_msv80_msd80.ini",
+            "profiles/pid_maps/e8x_e9x_f10_n55_n20_mevd172.ini",
+            "profiles/pid_maps/e9x_m3_e60_m5_s65_s85.ini",
+            "profiles/pid_maps/e70_f01_f10_n63_s63_v8.ini",
+            "profiles/pid_maps/diesel_m57_n47_n57_dde.ini",
+            "profiles/pid_maps/obd_uds_generic_fallback.ini",
+        };
+        unsigned fi;
+        for (fi = 0u; fi < (sizeof(pid_files) / sizeof(pid_files[0])); ++fi) {
+            sdata_pid_map_t pm;
+            uint32_t ri;
+            assert(sdata_pid_map_load_file(&pm, pid_files[fi]) == 0);
+            assert(pm.count >= 5u);
+            for (ri = 0u; ri < pm.count; ++ri) {
+                assert(sdata_diag_allowed(pm.rules[ri].req, pm.rules[ri].req_len) == 1);
+            }
+        }
+        assert(sdata_hmi_profile_load_matching_file(
+            "profiles/hmi_profiles/B0909-500-0920E-Build84.ini", syms_ok, &parsed) == 0);
+        assert(sdata_str_eq(parsed.name, "B0909-500-0920E-Build84"));
+    }
+
+    printf("[PASS] test_hmi_profile_i18n_and_pid_templates\n");
+}
+
+int main(void)
+{
+    test_math();
+    test_allowlist();
+    test_moip_parse();
+    test_telemetry_ui_and_bar();
+    test_autoprobe_and_utf16();
+    test_v7_topbar_menu_and_split();
+    test_hmi_profile_i18n_and_pid_templates();
+    printf("ALL CORE UNIT TESTS PASSED.\n");
+    return 0;
+}
