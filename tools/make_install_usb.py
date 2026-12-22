@@ -243,7 +243,6 @@ if [ -d "$HDD_DIR" ]; then
       echo "EXPORTED: $f"
     fi
   done
-  sloginfo > "$EXPORT_DIR/slog.txt" 2>&1 && echo "EXPORTED: slog.txt" || true
   rm -f "$HDD_DIR/shim.log" "$HDD_DIR/native_try.lock"
   echo "INFO: cleared old shim.log & native_try.lock for fresh boot (kept user configs)"
 fi

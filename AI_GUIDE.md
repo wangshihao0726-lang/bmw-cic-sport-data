@@ -46,18 +46,18 @@ HmiMain (SH-4 QNX 6.3.2)
 | `src/plugin/sd_plugin_exports.map` / `sd_core_exports.map` / `exports.map` | Linker version scripts enforcing exact single-symbol exports. |
 | `src/core/moip_ro.c` & `include/sdata/moip_ro.h` | **Strictly read-only** GMTP v1 (`mtp03`) & MOIP 1.2 (TCP `10200`) transport, frame builder/parser, heartbeat auto-reply, diagnostic allowlist gate (`sdata_diag_allowed`), broadcast address blocker (`sdata_ecu_addr_allowed`). |
 | `src/core/telemetry.c` & `include/sdata/telemetry.h` | Telemetry state, fixed-point decoder, `pid_map.ini` parser, built-in `sdata_pid_map_load_universal_autoprobe()`, lock/unlock + 15s cooldown channel revival (`sdata_autoprobe_maybe_revive()`). |
-| `src/core/hmi_native_b0909.c` & `include/sdata/hmi_native_b0909.h` | GUI main-thread `CHmiTimer` (500ms) bridge: runtime `dlsym` (14 symbols), 11-symbol fingerprint match, vtable slot validation, 3-level `vptr` chain check, per-instance cloned `CGfxLabel` vtable hook, splitscreen list writer, 65s `native_try.lock` boot-guard, CarPlay yield. |
-| `src/core/hmi_profile.c` & `include/sdata/hmi_profile.h` | Streaming `hmi_profile.ini` parser, alignment/bounds validator, built-in `B0909-500-0920E-Build84` profile. |
-| `src/core/statusbar_b0909.c` & `include/sdata/statusbar_b0909.h` | B0909 address constants & status-bar slot formatter/selection persistence. |
+| `src/core/hmi_native_b0909.c` & `include/sdata/hmi_native_b0909.h` | GUI main-thread `CHmiTimer` (500ms) bridge supporting **B0909** (14 symbols, `CGfxLabel` vtable hook, 3-level `vptr` chain) and **B1203 / CIC.C1A** (11+1 symbols, `CPeerL6StatusbarNormal/Map` `slot[22]/slot[28]` vtable hook + `SStatusbarTimeData` swap, 4-level `vptr` chain, 12B `CListLock`, 24B `CHmiListCellData`), 65s `native_try.lock` boot-guard, CarPlay yield. |
+| `src/core/hmi_profile.c` & `include/sdata/hmi_profile.h` | Streaming `hmi_profile.ini` parser (`arch=b0909|b1203`), alignment/bounds validator (`SDATA_HMI_MAX_OFF=8192`), built-in `B0909-500-0920E-Build84` & `B1203-490-1143A-Build72` profiles. |
+| `src/core/statusbar_b0909.c` & `include/sdata/statusbar_b0909.h` | B0909 & B1203 address constants & status-bar slot formatter/selection persistence. |
 | `src/core/ui_model.c` & `include/sdata/ui_model.h` | Bilingual (`ZH`/`EN`) text model formatting. |
 | `src/core/math_u32.c` & `include/sdata/math_u32.h` | Software integer division/modulo (`sdata_udiv32`, `sdata_sdiv32`, `sdata_umod32`) + safe string helpers (eliminates `__udivsi3` etc.). |
 | `src/plat/plat_posix.c` / `plat_qnx_sh4.c` & `include/sdata/plat.h` | OS abstraction (sockets, QNX `name_open`/`MsgSend_r`/`TimerTimeout`, clocks, threads, mutexes, FS). |
 | `include/sdata/sd_core_abi.h` | Stable ABI v2 contract + all RHMI IDs + all `/mnt/hbdebug/sdata/*` paths. |
-| `profiles/hmi_profiles/` | Verified firmware profiles (`B0909-500-0920E-Build84.ini`). |
+| `profiles/hmi_profiles/` | Verified firmware profiles (`B0909-500-0920E-Build84.ini`, `B1203-490-1143A-Build72.ini`). |
 | `profiles/pid_maps/` | Engine/chassis templates (`universal_autoprobe.ini`, N52/N53/N54, N55/N20, S65/S85, N63/S63, M57/N47/N57 diesel, OBD-UDS fallback). |
 | `tools/build.py` | Master build/test runner (`--host`, `--sh4`, `--all`, `--qnx-root` / `QNX_ROOT`). |
 | `tools/verify_sh4_elf.py` | Mandatory SH-4 ELF structure & symbol allowlist auditor (`cfw`, `exec`, `sd_shim`, `sd_core`). |
-| `tools/gen_hmi_profile.py` | Pure-Python offline `hmi_profile.ini` generator accepting either `HmiMain` or full 128 MB `fs0.img` (`--verify-b0909`). |
+| `tools/gen_hmi_profile.py` | Pure-Python offline `hmi_profile.ini` generator accepting either `HmiMain` or full 128 MB `fs0.img` (`--verify-b0909`, `--verify-b1203`). |
 | `tools/make_install_usb.py` | Generates `BMW-CIC-SportData-Install.zip` and `BMW-CIC-SportData-Uninstall.zip`. |
 | `tools/make_dump_hmimain_usb.py` | Generates strictly read-only `BMW-CIC-Dump-HmiMain-USB.zip` (auto-falls back to `fs0.img` on early IFS2 CIC). |
 | `tools/moip_probe.c` / `make_probe_usb.py` / `pack_win_qnx_kit.py` / `build_qnx630_win.cmd` / `encdec_sh.py` | Standalone bus probe, Windows QNX Momentics 6.3.x kit packer, and BMW `copie_scr.sh` encoder. |

@@ -1,5 +1,41 @@
 # Changelog / 更新日志
 
+## v1.0.3 (2026-12-22) — CIC.C1A (B1203) Status Bar & Splitscreen + Installer Fix / 后期 CIC.C1A 顶栏分屏双代内置与安装修复
+
+### 中文说明
+- **内置后期 `CIC.C1A (B1203-490-1143A Build 72 / M11432B)` 原生顶栏时钟槽与右侧分屏 Profile**：
+  - 保留 **B0909 (`CIC.C0D`)** 全部既有逻辑与实车体验 100% 零退化；运行时按 14 符号（B0909）/ 11+1 符号（B1203）自动精确分流，严防跨代误匹配。
+  - **顶栏时钟旁框（零闪屏）**：实例级克隆 `CPeerL6StatusbarNormal` (`32 words`) 与 `CPeerL6StatusbarMap` (`31 words`) 主虚表钩住 `slot[22]` / `slot[28]`（仅 `mask==4`），在栈上临时替换 `SStatusbarTimeData` (`+0x278`，按值内嵌 `CHmiString` 指针 `hs`) 后无条件原子写回原指针并析构临时串；Map 视图显隐切换时写缓存 `+0x14f0` 强制触发一次重排。
+  - **修复 C1A 多重继承 `getPeer()` 偏移问题**：`CHmiComponent::getPeer()` 返回次虚表子对象 `peer + 4`（`sub1`），现已自动识别 `sub1` 虚表后 `-4` 还原完整 `peer` 并复核主虚表（同时补查 `comp_active` 并补充单次诊断日志）。
+  - **右侧分屏与 `CHmiList` ABI 适配**：兼容 B1203 的 12B `CListLock` (`lock_buf[4]`) 与 24B `CHmiListCellData` (`cell_buf[8]`)，适配 `CControllerDirectory::find` 的 `out_pair[2]` 接口。
+  - **四重 `vptr` 只读定时器链**：`app+68 -> conn+4 -> adapter+180 -> msgr+24(or+20) -> pu+564`，共用 65 秒 `native_try.lock` 防重启熔断器与 CarPlay 礼让。
+- **修复后期 C1A 升级安装卡死**：移除 `install.sh` 中写入前执行的阻塞式 `sloginfo`（避免海量内核日志导致拷贝新版 `libsportdata_core.so` 前被拔盘截断），现约 10 秒完成并输出 `DONE=OK`。
+- **扩展 `tools/gen_hmi_profile.py`**：新增自动架构识别、确定性 B1203 SH-4 解析器与 `--verify-b1203` 校验，并附带 `profiles/hmi_profiles/B1203-490-1143A-Build72.ini`（33 项符号/虚表/内部函数 100% 精确/同构匹配）。
+- **当前已适配车型清单**：
+  - **E92 330i（N52 / MSV80 / CIC.C0D `B0909`）**：全功能实车验收（主页 5 项数据 + 顶栏 + 分屏 + CarPlay 共存）。
+  - **E82 1M（N54 / CIC.C1A `M11432B`）**：主页面与右侧分屏实车跑通；顶栏已修复多重继承 `getPeer()` 偏移待复验。
+  - **E89 Z4 28i（N20 / Bosch `MEVD17.2.4` / CIC.C1A `M11432B`）**：主页与 Bosch 水温已实车验证，已补齐 Bosch `MEVD17` 机油/转速 DID 及 `B1203` 顶栏/分屏。
+  - **E84 X1（N20 / Bosch `MEVD17` / CIC）**：主页加载与原生 `mtp03` 连接已实车跑通，已内置 Bosch `MEVD17` 供应商识别与 DID 修复。
+  - **E9x 后期 / 升级 `M11432B` 车机**：已通过 `Plugins/SDP` + `<id>0</id>` 解决老版不加载问题并内置 `B1203` Profile。
+
+### English
+- **Added built-in native status bar & splitscreen support for late `CIC.C1A (B1203-490-1143A Build 72 / M11432B)`**:
+  - Preserves **B0909 (`CIC.C0D`)** with zero regression; dispatches strictly by 14-symbol (B0909) vs 11+1-symbol (B1203) runtime fingerprints with cross-generation mutual exclusion.
+  - **Flicker-free status bar**: Clones per-instance `CPeerL6StatusbarNormal` (`32 words`) and `CPeerL6StatusbarMap` (`31 words`) primary vtables to hook `slot[22]` / `slot[28]` (`mask==4` only), temporarily swapping `SStatusbarTimeData` (`+0x278`, by-value embedded `CHmiString` pointer `hs`) and atomically restoring the original pointer; toggles Map cache `+0x14f0` on empty/non-empty transitions to force visibility & relayout.
+  - **Fixed C1A multiple-inheritance `getPeer()` offset**: `CHmiComponent::getPeer()` returns the `sub1` base subobject (`peer + 4`). Now verifies the `sub1` vptr, adjusts `-4` to recover `full_peer`, re-verifies the primary vptr, falls back to `comp_active`, and emits one-shot diagnostic logs.
+  - **Splitscreen & `CHmiList` ABI adaptation**: Supports B1203's 12B `CListLock` (`lock_buf[4]`), 24B `CHmiListCellData` (`cell_buf[8]`), and `CControllerDirectory::find` `out_pair[2]` ABI.
+  - **4-level `vptr`-verified timer chain**: `app+68 -> conn+4 -> adapter+180 -> msgr+24(or+20) -> pu+564`, sharing the 65s `native_try.lock` boot-guard and CarPlay yield logic.
+- **Fixed late-C1A installer hang**: Removed blocking pre-install `sloginfo` in `install.sh` (which stalled upgrades on verbose C1A head units before copying the new `libsportdata_core.so`); installs now complete in ~10s with `DONE=OK`.
+- **Extended `tools/gen_hmi_profile.py`**: Added auto architecture detection, deterministic B1203 SH-4 analyzer, `--verify-b1203`, and `profiles/hmi_profiles/B1203-490-1143A-Build72.ini` (100% exact/isomorphic match across 33 symbols/sizes/functions).
+- **Currently adapted / tested vehicles**:
+  - **E92 330i (N52 / MSV80 / CIC.C0D `B0909`)**: Fully real-car verified (main page, status bar, splitscreen, CarPlay coexistence).
+  - **E82 1M (N54 / CIC.C1A `M11432B`)**: Main page & right splitscreen verified on real car; status bar `getPeer()` offset fix built in (pending quick re-check).
+  - **E89 Z4 28i (N20 / Bosch `MEVD17.2.4` / CIC.C1A `M11432B`)**: Main page & Bosch coolant verified; full Bosch `MEVD17` oil/RPM DIDs & `B1203` bar/split built in.
+  - **E84 X1 (N20 / Bosch `MEVD17` / CIC)**: Plugin load & native `mtp03` verified; Bosch `MEVD17` vendor auto-detect & DID fixes built in.
+  - **E9x LCI / upgraded `M11432B` CIC**: Fixed via 3-letter `Plugins/SDP/` + `<id>0</id>` and built-in `B1203` profile.
+
+---
+
 ## v1.0.2 (2026-12-22) — Bosch MEVD17 / N20 / N55 / N46 Telemetry Fix / 博世发动机遥测精准修复
 
 ### 中文说明

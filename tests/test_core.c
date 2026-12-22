@@ -843,6 +843,73 @@ static void test_hmi_profile_i18n_and_pid_templates(void)
         assert(sdata_hmi_profile_load_matching_file(
             "profiles/hmi_profiles/B0909-500-0920E-Build84.ini", syms_ok, &parsed) == 0);
         assert(sdata_str_eq(parsed.name, "B0909-500-0920E-Build84"));
+        assert(parsed.hmi_arch == SDATA_HMI_ARCH_B0909);
+
+        /* 5. B1203 (CIC.C1A) 内置 Profile、跨代互斥匹配、外部档案加载与坏节拒绝 */
+        {
+            sdata_hmi_profile_t b1203;
+            uint32_t b1203_syms[SDATA_HMI_SYM_COUNT];
+            uint32_t b1203_bad[SDATA_HMI_SYM_COUNT];
+            const char *bad_b1203_ini =
+                "[profile:bad_b1203]\n"
+                "arch=b1203\n"
+                "ztv_statusbar_ctrl=0x091f5844\n"
+                "ztv_statusbar_normal=0x09203894\n"
+                "ztv_statusbar_map=0x09203a90\n"
+                "sym_ctrl_dir=0x092f43c8\n"
+                "ztv_cgfxlabel=0x0921004c\n"
+                "ztv_chmilist=0x091ccfa4\n"
+                "ztv_bc2_ctrl=0x091a99fc\n"
+                "ztv_splitscreen_ctrl=0x091f52a8\n"
+                "ztv_local_conn=0x09248c44\n"
+                "ztv_gen_msgr=0x0925b1fc\n"
+                "ztv_chmitimer=0x0923f888\n"
+                "ztv_comm_adapter=0x00000000\n"; /* 缺失第 12 符号必须拒收 */
+
+            sdata_hmi_profile_load_builtin_b1203(&b1203);
+            assert(b1203.hmi_arch == SDATA_HMI_ARCH_B1203);
+            assert(sdata_hmi_profile_validate(&b1203) == 1);
+
+            b1203_syms[0]  = b1203.sym_active_statusbar;
+            b1203_syms[1]  = b1203.sym_time_ampm_lbl;
+            b1203_syms[2]  = b1203.sym_navi_ampm_lbl;
+            b1203_syms[3]  = b1203.sym_ctrl_dir;
+            b1203_syms[4]  = b1203.ztv_cgfxlabel;
+            b1203_syms[5]  = b1203.ztv_chmilist;
+            b1203_syms[6]  = b1203.ztv_bc2_ctrl;
+            b1203_syms[7]  = b1203.ztv_splitscreen_ctrl;
+            b1203_syms[8]  = b1203.ztv_local_conn;
+            b1203_syms[9]  = b1203.ztv_local_msgr;
+            b1203_syms[10] = b1203.ztv_chmitimer;
+            memcpy(b1203_bad, b1203_syms, sizeof(b1203_bad));
+            b1203_bad[2] ^= 0x10u;
+
+            /* 跨代互斥 */
+            assert(sdata_hmi_profile_matches_syms(&b1203, b1203_syms) == 1);
+            assert(sdata_hmi_profile_matches_syms(&b1203, b1203_bad) == 0);
+            assert(sdata_hmi_profile_matches_syms(&b1203, syms_ok) == 0);
+            assert(sdata_hmi_profile_matches_syms(&b0909, b1203_syms) == 0);
+
+            /* 外部生成的 B1203-490-1143A-Build72.ini 必须完整通过解析与校验 */
+            assert(sdata_hmi_profile_load_matching_file(
+                "profiles/hmi_profiles/B1203-490-1143A-Build72.ini", b1203_syms, &parsed) == 0);
+            assert(parsed.hmi_arch == SDATA_HMI_ARCH_B1203);
+            assert(sdata_str_eq(parsed.name, "B1203-490-1143A-Build72"));
+            assert(parsed.ztv_comm_adapter == SDATA_B1203_ZTV_COMM_ADAPTER);
+            assert(parsed.off_bar_timedata == 0x278u);
+            assert(parsed.off_map_ampm_cache == 0x14f0u);
+            assert(parsed.fn_listcell_ctor == SDATA_B1203_FN_LISTCELL_CTOR);
+            assert(sdata_hmi_profile_load_matching_file(
+                "profiles/hmi_profiles/B1203-490-1143A-Build72.ini", syms_ok, &parsed) != 0);
+
+            /* 坏节 / 未知 arch 必须拒收 */
+            assert(sdata_hmi_profile_parse_and_match(bad_b1203_ini, strlen(bad_b1203_ini), b1203_syms, &parsed) != 0);
+            {
+                const char *bad_arch_ini =
+                    "[profile:bad_arch]\narch=b9999\n";
+                assert(sdata_hmi_profile_parse_and_match(bad_arch_ini, strlen(bad_arch_ini), b1203_syms, &parsed) != 0);
+            }
+        }
     }
 
     printf("[PASS] test_hmi_profile_i18n_and_pid_templates\n");

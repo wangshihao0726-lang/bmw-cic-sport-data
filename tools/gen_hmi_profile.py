@@ -47,12 +47,71 @@ B0909_REF = {
     "fn_ctrldir_find":      0x08716474,
 }
 
+B1203_REF = {
+    "ztv_statusbar_ctrl":     0x091f5844,
+    "ztv_statusbar_normal":   0x09203894,
+    "ztv_statusbar_map":      0x09203a90,
+    "sym_ctrl_dir":           0x092f43c8,
+    "ztv_cgfxlabel":          0x0921004c,
+    "ztv_chmilist":           0x091ccfa4,
+    "ztv_bc2_ctrl":           0x091a99fc,
+    "ztv_splitscreen_ctrl":   0x091f52a8,
+    "ztv_local_conn":         0x09248c44,
+    "ztv_gen_msgr":           0x0925b1fc,
+    "ztv_chmitimer":          0x0923f888,
+    "ztv_comm_adapter":       0x09248db4,
+    "fn_hmistr_ctor":         0x081fba78,
+    "fn_hmistr_dtor":         0x081fb5b0,
+    "fn_hmistr_isempty":      0x08286570,
+    "fn_hmistr_assign_utf16": 0x08200cb4,
+    "fn_astr_ctor":           0x081f6008,
+    "fn_astr_dtor":           0x081fb558,
+    "fn_ctrldir_find":        0x089686b8,
+    "fn_timer_set":           0x0822338c,
+    "fn_timer_kill":          0x08249294,
+    "fn_bar_normal_upd_time": 0x08a64a34,
+    "fn_bar_map_upd_time":    0x08a687cc,
+    "fn_bar_trigger_upd":     0x08ad070c,
+    "fn_listlock_ctor":       0x0822a540,
+    "fn_listlock_dtor":       0x081f65a4,
+    "fn_listcell_ctor":       0x08905970,
+    "fn_listcell_dtor":       0x08905c84,
+    "fn_list_set_text":       0x088f88cc,
+    "fn_list_find_cmd":       0x088f9cb0,
+    "ztv_cgfxlabel_words":    23,
+    "ztv_bar_normal_words":   32,
+    "ztv_bar_map_words":      31,
+}
+
 # Strict default vtable sizes verified on CIC.C0D / B0909 (fail-closed if layout changes)
 EXPECTED_VTABLE_WORDS = {
     "_ZTV9CGfxLabel":                   43,
     "_ZTV8CHmiList":                    129,
     "_ZTV28CVehBoardComputer2Controller": 18,
     "_ZTV22CSplitscreenController":     24,
+}
+
+B1203_REQUIRED_SYMS = [
+    "_ZTV23CHmiStatusbarController",
+    "_ZTV22CPeerL6StatusbarNormal",
+    "_ZTV19CPeerL6StatusbarMap",
+    "_ZN18CHmiControllerBase22m_pControllerDirectoryE",
+    "_ZTV9CGfxLabel",
+    "_ZTV8CHmiList",
+    "_ZTV28CVehBoardComputer2Controller",
+    "_ZTV22CSplitscreenController",
+    "_ZTV24CLocalPluginAppConnector",
+    "_ZTV16CHmiGenMessenger",
+    "_ZTV9CHmiTimer",
+    "_ZTV17CLocalCommAdapter",
+]
+
+EXPECTED_B1203_VTABLE_WORDS = {
+    "_ZTV9CGfxLabel":                   23,
+    "_ZTV8CHmiList":                    120,
+    "_ZTV28CVehBoardComputer2Controller": 20,
+    "_ZTV22CSplitscreenController":     26,
+    "_ZTV23CHmiStatusbarController":    20,
 }
 
 # Callee-saved push/pop opcode maps for SH-4 GCC prologues/epilogues
@@ -1048,6 +1107,364 @@ def format_ini(name: str, build_str: str, sha256: str, res: dict, timer_pair_cou
     return "\n".join(lines)
 
 
+def _assert_b1203_func_text(elf: HmiElf, name: str, va: int):
+    if va is None or not elf.is_text(va) or (va & 1) != 0:
+        raise SystemExit(f"ERROR: {name}=0x{va or 0:08x} is not a 2-byte aligned .text function")
+
+
+def _b1203_main_vtable_total_words(elf: HmiElf, ztv_va: int, total_words: int) -> int:
+    for i in range(2, total_words):
+        if elf.ru32(ztv_va + i * 4) == 0xfffffffc:
+            return i
+    return total_words
+
+
+def _b1203_find_case4_call(elf: HmiElf, slot28_va: int):
+    fend = elf.find_func_end(slot28_va, 0x120)
+    calls = [(pc, t) for pc, t, k in elf.extract_calls(slot28_va, fend - slot28_va) if k in ("bsrf", "bsr")]
+    for pc in range(slot28_va, fend - 4, 2):
+        if elf.ru16(pc) == 0x8804:  # cmp/eq #4, r0
+            for k in (2, 4, 6):
+                if pc + k >= fend:
+                    break
+                w = elf.ru16(pc + k)
+                if (w & 0xff00) in (0x8900, 0x8d00):  # bt / bt.s
+                    d = w & 0xff
+                    if d & 0x80:
+                        d -= 0x100
+                    tgt = pc + k + 4 + d * 2
+                    for cpc, ct in calls:
+                        if tgt <= cpc <= tgt + 16:
+                            return ct
+    return None
+
+
+def analyze_b1203_hmimain(elf: HmiElf):
+    def need_sym(name):
+        if name not in elf.sym_by_name:
+            raise SystemExit(f"ERROR: Missing exported B1203 symbol: {name}")
+        return elf.sym_by_name[name]
+
+    ztv_sbctrl, sbctrl_sz, _ = need_sym("_ZTV23CHmiStatusbarController")
+    ztv_norm, norm_sz, _     = need_sym("_ZTV22CPeerL6StatusbarNormal")
+    ztv_map, map_sz, _       = need_sym("_ZTV19CPeerL6StatusbarMap")
+    sym_ctrl_dir, _, _       = need_sym("_ZN18CHmiControllerBase22m_pControllerDirectoryE")
+    ztv_lbl, lbl_sz, _       = need_sym("_ZTV9CGfxLabel")
+    ztv_list, list_sz, _     = need_sym("_ZTV8CHmiList")
+    ztv_bc2, bc2_sz, _       = need_sym("_ZTV28CVehBoardComputer2Controller")
+    ztv_sc, sc_sz, _         = need_sym("_ZTV22CSplitscreenController")
+    ztv_conn, _, _           = need_sym("_ZTV24CLocalPluginAppConnector")
+    ztv_msgr, _, _           = need_sym("_ZTV16CHmiGenMessenger")
+    ztv_timer, _, _          = need_sym("_ZTV9CHmiTimer")
+    ztv_adapter, _, _        = need_sym("_ZTV17CLocalCommAdapter")
+
+    actual_vt_sizes = {
+        "_ZTV9CGfxLabel":                   lbl_sz,
+        "_ZTV8CHmiList":                    list_sz,
+        "_ZTV28CVehBoardComputer2Controller": bc2_sz,
+        "_ZTV22CSplitscreenController":     sc_sz,
+        "_ZTV23CHmiStatusbarController":    sbctrl_sz,
+    }
+    for sym, exp_words in EXPECTED_B1203_VTABLE_WORDS.items():
+        sz = actual_vt_sizes[sym]
+        if (sz & 3) != 0 or (sz // 4) != exp_words:
+            raise SystemExit(
+                f"ERROR: B1203 vtable layout mismatch for {sym}: got {sz} bytes ({sz // 4} words), "
+                f"expected strictly {exp_words} words."
+            )
+
+    norm_main_words = _b1203_main_vtable_total_words(elf, ztv_norm, norm_sz // 4)
+    map_main_words  = _b1203_main_vtable_total_words(elf, ztv_map, map_sz // 4)
+    if norm_main_words < 31 or map_main_words < 31:
+        raise SystemExit(
+            f"ERROR: B1203 statusbar main vtable too small (normal={norm_main_words}, map={map_main_words})"
+        )
+
+    # List vtable slots (11, 25, 55, 58, 74) - 2-byte alignment allowed on C1A
+    fn_list_isvis1   = elf.ru32(ztv_list + (2 + 11) * 4)
+    fn_list_isvis2   = elf.ru32(ztv_list + (2 + 25) * 4)
+    fn_list_lock     = elf.ru32(ztv_list + (2 + 55) * 4)
+    fn_list_set_text = elf.ru32(ztv_list + (2 + 58) * 4)
+    fn_list_find_cmd = elf.ru32(ztv_list + (2 + 74) * 4)
+    for nm, va in [
+        ("fn_list_isvis1", fn_list_isvis1),
+        ("fn_list_isvis2", fn_list_isvis2),
+        ("fn_list_lock", fn_list_lock),
+        ("fn_list_set_text", fn_list_set_text),
+        ("fn_list_find_cmd", fn_list_find_cmd),
+    ]:
+        _assert_b1203_func_text(elf, nm, va)
+
+    # Statusbar slot[28] -> Normal/Map updateTime + shared triggerUpdate
+    norm_slot28 = elf.ru32(ztv_norm + (2 + 28) * 4)
+    map_slot28  = elf.ru32(ztv_map  + (2 + 28) * 4)
+    norm_slot22 = elf.ru32(ztv_norm + (2 + 22) * 4)
+    map_slot22  = elf.ru32(ztv_map  + (2 + 22) * 4)
+    for nm, va in [("norm_slot22", norm_slot22), ("norm_slot28", norm_slot28),
+                   ("map_slot22", map_slot22), ("map_slot28", map_slot28)]:
+        _assert_b1203_func_text(elf, nm, va)
+
+    fn_bar_normal_upd_time = _b1203_find_case4_call(elf, norm_slot28)
+    fn_bar_map_upd_time    = _b1203_find_case4_call(elf, map_slot28)
+    if fn_bar_normal_upd_time is None or fn_bar_map_upd_time is None:
+        raise SystemExit("ERROR: B1203 failed to locate Normal/Map updateTime from slot[28] mask==4 branch")
+
+    norm_s28_calls = [t for _, t, k in elf.extract_calls(norm_slot28, 0x120) if k in ("bsrf", "bsr")]
+    map_s28_calls  = [t for _, t, k in elf.extract_calls(map_slot28,  0x120) if k in ("bsrf", "bsr")]
+    common_s28 = [x for x in norm_s28_calls if x in map_s28_calls]
+    if len(common_s28) != 1:
+        raise SystemExit(f"ERROR: B1203 expected 1 common triggerUpdate call in slot[28], got {[hex(x) for x in common_s28]}")
+    fn_bar_trigger_upd = common_s28[0]
+
+    # Verify off_bar_timedata = 0x278 (0x268 + 0x10) on Normal/Map updateTime
+    nt_end = elf.find_func_end(fn_bar_normal_upd_time, 0x160)
+    mt_end = elf.find_func_end(fn_bar_map_upd_time, 0x120)
+    if not elf.func_has_member_offset(fn_bar_normal_upd_time, nt_end, 16) or \
+       not elf.func_has_member_offset(fn_bar_map_upd_time, mt_end, 16):
+        raise SystemExit("ERROR: B1203 statusbar updateTime missing SStatusbarTimeData (+16) reference")
+
+    # BC2 onBoardcomputerTravelData -> listlock/hmistr/listcell helpers
+    bc2_td = elf.sym_by_name.get("_ZN28CVehBoardComputer2Controller25onBoardcomputerTravelDataEP17CSvcFunctionProxy")
+    if bc2_td is None:
+        raise SystemExit("ERROR: B1203 missing CVehBoardComputer2Controller::onBoardcomputerTravelData")
+    bc2_va, bc2_len, _ = bc2_td
+    bc2_calls = [t for _, t, k in elf.extract_calls(bc2_va, bc2_len) if k in ("bsrf", "bsr")]
+    if len(bc2_calls) < 12:
+        raise SystemExit("ERROR: B1203 onBoardcomputerTravelData has unexpectedly few direct calls")
+    fn_listlock_ctor = None
+    fn_hmistr_ctor   = None
+    for i in range(1, min(8, len(bc2_calls) - 1)):
+        if bc2_calls[i] == bc2_calls[i + 1]:
+            fn_listlock_ctor = bc2_calls[i - 1]
+            fn_hmistr_ctor   = bc2_calls[i]
+            break
+    if fn_listlock_ctor is None or fn_hmistr_ctor is None:
+        raise SystemExit("ERROR: B1203 unexpected CHmiString ctor pattern in onBoardcomputerTravelData")
+
+    # Locate paired (listcell_ctor, listcell_dtor) immediately preceded by hmistr_isempty
+    pair_counts = {}
+    for i in range(len(bc2_calls) - 1):
+        a, b = bc2_calls[i], bc2_calls[i + 1]
+        if a != b and a != fn_hmistr_ctor and b != fn_hmistr_ctor:
+            pair_counts[(a, b)] = pair_counts.get((a, b), 0) + 1
+    best_pair, best_cnt = max(pair_counts.items(), key=lambda kv: kv[1])
+    if best_cnt < 4:
+        raise SystemExit(f"ERROR: B1203 could not find repeating listcell ctor/dtor pair (best={best_cnt})")
+    fn_listcell_ctor, fn_listcell_dtor = best_pair
+    first_cell_idx = next(i for i in range(len(bc2_calls) - 1) if (bc2_calls[i], bc2_calls[i + 1]) == best_pair)
+    if first_cell_idx < 1:
+        raise SystemExit("ERROR: B1203 missing hmistr_isempty before first listcell_ctor")
+    fn_hmistr_isempty = bc2_calls[first_cell_idx - 1]
+    fn_listlock_dtor  = bc2_calls[-1]
+
+    # Locate fn_hmistr_dtor as the function repeated >= 4 times right before the final listlock_dtor
+    dtor_slice = bc2_calls[-5:-1]
+    if len(set(dtor_slice)) != 1:
+        raise SystemExit(f"ERROR: B1203 unexpected trailing hmistr_dtor pattern: {[hex(x) for x in dtor_slice]}")
+    fn_hmistr_dtor = dtor_slice[0]
+
+    # Locate fn_hmistr_assign_utf16 via unique UTF-16 length-write sequence
+    pat_u16 = struct.pack("<3H", 0x71f4, 0x1191, 0x6082)  # add #-12,r1; mov.l r9,@(4,r1); mov.l @r8,r0
+    u16_cands = []
+    pos = 0
+    while True:
+        idx = elf.text.find(pat_u16, pos)
+        if idx < 0:
+            break
+        mfn = elf.find_func_start(elf.text_va + idx, 256)
+        if mfn is not None:
+            mend = elf.find_func_end(mfn, 160)
+            if elf.func_contains_halfwords(mfn, mend, (0x3bbc, 0x0b15)):
+                u16_cands.append(mfn)
+        pos = idx + 2
+    if not u16_cands:
+        raise SystemExit("ERROR: B1203 failed to locate fn_hmistr_assign_utf16")
+    fn_hmistr_assign_utf16 = sorted(set(u16_cands))[0]
+
+    # Controller directory lookup chain via m_pControllerDirectory
+    cdir_cands = []
+    seen = set()
+    for pc in elf.scan_got_refs("_ZN18CHmiControllerBase22m_pControllerDirectoryE"):
+        fn = elf.find_func_start(pc)
+        if fn is None or fn in seen:
+            continue
+        seen.add(fn)
+        calls = [t for _, t, k in elf.extract_calls(fn, 0x160) if k in ("bsrf", "bsr")]
+        if len(calls) >= 3:
+            a_ctor, mid_fn, a_dtor = calls[0], calls[1], calls[2]
+            if a_ctor != a_dtor and a_ctor != mid_fn and a_dtor != mid_fn:
+                mend = elf.find_func_end(mid_fn, 160)
+                mcalls = [t for _, t, k in elf.extract_calls(mid_fn, mend - mid_fn) if k in ("bsrf", "bsr")]
+                if (mend - mid_fn) >= 48 and len(mcalls) == 1 and elf.func_contains_halfwords(mid_fn, mend, (0x2008,)):
+                    cdir_cands.append((a_ctor, a_dtor, mid_fn))
+    uniq_cdir = sorted(set(cdir_cands))
+    if len(uniq_cdir) != 1:
+        raise SystemExit(f"ERROR: B1203 expected 1 unique controller lookup chain, got {uniq_cdir}")
+    fn_astr_ctor, fn_astr_dtor, fn_ctrldir_find = uniq_cdir[0]
+
+    # Timer wrappers via __OTFHmiBase_CHmiTimerBase_*
+    tb_set_refs = elf.scan_got_refs("__OTFHmiBase_CHmiTimerBase_setTimer")
+    tb_kill_refs = elf.scan_got_refs("__OTFHmiBase_CHmiTimerBase_killTimer")
+    if not tb_set_refs or not tb_kill_refs:
+        raise SystemExit("ERROR: B1203 missing OTF CHmiTimerBase GOT references")
+    set_funcs = {f for f in (elf.find_func_start(p) for p in tb_set_refs) if f is not None}
+    kill_funcs = {f for f in (elf.find_func_start(p) for p in tb_kill_refs) if f is not None}
+    shared_otf_init = set_funcs & kill_funcs
+    set_only = sorted(set_funcs - shared_otf_init) or sorted(set_funcs)
+    kill_only = sorted(kill_funcs - shared_otf_init) or sorted(kill_funcs)
+    tb_set_fn = set_only[0]
+    tb_kill_fn = kill_only[0]
+
+    timer_pairs = []
+    seen_set = set()
+    for pc in elf.scan_direct_callers(tb_set_fn):
+        sfn = elf.find_func_start(pc)
+        if sfn is None or sfn in seen_set:
+            continue
+        seen_set.add(sfn)
+        send = elf.find_func_end(sfn, 160)
+        scalls = [t for _, t, k in elf.extract_calls(sfn, send - sfn) if k in ("bsrf", "bsr")]
+        if len(scalls) == 2 and scalls[1] == tb_set_fn and elf.func_contains_halfwords(sfn, send, (0x688d, 0x7fec)):
+            for back in range(0x18, 0x64, 2):
+                kfn = elf.find_func_start(sfn - back)
+                if kfn is None or kfn >= sfn or kfn < sfn - 0x60:
+                    continue
+                kend = elf.find_func_end(kfn, 96)
+                kcalls = [t for _, t, k in elf.extract_calls(kfn, kend - kfn) if k in ("bsrf", "bsr")]
+                if len(kcalls) == 1 and kcalls[0] == tb_kill_fn and elf.func_contains_halfwords(kfn, kend, (0x7ff8,)):
+                    timer_pairs.append((kfn, sfn))
+                    break
+    if not timer_pairs:
+        raise SystemExit("ERROR: B1203 failed to find any CHmiTimer set/kill wrapper pair")
+    uniq_pairs = sorted(set(timer_pairs))
+    fn_timer_kill, fn_timer_set = uniq_pairs[0]
+
+    result = {
+        "arch":                   "b1203",
+        "ztv_statusbar_ctrl":     ztv_sbctrl,
+        "ztv_statusbar_normal":   ztv_norm,
+        "ztv_statusbar_map":      ztv_map,
+        "sym_ctrl_dir":           sym_ctrl_dir,
+        "ztv_cgfxlabel":          ztv_lbl,
+        "ztv_chmilist":           ztv_list,
+        "ztv_bc2_ctrl":           ztv_bc2,
+        "ztv_splitscreen_ctrl":   ztv_sc,
+        "ztv_local_conn":         ztv_conn,
+        "ztv_gen_msgr":           ztv_msgr,
+        "ztv_chmitimer":          ztv_timer,
+        "ztv_comm_adapter":       ztv_adapter,
+        "ztv_cgfxlabel_words":    lbl_sz // 4,
+        "ztv_bar_normal_words":   norm_main_words,
+        "ztv_bar_map_words":      map_main_words,
+        "fn_hmistr_ctor":         fn_hmistr_ctor,
+        "fn_hmistr_dtor":         fn_hmistr_dtor,
+        "fn_hmistr_isempty":      fn_hmistr_isempty,
+        "fn_hmistr_assign_utf16": fn_hmistr_assign_utf16,
+        "fn_astr_ctor":           fn_astr_ctor,
+        "fn_astr_dtor":           fn_astr_dtor,
+        "fn_ctrldir_find":        fn_ctrldir_find,
+        "fn_timer_set":           fn_timer_set,
+        "fn_timer_kill":          fn_timer_kill,
+        "fn_bar_normal_upd_time": fn_bar_normal_upd_time,
+        "fn_bar_map_upd_time":    fn_bar_map_upd_time,
+        "fn_bar_trigger_upd":     fn_bar_trigger_upd,
+        "fn_listlock_ctor":       fn_listlock_ctor,
+        "fn_listlock_dtor":       fn_listlock_dtor,
+        "fn_listcell_ctor":       fn_listcell_ctor,
+        "fn_listcell_dtor":       fn_listcell_dtor,
+        "fn_list_set_text":       fn_list_set_text,
+        "fn_list_find_cmd":       fn_list_find_cmd,
+    }
+    for k, v in result.items():
+        if k.startswith("fn_"):
+            _assert_b1203_func_text(elf, k, v)
+        elif k.startswith(("ztv_", "sym_")) and not k.endswith("_words"):
+            if v == 0 or (v & 3) != 0:
+                raise SystemExit(f"ERROR: B1203 symbol alignment guard failed for {k}=0x{v:08x}")
+    return result, len(uniq_pairs)
+
+
+def format_ini_b1203(name: str, build_str: str, sha256: str, res: dict, timer_pair_count: int) -> str:
+    lines = [
+        "# BMW CIC.C1A (B1203) Sport Data HMI Profile (auto-generated by tools/gen_hmi_profile.py)",
+        f"# Timer wrapper pairs found: {timer_pair_count} (selected lowest-address canonical template instantiation)",
+        "# Note: sha256 reflects the input binary; extracting HmiMain from fs0.img omits trailing ELF section",
+        "#       headers so its hash differs from a standalone HmiMain file (runtime matches the 12 symbols below).",
+        f"[profile:{name}]",
+        f"name={name}",
+        f"build={build_str}",
+        f"sha256={sha256}",
+        "arch=b1203",
+        "",
+        "# 11+1 exported symbols used for strict runtime firmware fingerprint matching",
+        f"ztv_statusbar_ctrl=0x{res['ztv_statusbar_ctrl']:08x}",
+        f"ztv_statusbar_normal=0x{res['ztv_statusbar_normal']:08x}",
+        f"ztv_statusbar_map=0x{res['ztv_statusbar_map']:08x}",
+        f"sym_ctrl_dir=0x{res['sym_ctrl_dir']:08x}",
+        f"ztv_cgfxlabel=0x{res['ztv_cgfxlabel']:08x}",
+        f"ztv_chmilist=0x{res['ztv_chmilist']:08x}",
+        f"ztv_bc2_ctrl=0x{res['ztv_bc2_ctrl']:08x}",
+        f"ztv_splitscreen_ctrl=0x{res['ztv_splitscreen_ctrl']:08x}",
+        f"ztv_local_conn=0x{res['ztv_local_conn']:08x}",
+        f"ztv_gen_msgr=0x{res['ztv_gen_msgr']:08x}",
+        f"ztv_chmitimer=0x{res['ztv_chmitimer']:08x}",
+        f"ztv_comm_adapter=0x{res['ztv_comm_adapter']:08x}",
+        "",
+        "# Unexported internal functions (B1203)",
+        f"fn_hmistr_ctor=0x{res['fn_hmistr_ctor']:08x}",
+        f"fn_hmistr_dtor=0x{res['fn_hmistr_dtor']:08x}",
+        f"fn_hmistr_isempty=0x{res['fn_hmistr_isempty']:08x}",
+        f"fn_hmistr_assign_utf16=0x{res['fn_hmistr_assign_utf16']:08x}",
+        f"fn_astr_ctor=0x{res['fn_astr_ctor']:08x}",
+        f"fn_astr_dtor=0x{res['fn_astr_dtor']:08x}",
+        f"fn_ctrldir_find=0x{res['fn_ctrldir_find']:08x}",
+        f"fn_timer_set=0x{res['fn_timer_set']:08x}",
+        f"fn_timer_kill=0x{res['fn_timer_kill']:08x}",
+        f"fn_bar_normal_upd_time=0x{res['fn_bar_normal_upd_time']:08x}",
+        f"fn_bar_map_upd_time=0x{res['fn_bar_map_upd_time']:08x}",
+        f"fn_bar_trigger_upd=0x{res['fn_bar_trigger_upd']:08x}",
+        f"fn_listlock_ctor=0x{res['fn_listlock_ctor']:08x}",
+        f"fn_listlock_dtor=0x{res['fn_listlock_dtor']:08x}",
+        f"fn_listcell_ctor=0x{res['fn_listcell_ctor']:08x}",
+        f"fn_listcell_dtor=0x{res['fn_listcell_dtor']:08x}",
+        "",
+        "# Vtable cross-check addresses",
+        f"fn_list_set_text=0x{res['fn_list_set_text']:08x}",
+        f"fn_list_find_cmd=0x{res['fn_list_find_cmd']:08x}",
+        "",
+        "# Vtable sizes, slots & object offsets (strictly verified against C1A binary layout)",
+        f"ztv_cgfxlabel_words={res['ztv_cgfxlabel_words']}",
+        f"ztv_bar_normal_words={res['ztv_bar_normal_words']}",
+        f"ztv_bar_map_words={res['ztv_bar_map_words']}",
+        "vt_bar_init=22",
+        "vt_bar_update=28",
+        "vt_comp_getpeer=48",
+        "vt_list_isvis1=11",
+        "vt_list_isvis2=25",
+        "vt_list_lock=55",
+        "vt_list_settext=58",
+        "vt_list_findcmd=74",
+        "off_app_conn=68",
+        "off_conn_adapter=4",
+        "off_adapter_msgr=180",
+        "off_msgr_pu=24",
+        "off_msgr_pu_alt=20",
+        "off_pu_timer=564",
+        "off_sbctrl_norm=56",
+        "off_sbctrl_map=60",
+        "off_sbctrl_active=72",
+        "off_bar_timedata=0x278",
+        "off_bar_norm_ampm=0xb38",
+        "off_bar_map_ampm=0xc60",
+        "off_map_ampm_cache=0x14f0",
+        "off_sc_optlist=60",
+        "off_bc2_list=76",
+        "split_cmd_id=12",
+        "",
+    ]
+    return "\n".join(lines)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("hmimain", type=Path, help="Path to extracted CIC HmiMain ELF binary or fs0.img")
@@ -1055,38 +1472,71 @@ def main():
     ap.add_argument("--append", action="store_true", help="Append section to output file instead of overwriting")
     ap.add_argument("--name", default=None, help="Custom profile section name")
     ap.add_argument("--verify-b0909", action="store_true", help="Verify exact match against B0909 reference addresses")
+    ap.add_argument("--verify-b1203", action="store_true", help="Verify exact match against B1203 (CIC.C1A) reference addresses")
     args = ap.parse_args()
 
     elf = HmiElf(args.hmimain)
     build_str = elf.extract_build_str()
     name = args.name or sanitize_profile_name(build_str)
-    res, pair_count = analyze_hmimain(elf)
 
-    if args.verify_b0909:
-        mismatches = []
-        equiv_notes = []
-        for k, ref in B0909_REF.items():
-            got = res.get(k)
-            if got != ref:
-                if k in ("fn_timer_set", "fn_timer_kill") and got is not None:
-                    got_calls = [t for _, t, kind in elf.extract_calls(got, 160) if kind in ("bsrf", "bsr")]
-                    ref_calls = [t for _, t, kind in elf.extract_calls(ref, 160) if kind in ("bsrf", "bsr")]
-                    got_head = elf.text[got - elf.text_va:got - elf.text_va + 16]
-                    ref_head = elf.text[ref - elf.text_va:ref - elf.text_va + 16]
-                    if got_calls == ref_calls and got_head == ref_head:
-                        equiv_notes.append(f"{k}: 0x{got:08x} == isomorphic template clone of 0x{ref:08x}")
-                        continue
-                mismatches.append((k, hex(ref), hex(got) if got is not None else "None"))
-        if mismatches:
-            print("FAIL: B0909 verification mismatches:")
-            for k, ref_s, got_s in mismatches:
-                print(f"  {k:22s}: expected {ref_s}, got {got_s}")
-            raise SystemExit(1)
-        print(f"PASS: 100% exact/isomorphic match on all {len(B0909_REF)} B0909 symbols & functions! (timer_pairs={pair_count})")
-        for n in equiv_notes:
-            print(f"  NOTE: {n}")
+    is_b0909_family = "_ZN16CPeerL6StatusBar16m_activStatusBarE" in elf.sym_by_name
+    is_b1203_family = (not is_b0909_family) and all(s in elf.sym_by_name for s in B1203_REQUIRED_SYMS)
 
-    ini_text = format_ini(name, build_str, elf.sha256, res, pair_count)
+    if is_b1203_family or args.verify_b1203:
+        if not is_b1203_family:
+            raise SystemExit("ERROR: --verify-b1203 requested but input lacks required CIC.C1A B1203 symbols")
+        res, pair_count = analyze_b1203_hmimain(elf)
+        if args.verify_b1203:
+            mismatches = []
+            equiv_notes = []
+            for k, ref in B1203_REF.items():
+                got = res.get(k)
+                if got != ref:
+                    if k in ("fn_timer_set", "fn_timer_kill") and got is not None:
+                        got_calls = [t for _, t, kind in elf.extract_calls(got, 160) if kind in ("bsrf", "bsr")]
+                        ref_calls = [t for _, t, kind in elf.extract_calls(ref, 160) if kind in ("bsrf", "bsr")]
+                        got_head = elf.text[got - elf.text_va:got - elf.text_va + 16]
+                        ref_head = elf.text[ref - elf.text_va:ref - elf.text_va + 16]
+                        if got_calls == ref_calls and got_head == ref_head:
+                            equiv_notes.append(f"{k}: 0x{got:08x} == isomorphic template clone of 0x{ref:08x}")
+                            continue
+                    mismatches.append((k, hex(ref), hex(got) if got is not None else "None"))
+            if mismatches:
+                print("FAIL: B1203 verification mismatches:")
+                for k, ref_s, got_s in mismatches:
+                    print(f"  {k:24s}: expected {ref_s}, got {got_s}")
+                raise SystemExit(1)
+            print(f"PASS: 100% exact/isomorphic match on all {len(B1203_REF)} B1203 (CIC.C1A) symbols, sizes & functions! (timer_pairs={pair_count})")
+            for n in equiv_notes:
+                print(f"  NOTE: {n}")
+        ini_text = format_ini_b1203(name, build_str, elf.sha256, res, pair_count)
+    else:
+        res, pair_count = analyze_hmimain(elf)
+        if args.verify_b0909:
+            mismatches = []
+            equiv_notes = []
+            for k, ref in B0909_REF.items():
+                got = res.get(k)
+                if got != ref:
+                    if k in ("fn_timer_set", "fn_timer_kill") and got is not None:
+                        got_calls = [t for _, t, kind in elf.extract_calls(got, 160) if kind in ("bsrf", "bsr")]
+                        ref_calls = [t for _, t, kind in elf.extract_calls(ref, 160) if kind in ("bsrf", "bsr")]
+                        got_head = elf.text[got - elf.text_va:got - elf.text_va + 16]
+                        ref_head = elf.text[ref - elf.text_va:ref - elf.text_va + 16]
+                        if got_calls == ref_calls and got_head == ref_head:
+                            equiv_notes.append(f"{k}: 0x{got:08x} == isomorphic template clone of 0x{ref:08x}")
+                            continue
+                    mismatches.append((k, hex(ref), hex(got) if got is not None else "None"))
+            if mismatches:
+                print("FAIL: B0909 verification mismatches:")
+                for k, ref_s, got_s in mismatches:
+                    print(f"  {k:22s}: expected {ref_s}, got {got_s}")
+                raise SystemExit(1)
+            print(f"PASS: 100% exact/isomorphic match on all {len(B0909_REF)} B0909 symbols & functions! (timer_pairs={pair_count})")
+            for n in equiv_notes:
+                print(f"  NOTE: {n}")
+        ini_text = format_ini(name, build_str, elf.sha256, res, pair_count)
+
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         if args.append and args.output.exists():

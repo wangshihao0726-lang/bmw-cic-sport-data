@@ -63,6 +63,77 @@ extern "C" {
 #define SDATA_B0909_FN_ASTR_DTOR          0x08181fe8u
 #define SDATA_B0909_FN_CTRLDIR_FIND       0x08716474u
 
+/*
+ * CIC.C1A (B1203-490-1143A Build 72) 离线 SH-4 反汇编实证符号、内部函数与偏移表。
+ * 与 B0909 完全隔离，运行时通过 11+1 导出符号指纹精确匹配后才会启用。
+ */
+#define SDATA_B1203_BUILD_STR "CIC_L6_1203_Release B1203-490-1143A Build 72 - Rev:66393(+LC) 2011/10/21 15:40:11"
+
+/* 11+1 导出符号虚拟地址（全部 4 字节对齐） */
+#define SDATA_B1203_ZTV_STATUSBAR_CTRL    0x091f5844u /* _ZTV23CHmiStatusbarController (80B) */
+#define SDATA_B1203_ZTV_STATUSBAR_NORMAL  0x09203894u /* _ZTV22CPeerL6StatusbarNormal (460B, 主虚表 32 words) */
+#define SDATA_B1203_ZTV_STATUSBAR_MAP     0x09203a90u /* _ZTV19CPeerL6StatusbarMap (456B, 主虚表 31 words) */
+#define SDATA_B1203_SYM_CTRL_DIR          0x092f43c8u /* _ZN18CHmiControllerBase22m_pControllerDirectoryE (28B) */
+#define SDATA_B1203_ZTV_CGFXLABEL         0x0921004cu /* _ZTV9CGfxLabel (92B, 23 words) */
+#define SDATA_B1203_ZTV_CHMILIST          0x091ccfa4u /* _ZTV8CHmiList (480B, 120 words) */
+#define SDATA_B1203_ZTV_BC2_CTRL          0x091a99fcu /* _ZTV28CVehBoardComputer2Controller (80B) */
+#define SDATA_B1203_ZTV_SPLITSCREEN_CTRL  0x091f52a8u /* _ZTV22CSplitscreenController (104B) */
+#define SDATA_B1203_ZTV_LOCAL_CONN        0x09248c44u /* _ZTV24CLocalPluginAppConnector (164B) */
+#define SDATA_B1203_ZTV_GEN_MSGR          0x0925b1fcu /* _ZTV16CHmiGenMessenger (16B) */
+#define SDATA_B1203_ZTV_CHMITIMER         0x0923f888u /* _ZTV9CHmiTimer (56B) */
+#define SDATA_B1203_ZTV_COMM_ADAPTER      0x09248db4u /* _ZTV17CLocalCommAdapter */
+
+/* 内部未导出函数（全部经 SH-4 objdump 反汇编确认） */
+#define SDATA_B1203_FN_HMISTR_CTOR        0x081fba78u
+#define SDATA_B1203_FN_HMISTR_DTOR        0x081fb5b0u
+#define SDATA_B1203_FN_HMISTR_ISEMPTY     0x08286570u
+#define SDATA_B1203_FN_HMISTR_ASSIGN_U16  0x08200cb4u /* void(hstr, uint32_t wlen, const uint16_t *wbuf) */
+#define SDATA_B1203_FN_ASTR_CTOR          0x081f6008u
+#define SDATA_B1203_FN_ASTR_DTOR          0x081fb558u
+#define SDATA_B1203_FN_CTRLDIR_FIND       0x089686b8u /* int(dir, key, void *out_pair[2]) */
+#define SDATA_B1203_FN_TIMER_SET          0x0822338cu /* 8 参薄包装，同 B0909 ABI */
+#define SDATA_B1203_FN_TIMER_KILL         0x08249294u /* 6 参薄包装，同 B0909 ABI */
+#define SDATA_B1203_FN_BAR_NORMAL_UPD     0x08a64a34u /* void Normal::updateTime(void *peer_norm) */
+#define SDATA_B1203_FN_BAR_MAP_UPD        0x08a687ccu /* void Map::updateTime(void *peer_map) */
+#define SDATA_B1203_FN_BAR_TRIGGER_UPD    0x08ad070cu /* 2 参 void triggerUpdate(void *peer_plus_4, int arg0) */
+#define SDATA_B1203_FN_LISTLOCK_CTOR      0x0822a540u /* CListLock 12B */
+#define SDATA_B1203_FN_LISTLOCK_DTOR      0x081f65a4u
+#define SDATA_B1203_FN_LISTCELL_CTOR      0x08905970u /* CHmiListCellData 24B */
+#define SDATA_B1203_FN_LISTCELL_DTOR      0x08905c84u
+#define SDATA_B1203_FN_LIST_SET_TEXT      0x088f88ccu /* CHmiList::setText (slot[58]) */
+#define SDATA_B1203_FN_LIST_FIND_CMD      0x088f9cb0u /* CHmiList::findCmd (slot[74]) */
+
+/* 虚表规模与槽位 */
+#define SDATA_B1203_ZTV_CGFXLABEL_WORDS   23u
+#define SDATA_B1203_ZTV_BAR_NORMAL_WORDS  32u
+#define SDATA_B1203_ZTV_BAR_MAP_WORDS     31u
+#define SDATA_B1203_VT_BAR_INIT           22u
+#define SDATA_B1203_VT_BAR_UPDATE         28u
+#define SDATA_B1203_VT_COMP_GETPEER       48u
+#define SDATA_B1203_VT_LIST_ISVIS1        11u
+#define SDATA_B1203_VT_LIST_ISVIS2        25u
+#define SDATA_B1203_VT_LIST_LOCK          55u
+#define SDATA_B1203_VT_LIST_SETTEXT       58u
+#define SDATA_B1203_VT_LIST_FINDCMD       74u
+
+/* 对象结构偏移 */
+#define SDATA_B1203_OFF_APP_CONN          68u
+#define SDATA_B1203_OFF_CONN_ADAPTER      4u
+#define SDATA_B1203_OFF_ADAPTER_MSGR      180u
+#define SDATA_B1203_OFF_MSGR_PU           24u
+#define SDATA_B1203_OFF_MSGR_PU_ALT       20u
+#define SDATA_B1203_OFF_PU_TIMER          564u
+#define SDATA_B1203_OFF_SBCTRL_NORM       56u
+#define SDATA_B1203_OFF_SBCTRL_MAP        60u
+#define SDATA_B1203_OFF_SBCTRL_ACTIVE     72u
+#define SDATA_B1203_OFF_BAR_TIMEDATA      0x278u
+#define SDATA_B1203_OFF_BAR_NORM_AMPM     0xb38u
+#define SDATA_B1203_OFF_BAR_MAP_AMPM      0xc60u
+#define SDATA_B1203_OFF_MAP_AMPM_CACHE    0x14f0u
+#define SDATA_B1203_OFF_SC_OPTLIST        60u
+#define SDATA_B1203_OFF_BC2_LIST          76u
+#define SDATA_B1203_SPLIT_CMD_ID          12u
+
 /* 界面语言 */
 enum {
     SDATA_LANG_ZH = 0,

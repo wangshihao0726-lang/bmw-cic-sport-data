@@ -226,11 +226,11 @@ static void test_hmi_profile_p1_4_p1_5(const char *tmpdir)
         assert(sdata_hmi_profile_parse_and_match(bad_ini, strlen(bad_ini), syms_ok, &out) != 0);
     }
 
-    /* 3. P1-5: 4B 偏移对齐与 <=4096 上界、2B 函数对齐、4B 符号对齐、虚表槽非零/范围校验 */
+    /* 3. P1-5: 4B 偏移对齐与 <=SDATA_HMI_MAX_OFF (8192) 上界、2B 函数对齐、4B 符号对齐、虚表槽非零/范围校验 */
     p = b0909; p.off_app_conn = 69u;            assert(sdata_hmi_profile_validate(&p) == 0);
     p = b0909; p.off_conn_msgr = 138u;          assert(sdata_hmi_profile_validate(&p) == 0);
     p = b0909; p.off_msgr_pu = 25u;             assert(sdata_hmi_profile_validate(&p) == 0);
-    p = b0909; p.off_pu_timer = 4100u;          assert(sdata_hmi_profile_validate(&p) == 0);
+    p = b0909; p.off_pu_timer = SDATA_HMI_MAX_OFF + 4u; assert(sdata_hmi_profile_validate(&p) == 0);
     p = b0909; p.off_sc_optlist = 57u;          assert(sdata_hmi_profile_validate(&p) == 0);
     p = b0909; p.off_bc2_list = 75u;            assert(sdata_hmi_profile_validate(&p) == 0);
     p = b0909; p.fn_hmistr_ctor |= 1u;          assert(sdata_hmi_profile_validate(&p) == 0);

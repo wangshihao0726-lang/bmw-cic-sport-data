@@ -22,6 +22,7 @@ void sdata_hmi_profile_init_defaults(sdata_hmi_profile_t *p)
     if (!p) return;
     memset(p, 0, sizeof(*p));
     sdata_str_copy(p->name, sizeof(p->name), "default");
+    p->hmi_arch            = SDATA_HMI_ARCH_B0909;
 
     p->ztv_cgfxlabel_words = 43u;
     p->vt_lbl_settext      = 23u;
@@ -39,6 +40,43 @@ void sdata_hmi_profile_init_defaults(sdata_hmi_profile_t *p)
     p->off_sc_optlist      = 56u;
     p->off_bc2_list        = 72u;
     p->split_cmd_id        = 12u;
+}
+
+void sdata_hmi_profile_init_b1203_defaults(sdata_hmi_profile_t *p)
+{
+    if (!p) return;
+    memset(p, 0, sizeof(*p));
+    sdata_str_copy(p->name, sizeof(p->name), "default-b1203");
+    p->hmi_arch             = SDATA_HMI_ARCH_B1203;
+
+    p->ztv_cgfxlabel_words  = SDATA_B1203_ZTV_CGFXLABEL_WORDS;
+    p->ztv_bar_normal_words = SDATA_B1203_ZTV_BAR_NORMAL_WORDS;
+    p->ztv_bar_map_words    = SDATA_B1203_ZTV_BAR_MAP_WORDS;
+    p->vt_bar_init          = SDATA_B1203_VT_BAR_INIT;
+    p->vt_bar_update        = SDATA_B1203_VT_BAR_UPDATE;
+    p->vt_comp_getpeer      = SDATA_B1203_VT_COMP_GETPEER;
+    p->vt_list_isvis1       = SDATA_B1203_VT_LIST_ISVIS1;
+    p->vt_list_isvis2       = SDATA_B1203_VT_LIST_ISVIS2;
+    p->vt_list_lock         = SDATA_B1203_VT_LIST_LOCK;
+    p->vt_list_settext      = SDATA_B1203_VT_LIST_SETTEXT;
+    p->vt_list_findcmd      = SDATA_B1203_VT_LIST_FINDCMD;
+
+    p->off_app_conn         = SDATA_B1203_OFF_APP_CONN;
+    p->off_conn_adapter     = SDATA_B1203_OFF_CONN_ADAPTER;
+    p->off_conn_msgr        = SDATA_B1203_OFF_ADAPTER_MSGR;
+    p->off_msgr_pu          = SDATA_B1203_OFF_MSGR_PU;
+    p->off_msgr_pu_alt      = SDATA_B1203_OFF_MSGR_PU_ALT;
+    p->off_pu_timer         = SDATA_B1203_OFF_PU_TIMER;
+    p->off_sbctrl_norm      = SDATA_B1203_OFF_SBCTRL_NORM;
+    p->off_sbctrl_map       = SDATA_B1203_OFF_SBCTRL_MAP;
+    p->off_sbctrl_active    = SDATA_B1203_OFF_SBCTRL_ACTIVE;
+    p->off_bar_timedata     = SDATA_B1203_OFF_BAR_TIMEDATA;
+    p->off_bar_norm_ampm    = SDATA_B1203_OFF_BAR_NORM_AMPM;
+    p->off_bar_map_ampm     = SDATA_B1203_OFF_BAR_MAP_AMPM;
+    p->off_map_ampm_cache   = SDATA_B1203_OFF_MAP_AMPM_CACHE;
+    p->off_sc_optlist       = SDATA_B1203_OFF_SC_OPTLIST;
+    p->off_bc2_list         = SDATA_B1203_OFF_BC2_LIST;
+    p->split_cmd_id         = SDATA_B1203_SPLIT_CMD_ID;
 }
 
 void sdata_hmi_profile_load_builtin_b0909(sdata_hmi_profile_t *p)
@@ -81,6 +119,46 @@ void sdata_hmi_profile_load_builtin_b0909(sdata_hmi_profile_t *p)
     p->ztv_cgfxlabel_words  = SDATA_B0909_ZTV_CGFXLABEL_WORDS;
 }
 
+void sdata_hmi_profile_load_builtin_b1203(sdata_hmi_profile_t *p)
+{
+    if (!p) return;
+    sdata_hmi_profile_init_b1203_defaults(p);
+    sdata_str_copy(p->name, sizeof(p->name), "B1203-490-1143A-Build72");
+
+    p->sym_active_statusbar = SDATA_B1203_ZTV_STATUSBAR_CTRL;
+    p->sym_time_ampm_lbl    = SDATA_B1203_ZTV_STATUSBAR_NORMAL;
+    p->sym_navi_ampm_lbl    = SDATA_B1203_ZTV_STATUSBAR_MAP;
+    p->sym_ctrl_dir         = SDATA_B1203_SYM_CTRL_DIR;
+    p->ztv_cgfxlabel        = SDATA_B1203_ZTV_CGFXLABEL;
+    p->ztv_chmilist         = SDATA_B1203_ZTV_CHMILIST;
+    p->ztv_bc2_ctrl         = SDATA_B1203_ZTV_BC2_CTRL;
+    p->ztv_splitscreen_ctrl = SDATA_B1203_ZTV_SPLITSCREEN_CTRL;
+    p->ztv_local_conn       = SDATA_B1203_ZTV_LOCAL_CONN;
+    p->ztv_local_msgr       = SDATA_B1203_ZTV_GEN_MSGR;
+    p->ztv_chmitimer        = SDATA_B1203_ZTV_CHMITIMER;
+    p->ztv_comm_adapter     = SDATA_B1203_ZTV_COMM_ADAPTER;
+
+    p->fn_hmistr_ctor       = SDATA_B1203_FN_HMISTR_CTOR;
+    p->fn_hmistr_isempty    = SDATA_B1203_FN_HMISTR_ISEMPTY;
+    p->fn_hmistr_dtor       = SDATA_B1203_FN_HMISTR_DTOR;
+    p->fn_hmistr_assign_utf16 = SDATA_B1203_FN_HMISTR_ASSIGN_U16;
+    p->fn_bar_repos_time    = SDATA_B1203_FN_BAR_NORMAL_UPD;
+    p->fn_bar_map_upd_time  = SDATA_B1203_FN_BAR_MAP_UPD;
+    p->fn_bar_trigger_upd   = SDATA_B1203_FN_BAR_TRIGGER_UPD;
+    p->fn_timer_set         = SDATA_B1203_FN_TIMER_SET;
+    p->fn_timer_kill        = SDATA_B1203_FN_TIMER_KILL;
+    p->fn_astr_ctor         = SDATA_B1203_FN_ASTR_CTOR;
+    p->fn_astr_dtor         = SDATA_B1203_FN_ASTR_DTOR;
+    p->fn_ctrldir_find      = SDATA_B1203_FN_CTRLDIR_FIND;
+    p->fn_listcell_ctor     = SDATA_B1203_FN_LISTCELL_CTOR;
+    p->fn_listcell_dtor     = SDATA_B1203_FN_LISTCELL_DTOR;
+
+    p->fn_list_find_cmd     = SDATA_B1203_FN_LIST_FIND_CMD;
+    p->fn_list_set_text     = SDATA_B1203_FN_LIST_SET_TEXT;
+    p->fn_listlock_ctor     = SDATA_B1203_FN_LISTLOCK_CTOR;
+    p->fn_listlock_dtor     = SDATA_B1203_FN_LISTLOCK_DTOR;
+}
+
 static int valid_sym_addr(uint32_t addr)
 {
     /* SH-4 全局符号与虚表对象必须非零且 4 字节对齐 */
@@ -121,8 +199,6 @@ int sdata_hmi_profile_validate(const sdata_hmi_profile_t *p)
         return 0;
     }
     if (!valid_req_fn_addr(p->fn_hmistr_ctor) ||
-        !valid_req_fn_addr(p->fn_hmistr_reserve) ||
-        !valid_req_fn_addr(p->fn_hmistr_commit) ||
         !valid_req_fn_addr(p->fn_hmistr_isempty) ||
         !valid_req_fn_addr(p->fn_hmistr_dtor) ||
         !valid_req_fn_addr(p->fn_bar_repos_time) ||
@@ -139,15 +215,6 @@ int sdata_hmi_profile_validate(const sdata_hmi_profile_t *p)
         !valid_opt_fn_addr(p->fn_list_set_text) ||
         !valid_opt_fn_addr(p->fn_listlock_ctor) ||
         !valid_opt_fn_addr(p->fn_listlock_dtor)) {
-        return 0;
-    }
-    if (p->ztv_cgfxlabel_words < 32u || p->ztv_cgfxlabel_words > SDATA_ZTV_LBL_MAX_WORDS) {
-        return 0;
-    }
-    if (p->vt_lbl_settext == 0u || p->vt_lbl_gettext == 0u ||
-        p->vt_lbl_settext == p->vt_lbl_gettext ||
-        p->vt_lbl_settext + 2u >= p->ztv_cgfxlabel_words ||
-        p->vt_lbl_gettext + 2u >= p->ztv_cgfxlabel_words) {
         return 0;
     }
     if (p->vt_list_isvis1 == 0u || p->vt_list_isvis1 > 128u ||
@@ -168,7 +235,67 @@ int sdata_hmi_profile_validate(const sdata_hmi_profile_t *p)
     if (p->split_cmd_id == 0u || p->split_cmd_id > 255u) {
         return 0;
     }
-    return 1;
+
+    if (p->hmi_arch == SDATA_HMI_ARCH_B0909) {
+        if (!valid_req_fn_addr(p->fn_hmistr_reserve) ||
+            !valid_req_fn_addr(p->fn_hmistr_commit)) {
+            return 0;
+        }
+        if (p->ztv_cgfxlabel_words < 32u || p->ztv_cgfxlabel_words > SDATA_ZTV_LBL_MAX_WORDS) {
+            return 0;
+        }
+        if (p->vt_lbl_settext == 0u || p->vt_lbl_gettext == 0u ||
+            p->vt_lbl_settext == p->vt_lbl_gettext ||
+            p->vt_lbl_settext + 2u >= p->ztv_cgfxlabel_words ||
+            p->vt_lbl_gettext + 2u >= p->ztv_cgfxlabel_words) {
+            return 0;
+        }
+        return 1;
+    }
+
+    if (p->hmi_arch == SDATA_HMI_ARCH_B1203) {
+        if (!valid_sym_addr(p->ztv_comm_adapter)) {
+            return 0;
+        }
+        if (!valid_req_fn_addr(p->fn_hmistr_assign_utf16) ||
+            !valid_req_fn_addr(p->fn_bar_map_upd_time) ||
+            !valid_req_fn_addr(p->fn_listcell_ctor) ||
+            !valid_req_fn_addr(p->fn_listcell_dtor)) {
+            return 0;
+        }
+        if (p->ztv_cgfxlabel_words < 16u || p->ztv_cgfxlabel_words > SDATA_ZTV_LBL_MAX_WORDS) {
+            return 0;
+        }
+        if (p->ztv_bar_normal_words < 30u || p->ztv_bar_normal_words > SDATA_ZTV_LBL_MAX_WORDS ||
+            p->ztv_bar_map_words    < 30u || p->ztv_bar_map_words    > SDATA_ZTV_LBL_MAX_WORDS) {
+            return 0;
+        }
+        if (p->vt_bar_init == 0u || p->vt_bar_update == 0u ||
+            p->vt_bar_init == p->vt_bar_update ||
+            p->vt_bar_init   + 2u >= p->ztv_bar_normal_words ||
+            p->vt_bar_update + 2u >= p->ztv_bar_normal_words ||
+            p->vt_bar_init   + 2u >= p->ztv_bar_map_words ||
+            p->vt_bar_update + 2u >= p->ztv_bar_map_words) {
+            return 0;
+        }
+        if (p->vt_comp_getpeer == 0u || p->vt_comp_getpeer > 128u) {
+            return 0;
+        }
+        if (!valid_obj_off(p->off_conn_adapter) ||
+            !valid_obj_off(p->off_msgr_pu_alt) ||
+            !valid_obj_off(p->off_sbctrl_norm) ||
+            !valid_obj_off(p->off_sbctrl_map) ||
+            !valid_obj_off(p->off_sbctrl_active) ||
+            !valid_obj_off(p->off_bar_timedata) ||
+            !valid_obj_off(p->off_bar_norm_ampm) ||
+            !valid_obj_off(p->off_bar_map_ampm) ||
+            !valid_obj_off(p->off_map_ampm_cache)) {
+            return 0;
+        }
+        return 1;
+    }
+
+    return 0;
 }
 
 int sdata_hmi_profile_matches_syms(const sdata_hmi_profile_t *p, const uint32_t syms11[SDATA_HMI_SYM_COUNT])
@@ -261,41 +388,69 @@ static int is_metadata_key(const char *key)
             sdata_str_eq(key, "notes") || sdata_str_eq(key, "author")) ? 1 : 0;
 }
 
-static int apply_kv(sdata_hmi_profile_t *p, const char *key, const char *val)
+static int apply_kv(sdata_hmi_profile_t *p, const char *key, const char *val, int is_first_kv)
 {
     uint32_t u = 0u;
     if (sdata_str_eq(key, "name")) {
         sdata_str_copy(p->name, sizeof(p->name), val);
         return 0;
     }
+    if (sdata_str_eq(key, "arch")) {
+        char saved_name[sizeof(p->name)];
+        sdata_str_copy(saved_name, sizeof(saved_name), p->name);
+        if (sdata_str_eq(val, "b1203") || sdata_str_eq(val, "B1203")) {
+            if (is_first_kv) {
+                sdata_hmi_profile_init_b1203_defaults(p);
+                sdata_str_copy(p->name, sizeof(p->name), saved_name);
+            } else {
+                p->hmi_arch = SDATA_HMI_ARCH_B1203;
+            }
+            return 0;
+        }
+        if (sdata_str_eq(val, "b0909") || sdata_str_eq(val, "B0909")) {
+            if (is_first_kv) {
+                sdata_hmi_profile_init_defaults(p);
+                sdata_str_copy(p->name, sizeof(p->name), saved_name);
+            } else {
+                p->hmi_arch = SDATA_HMI_ARCH_B0909;
+            }
+            return 0;
+        }
+        return -1;
+    }
     if (is_metadata_key(key)) {
         return 0;
     }
 
-    if (sdata_str_eq(key, "sym_active_statusbar")) { if (sdata_parse_hex_u32(val, &u) != 0) return -1; p->sym_active_statusbar = u; return 0; }
-    if (sdata_str_eq(key, "sym_time_ampm_lbl"))    { if (sdata_parse_hex_u32(val, &u) != 0) return -1; p->sym_time_ampm_lbl = u; return 0; }
-    if (sdata_str_eq(key, "sym_navi_ampm_lbl"))    { if (sdata_parse_hex_u32(val, &u) != 0) return -1; p->sym_navi_ampm_lbl = u; return 0; }
+    if (sdata_str_eq(key, "sym_active_statusbar") || sdata_str_eq(key, "ztv_statusbar_ctrl"))   { if (sdata_parse_hex_u32(val, &u) != 0) return -1; p->sym_active_statusbar = u; return 0; }
+    if (sdata_str_eq(key, "sym_time_ampm_lbl")    || sdata_str_eq(key, "ztv_statusbar_normal")) { if (sdata_parse_hex_u32(val, &u) != 0) return -1; p->sym_time_ampm_lbl = u; return 0; }
+    if (sdata_str_eq(key, "sym_navi_ampm_lbl")    || sdata_str_eq(key, "ztv_statusbar_map"))    { if (sdata_parse_hex_u32(val, &u) != 0) return -1; p->sym_navi_ampm_lbl = u; return 0; }
     if (sdata_str_eq(key, "sym_ctrl_dir"))         { if (sdata_parse_hex_u32(val, &u) != 0) return -1; p->sym_ctrl_dir = u; return 0; }
     if (sdata_str_eq(key, "ztv_cgfxlabel"))        { if (sdata_parse_hex_u32(val, &u) != 0) return -1; p->ztv_cgfxlabel = u; return 0; }
     if (sdata_str_eq(key, "ztv_chmilist"))         { if (sdata_parse_hex_u32(val, &u) != 0) return -1; p->ztv_chmilist = u; return 0; }
     if (sdata_str_eq(key, "ztv_bc2_ctrl"))         { if (sdata_parse_hex_u32(val, &u) != 0) return -1; p->ztv_bc2_ctrl = u; return 0; }
     if (sdata_str_eq(key, "ztv_splitscreen_ctrl")) { if (sdata_parse_hex_u32(val, &u) != 0) return -1; p->ztv_splitscreen_ctrl = u; return 0; }
     if (sdata_str_eq(key, "ztv_local_conn"))       { if (sdata_parse_hex_u32(val, &u) != 0) return -1; p->ztv_local_conn = u; return 0; }
-    if (sdata_str_eq(key, "ztv_local_msgr"))       { if (sdata_parse_hex_u32(val, &u) != 0) return -1; p->ztv_local_msgr = u; return 0; }
+    if (sdata_str_eq(key, "ztv_local_msgr")       || sdata_str_eq(key, "ztv_gen_msgr"))         { if (sdata_parse_hex_u32(val, &u) != 0) return -1; p->ztv_local_msgr = u; return 0; }
     if (sdata_str_eq(key, "ztv_chmitimer"))        { if (sdata_parse_hex_u32(val, &u) != 0) return -1; p->ztv_chmitimer = u; return 0; }
+    if (sdata_str_eq(key, "ztv_comm_adapter"))     { if (sdata_parse_hex_u32(val, &u) != 0) return -1; p->ztv_comm_adapter = u; return 0; }
 
     if (sdata_str_eq(key, "fn_hmistr_ctor"))       { if (sdata_parse_hex_u32(val, &u) != 0) return -1; p->fn_hmistr_ctor = u; return 0; }
     if (sdata_str_eq(key, "fn_hmistr_reserve"))    { if (sdata_parse_hex_u32(val, &u) != 0) return -1; p->fn_hmistr_reserve = u; return 0; }
     if (sdata_str_eq(key, "fn_hmistr_commit"))     { if (sdata_parse_hex_u32(val, &u) != 0) return -1; p->fn_hmistr_commit = u; return 0; }
     if (sdata_str_eq(key, "fn_hmistr_isempty"))    { if (sdata_parse_hex_u32(val, &u) != 0) return -1; p->fn_hmistr_isempty = u; return 0; }
     if (sdata_str_eq(key, "fn_hmistr_dtor"))       { if (sdata_parse_hex_u32(val, &u) != 0) return -1; p->fn_hmistr_dtor = u; return 0; }
-    if (sdata_str_eq(key, "fn_bar_repos_time"))    { if (sdata_parse_hex_u32(val, &u) != 0) return -1; p->fn_bar_repos_time = u; return 0; }
+    if (sdata_str_eq(key, "fn_hmistr_assign_utf16")) { if (sdata_parse_hex_u32(val, &u) != 0) return -1; p->fn_hmistr_assign_utf16 = u; return 0; }
+    if (sdata_str_eq(key, "fn_bar_repos_time")    || sdata_str_eq(key, "fn_bar_normal_upd_time")) { if (sdata_parse_hex_u32(val, &u) != 0) return -1; p->fn_bar_repos_time = u; return 0; }
+    if (sdata_str_eq(key, "fn_bar_map_upd_time"))  { if (sdata_parse_hex_u32(val, &u) != 0) return -1; p->fn_bar_map_upd_time = u; return 0; }
     if (sdata_str_eq(key, "fn_bar_trigger_upd"))   { if (sdata_parse_hex_u32(val, &u) != 0) return -1; p->fn_bar_trigger_upd = u; return 0; }
     if (sdata_str_eq(key, "fn_timer_set"))         { if (sdata_parse_hex_u32(val, &u) != 0) return -1; p->fn_timer_set = u; return 0; }
     if (sdata_str_eq(key, "fn_timer_kill"))        { if (sdata_parse_hex_u32(val, &u) != 0) return -1; p->fn_timer_kill = u; return 0; }
     if (sdata_str_eq(key, "fn_astr_ctor"))         { if (sdata_parse_hex_u32(val, &u) != 0) return -1; p->fn_astr_ctor = u; return 0; }
     if (sdata_str_eq(key, "fn_astr_dtor"))         { if (sdata_parse_hex_u32(val, &u) != 0) return -1; p->fn_astr_dtor = u; return 0; }
     if (sdata_str_eq(key, "fn_ctrldir_find"))      { if (sdata_parse_hex_u32(val, &u) != 0) return -1; p->fn_ctrldir_find = u; return 0; }
+    if (sdata_str_eq(key, "fn_listcell_ctor"))     { if (sdata_parse_hex_u32(val, &u) != 0) return -1; p->fn_listcell_ctor = u; return 0; }
+    if (sdata_str_eq(key, "fn_listcell_dtor"))     { if (sdata_parse_hex_u32(val, &u) != 0) return -1; p->fn_listcell_dtor = u; return 0; }
 
     if (sdata_str_eq(key, "fn_cgfxlabel_settext")) { if (sdata_parse_hex_u32(val, &u) != 0) return -1; p->fn_cgfxlabel_settext = u; return 0; }
     if (sdata_str_eq(key, "fn_list_find_cmd"))     { if (sdata_parse_hex_u32(val, &u) != 0) return -1; p->fn_list_find_cmd = u; return 0; }
@@ -304,8 +459,13 @@ static int apply_kv(sdata_hmi_profile_t *p, const char *key, const char *val)
     if (sdata_str_eq(key, "fn_listlock_dtor"))     { if (sdata_parse_hex_u32(val, &u) != 0) return -1; p->fn_listlock_dtor = u; return 0; }
 
     if (sdata_str_eq(key, "ztv_cgfxlabel_words"))  { if (parse_u32_auto(val, &u) != 0) return -1; p->ztv_cgfxlabel_words = u; return 0; }
+    if (sdata_str_eq(key, "ztv_bar_normal_words")) { if (parse_u32_auto(val, &u) != 0) return -1; p->ztv_bar_normal_words = u; return 0; }
+    if (sdata_str_eq(key, "ztv_bar_map_words"))    { if (parse_u32_auto(val, &u) != 0) return -1; p->ztv_bar_map_words = u; return 0; }
     if (sdata_str_eq(key, "vt_lbl_settext"))       { if (parse_u32_auto(val, &u) != 0) return -1; p->vt_lbl_settext = u; return 0; }
     if (sdata_str_eq(key, "vt_lbl_gettext"))       { if (parse_u32_auto(val, &u) != 0) return -1; p->vt_lbl_gettext = u; return 0; }
+    if (sdata_str_eq(key, "vt_bar_init"))          { if (parse_u32_auto(val, &u) != 0) return -1; p->vt_bar_init = u; return 0; }
+    if (sdata_str_eq(key, "vt_bar_update"))        { if (parse_u32_auto(val, &u) != 0) return -1; p->vt_bar_update = u; return 0; }
+    if (sdata_str_eq(key, "vt_comp_getpeer"))      { if (parse_u32_auto(val, &u) != 0) return -1; p->vt_comp_getpeer = u; return 0; }
     if (sdata_str_eq(key, "vt_list_isvis1"))       { if (parse_u32_auto(val, &u) != 0) return -1; p->vt_list_isvis1 = u; return 0; }
     if (sdata_str_eq(key, "vt_list_isvis2"))       { if (parse_u32_auto(val, &u) != 0) return -1; p->vt_list_isvis2 = u; return 0; }
     if (sdata_str_eq(key, "vt_list_lock"))         { if (parse_u32_auto(val, &u) != 0) return -1; p->vt_list_lock = u; return 0; }
@@ -313,9 +473,18 @@ static int apply_kv(sdata_hmi_profile_t *p, const char *key, const char *val)
     if (sdata_str_eq(key, "vt_list_findcmd"))      { if (parse_u32_auto(val, &u) != 0) return -1; p->vt_list_findcmd = u; return 0; }
 
     if (sdata_str_eq(key, "off_app_conn"))         { if (parse_u32_auto(val, &u) != 0) return -1; p->off_app_conn = u; return 0; }
-    if (sdata_str_eq(key, "off_conn_msgr"))        { if (parse_u32_auto(val, &u) != 0) return -1; p->off_conn_msgr = u; return 0; }
+    if (sdata_str_eq(key, "off_conn_adapter"))     { if (parse_u32_auto(val, &u) != 0) return -1; p->off_conn_adapter = u; return 0; }
+    if (sdata_str_eq(key, "off_conn_msgr") || sdata_str_eq(key, "off_adapter_msgr")) { if (parse_u32_auto(val, &u) != 0) return -1; p->off_conn_msgr = u; return 0; }
     if (sdata_str_eq(key, "off_msgr_pu"))          { if (parse_u32_auto(val, &u) != 0) return -1; p->off_msgr_pu = u; return 0; }
+    if (sdata_str_eq(key, "off_msgr_pu_alt"))      { if (parse_u32_auto(val, &u) != 0) return -1; p->off_msgr_pu_alt = u; return 0; }
     if (sdata_str_eq(key, "off_pu_timer"))         { if (parse_u32_auto(val, &u) != 0) return -1; p->off_pu_timer = u; return 0; }
+    if (sdata_str_eq(key, "off_sbctrl_norm"))      { if (parse_u32_auto(val, &u) != 0) return -1; p->off_sbctrl_norm = u; return 0; }
+    if (sdata_str_eq(key, "off_sbctrl_map"))       { if (parse_u32_auto(val, &u) != 0) return -1; p->off_sbctrl_map = u; return 0; }
+    if (sdata_str_eq(key, "off_sbctrl_active"))    { if (parse_u32_auto(val, &u) != 0) return -1; p->off_sbctrl_active = u; return 0; }
+    if (sdata_str_eq(key, "off_bar_timedata"))     { if (parse_u32_auto(val, &u) != 0) return -1; p->off_bar_timedata = u; return 0; }
+    if (sdata_str_eq(key, "off_bar_norm_ampm"))    { if (parse_u32_auto(val, &u) != 0) return -1; p->off_bar_norm_ampm = u; return 0; }
+    if (sdata_str_eq(key, "off_bar_map_ampm"))     { if (parse_u32_auto(val, &u) != 0) return -1; p->off_bar_map_ampm = u; return 0; }
+    if (sdata_str_eq(key, "off_map_ampm_cache"))   { if (parse_u32_auto(val, &u) != 0) return -1; p->off_map_ampm_cache = u; return 0; }
     if (sdata_str_eq(key, "off_sc_optlist"))       { if (parse_u32_auto(val, &u) != 0) return -1; p->off_sc_optlist = u; return 0; }
     if (sdata_str_eq(key, "off_bc2_list"))         { if (parse_u32_auto(val, &u) != 0) return -1; p->off_bc2_list = u; return 0; }
     if (sdata_str_eq(key, "split_cmd_id"))         { if (parse_u32_auto(val, &u) != 0) return -1; p->split_cmd_id = u; return 0; }
@@ -346,6 +515,7 @@ static int starts_with(const char *s, const char *prefix)
 typedef struct profile_stream_state {
     sdata_hmi_profile_t cur;
     int                 has_any_kv;
+    int                 has_param_kv;
     int                 sec_bad;
 } profile_stream_state_t;
 
@@ -353,6 +523,7 @@ static void stream_init(profile_stream_state_t *st)
 {
     sdata_hmi_profile_init_defaults(&st->cur);
     st->has_any_kv = 0;
+    st->has_param_kv = 0;
     st->sec_bad = 0;
 }
 
@@ -402,18 +573,24 @@ static int stream_process_line(profile_stream_state_t *st, char *line, int line_
     *eq = '\0';
     trim_ws(line);
     trim_ws(eq + 1);
-    st->has_any_kv = 1;
+    {
+        int is_first_param_kv = !st->has_param_kv;
+        st->has_any_kv = 1;
+        if (!is_metadata_key(line) && !sdata_str_eq(line, "name")) {
+            st->has_param_kv = 1;
+        }
 
-    if (line_overflow) {
-        /* 仅允许描述性元数据行超长；任何配置键值行截断均判当前节无效，绝不静默使用错值 */
-        if (!is_metadata_key(line)) {
+        if (line_overflow) {
+            /* 仅允许描述性元数据行超长；任何配置键值行截断均判当前节无效，绝不静默使用错值 */
+            if (!is_metadata_key(line)) {
+                st->sec_bad = 1;
+            }
+            return 0;
+        }
+
+        if (apply_kv(&st->cur, line, eq + 1, is_first_param_kv) != 0) {
             st->sec_bad = 1;
         }
-        return 0;
-    }
-
-    if (apply_kv(&st->cur, line, eq + 1) != 0) {
-        st->sec_bad = 1;
     }
     return 0;
 }

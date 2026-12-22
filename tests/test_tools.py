@@ -191,6 +191,7 @@ class TestKshScriptsAndSyntax(unittest.TestCase):
         # INSTALL_SH specifics
         self.assertIn("df -kP /mnt/EFS_RO", inst_mod.INSTALL_SH)
         self.assertNotIn("grep -q", inst_mod.INSTALL_SH)
+        self.assertNotIn("sloginfo", inst_mod.INSTALL_SH)
         self.assertIn("mount -u -o rw /mnt/EFS_RO", inst_mod.INSTALL_SH)
         self.assertIn("mount -u -o ro /mnt/EFS_RO", inst_mod.INSTALL_SH)
         self.assertIn("/opt/bin/codingtool get gHMI fREMOTE_HMI", inst_mod.INSTALL_SH)
@@ -756,6 +757,42 @@ class TestPackagingAndCompliance(unittest.TestCase):
             text = (helper_dir / name).read_text(encoding="utf-8")
             for pat in privacy_patterns:
                 self.assertNotRegex(text, pat, f"Privacy pattern {pat!r} matched in {name}")
+
+    def test_b1203_hmi_profile_present_and_clean(self):
+        prof = ROOT / "profiles" / "hmi_profiles" / "B1203-490-1143A-Build72.ini"
+        self.assertTrue(prof.is_file(), f"Missing B1203 profile: {prof}")
+        text = prof.read_text(encoding="utf-8")
+        for tok in (
+            "[profile:B1203-490-1143A-Build72]",
+            "arch=b1203",
+            "ztv_statusbar_ctrl=0x091f5844",
+            "ztv_comm_adapter=0x09248db4",
+            "fn_hmistr_assign_utf16=0x08200cb4",
+            "fn_bar_normal_upd_time=0x08a64a34",
+            "fn_bar_map_upd_time=0x08a687cc",
+            "fn_bar_trigger_upd=0x08ad070c",
+            "off_bar_timedata=0x278",
+            "off_map_ampm_cache=0x14f0",
+        ):
+            self.assertIn(tok, text)
+        for pat in (
+            r"/[U]sers/[A-Za-z0-9._-]+",
+            r"C:\\[U]sers\\[A-Za-z0-9._-]+",
+            r"\b[A-Za-z0-9._%+-]+@gmail\.com\b",
+        ):
+            self.assertNotRegex(text, pat)
+
+        real_fs0 = os.environ.get("SDATA_REAL_C1A_FS0")
+        if real_fs0 and Path(real_fs0).is_file():
+            with tempfile.TemporaryDirectory() as td:
+                out_ini = Path(td) / "b1203.ini"
+                r = subprocess.run(
+                    [sys.executable, str(ROOT / "tools" / "gen_hmi_profile.py"),
+                     real_fs0, "-o", str(out_ini), "--verify-b1203"],
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(r.returncode, 0, f"--verify-b1203 failed:\n{r.stdout}\n{r.stderr}")
+                self.assertIn("PASS: 100%", r.stdout)
 
 
 if __name__ == "__main__":
