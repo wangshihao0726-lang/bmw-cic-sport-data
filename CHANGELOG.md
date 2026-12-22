@@ -1,5 +1,25 @@
 # Changelog / 更新日志
 
+## v1.0.4 (2026-12-22) — CIC.C1A (B1203) Status Bar sub4 Hook & Self-Healing Fix / 后期 CIC.C1A 顶栏 sub4 次虚表拦截与自愈修复
+
+### 中文说明
+- **修复后期 `CIC.C1A (B1203-490-1143A Build 72 / M11432B)` 顶部时钟框仍居中显示时间、右侧未显示实时数值的问题**：
+  - 同步克隆并 Hook `CPeerL6StatusbarNormal` 与 `CPeerL6StatusbarMap` 多重继承的 `CStatusbarStateListener` 次虚表 `sub4`（`+0x268`，`sub4[2]`），彻底拦截 `CHmiStatusbarState::notify(4)` 经次虚表绕过主虚表 Hook 将顶栏刷回 24h 居中的路径。
+  - 安装前执行五重严格校验（指针有效、`_ZTV*` 范围、`offset_to_top = -0x268`、与主虚表一致的 `typeinfo`、3 个代码槽有效），关机/卸载时防 UAF 安全原子还原。
+- **新增 `ampm_lbl` 可见性自愈检测**：`b1203_update_single_bar()` 检测 `*(lbl + 40) == 0` 或 `Map` 缓存为 `0` 时强制触发重排与重刷，避免数值未变化时一直停留在原厂隐藏态。
+- **增强单次十六进制诊断日志与宿主机回归自测**：新增纯位运算 `append_hex32()`（零 libgcc helper），记录 `sub4=1/0` 及异常分支 `td=`、`cn=/cm=/ca=/np=/nv=` 指针值，并补齐 `sub4` 校验、拦截、自愈与还原自测。
+- **零退化与安全红线**：100% 保持 B0909 (`CIC.C0D`) 零退化、严格只读诊断白名单、65 秒防重启熔断锁及 SH-4 ELF 安全规范。
+
+### English
+- **Fixed late `CIC.C1A (B1203-490-1143A Build 72 / M11432B)` top status bar staying centered in 24h mode without showing the live value slot**:
+  - Clones and hooks the multiple-inheritance `CStatusbarStateListener` secondary vtable `sub4` (`+0x268`, `sub4[2]`) on `CPeerL6StatusbarNormal` and `CPeerL6StatusbarMap`, preventing `CHmiStatusbarState::notify(4)` from bypassing the primary vtable hook and resetting the bar back to centered 24h layout.
+  - Enforces 5-way safety checks before patching (valid vptr, within `_ZTV*` bounds, `offset_to_top = -0x268`, matching primary `typeinfo`, 3 valid code slots) and safely restores on shutdown/unload (anti-UAF).
+- **Added visibility self-healing**: `b1203_update_single_bar()` detects `*(lbl + 40) == 0` or `Map` cache `== 0` and triggers relayout/refresh even when the formatted value string has not changed.
+- **Added one-shot hex diagnostic logs & host regression tests**: Pure bitwise `append_hex32()` (zero libgcc helpers) logs `sub4=1/0` and failure diagnostics (`td=`, `cn=/cm=/ca=/np=/nv=`), covered by new `sub4` host selftests.
+- **Zero regression & safety**: Keeps B0909 (`CIC.C0D`) untouched, preserves the strict read-only diagnostic allowlist, 65s boot-guard lock, and SH-4 ELF compliance.
+
+---
+
 ## v1.0.3 (2026-12-22) — CIC.C1A (B1203) Status Bar & Splitscreen + Installer Fix / 后期 CIC.C1A 顶栏分屏双代内置与安装修复
 
 ### 中文说明

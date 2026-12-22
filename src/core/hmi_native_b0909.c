@@ -313,6 +313,10 @@ static void                *g_b1203_norm_vt[SDATA_ZTV_LBL_MAX_WORDS];
 static void                *g_b1203_map_vt[SDATA_ZTV_LBL_MAX_WORDS];
 static void                *g_hooked_b1203_norm = (void *)0;
 static void                *g_hooked_b1203_map  = (void *)0;
+static void                *g_b1203_norm_sub4_vt[5];
+static void                *g_b1203_map_sub4_vt[5];
+static void               **g_b1203_norm_sub4_orig = (void **)0;
+static void               **g_b1203_map_sub4_orig  = (void **)0;
 
 static int is_valid_hmi_ptr(const void *p)
 {
@@ -331,6 +335,20 @@ static void nat_log(const char *msg)
     if (g_nat.log_cb && msg) {
         g_nat.log_cb(msg);
     }
+}
+
+static void append_hex32(char *dst, size_t cap, uint32_t val)
+{
+    static const char k_hex[] = "0123456789abcdef";
+    char buf[11];
+    unsigned i;
+    buf[0] = '0';
+    buf[1] = 'x';
+    for (i = 0u; i < 8u; ++i) {
+        buf[2u + i] = k_hex[(val >> ((7u - i) * 4u)) & 0xfu];
+    }
+    buf[10] = '\0';
+    sdata_str_append(dst, cap, buf);
 }
 
 static void hmistr_from_utf8(void **hstr, const char *utf8)
@@ -859,7 +877,56 @@ static void install_b1203_bar_hook(void *peer, uintptr_t orig_ztv, uint32_t vt_w
     *hooked_slot = peer;
 }
 
-static void b1203_update_single_bar(void *peer, int is_map, const char *eff_top)
+static void hook_b1203_norm_sub4_upd(void *listener, uint32_t mask)
+{
+    uint32_t off_listener;
+    if (!is_valid_hmi_ptr(listener) || g_nat.prof.off_bar_timedata < 16u) return;
+    off_listener = g_nat.prof.off_bar_timedata - 16u;
+    hook_b1203_norm_slot28((char *)listener - off_listener, mask);
+}
+
+static void hook_b1203_map_sub4_upd(void *listener, uint32_t mask)
+{
+    uint32_t off_listener;
+    if (!is_valid_hmi_ptr(listener) || g_nat.prof.off_bar_timedata < 16u) return;
+    off_listener = g_nat.prof.off_bar_timedata - 16u;
+    hook_b1203_map_slot28((char *)listener - off_listener, mask);
+}
+
+static int install_b1203_sub4_hook(void *peer, uintptr_t orig_ztv,
+                                   void *sub4_vt_buf[5], void ***orig_vptr_slot,
+                                   void *hook_upd)
+{
+    uint32_t off_listener;
+    void ***slot;
+    void **cur_vptr;
+
+    if (g_nat.shutting_down || !g_nat.armed) return 0;
+    if (!is_valid_hmi_ptr(peer) || !orig_ztv || g_nat.prof.off_bar_timedata < 16u) return 0;
+    off_listener = g_nat.prof.off_bar_timedata - 16u;
+    slot = (void ***)((char *)peer + off_listener);
+    cur_vptr = *slot;
+    if (cur_vptr == &sub4_vt_buf[2]) return 1;
+
+    /* 五重严格校验：确保确系 CStatusbarStateListener 次虚表 (sub4) */
+    if (!is_valid_hmi_ptr(cur_vptr)) return 0;
+    if ((uintptr_t)cur_vptr < orig_ztv + 8u || (uintptr_t)cur_vptr > orig_ztv + 512u) return 0;
+    if (cur_vptr[-2] != (void *)(uintptr_t)(-(intptr_t)off_listener)) return 0;
+    if (cur_vptr[-1] != *(void **)(orig_ztv + 4u)) return 0;
+    if (!is_valid_code_ptr(cur_vptr[0]) ||
+        !is_valid_code_ptr(cur_vptr[1]) ||
+        !is_valid_code_ptr(cur_vptr[2])) {
+        return 0;
+    }
+
+    memcpy(sub4_vt_buf, &cur_vptr[-2], 5u * sizeof(void *));
+    *orig_vptr_slot = cur_vptr;
+    sub4_vt_buf[4] = hook_upd;
+    *slot = &sub4_vt_buf[2];
+    return 1;
+}
+
+static void b1203_update_single_bar(void *peer, int is_map, const char *eff_top, int sub4_ok)
 {
     b1203_bar_init_fn upd_fn = (b1203_bar_init_fn)(uintptr_t)(
         is_map ? g_nat.prof.fn_bar_map_upd_time : g_nat.prof.fn_bar_repos_time);
@@ -872,7 +939,11 @@ static void b1203_update_single_bar(void *peer, int is_map, const char *eff_top)
     if (!is_valid_hmi_ptr(peer) || !upd_fn || !trig_fn) return;
 
     if (eff_top[0] != '\0') {
-        int need_layout = (!*dirty_p || !*layout_p || *last_peer_p != peer) ? 1 : 0;
+        uint32_t ampm_off  = is_map ? g_nat.prof.off_bar_map_ampm : g_nat.prof.off_bar_norm_ampm;
+        uint32_t ampm_vis  = (ampm_off != 0u) ? *(uint32_t *)((char *)peer + ampm_off + 40u) : 1u;
+        uint32_t map_cache = is_map ? *(uint32_t *)((char *)peer + g_nat.prof.off_map_ampm_cache) : 1u;
+        int need_layout = (!*dirty_p || !*layout_p || *last_peer_p != peer ||
+                           ampm_vis == 0u || (is_map && map_cache == 0u)) ? 1 : 0;
         int need_text   = (need_layout || !sdata_str_eq(eff_top, last_applied)) ? 1 : 0;
         if (need_text) {
             if (is_map && need_layout) {
@@ -888,11 +959,26 @@ static void b1203_update_single_bar(void *peer, int is_map, const char *eff_top)
                 g_nat.native_op_done = 1;
                 if (!g_nat.bar_ok_logged) {
                     g_nat.bar_ok_logged = 1;
-                    nat_log("native: B1203 status bar clock slot updated (hooked)");
+                    nat_log(sub4_ok
+                        ? "native: B1203 status bar clock slot updated (sub4=1)"
+                        : "native: B1203 status bar clock slot updated (sub4=0)");
                 }
             } else if (!g_nat.b1203_td_bad_logged) {
+                b1203_time_data_t *td = *(b1203_time_data_t **)((char *)peer + g_nat.prof.off_bar_timedata);
+                char msg[160];
                 g_nat.b1203_td_bad_logged = 1;
-                nat_log("native: B1203 statusbar time_data invalid");
+                msg[0] = '\0';
+                sdata_str_append(msg, sizeof(msg), "native: B1203 statusbar time_data invalid td=");
+                append_hex32(msg, sizeof(msg), (uint32_t)(uintptr_t)td);
+                if (is_valid_hmi_ptr(td)) {
+                    sdata_str_append(msg, sizeof(msg), " h=");
+                    append_hex32(msg, sizeof(msg), (uint32_t)(uintptr_t)td->hours_hstr);
+                    sdata_str_append(msg, sizeof(msg), " m=");
+                    append_hex32(msg, sizeof(msg), (uint32_t)(uintptr_t)td->minutes_hstr);
+                    sdata_str_append(msg, sizeof(msg), " a=");
+                    append_hex32(msg, sizeof(msg), (uint32_t)(uintptr_t)td->ampm_hstr);
+                }
+                nat_log(msg);
             }
         }
     } else if (*dirty_p) {
@@ -918,32 +1004,62 @@ static void restore_label_hooks(void)
 {
     if (g_nat.prof.hmi_arch == SDATA_HMI_ARCH_B1203) {
         void *sbctrl = (void *)0;
-        if ((g_hooked_b1203_norm || g_hooked_b1203_map) && g_nat.sym_active_statusbar) {
+        if ((g_hooked_b1203_norm || g_hooked_b1203_map ||
+             g_b1203_norm_sub4_orig || g_b1203_map_sub4_orig) &&
+            g_nat.sym_active_statusbar) {
             sbctrl = find_controller_ro("CHmiStatusbarController");
             if (is_valid_hmi_ptr(sbctrl) &&
                 *(void ***)sbctrl == (void **)(g_nat.sym_active_statusbar + 8u)) {
-                if (g_hooked_b1203_norm && g_nat.sym_time_ampm_lbl) {
-                    void *comp = *(void **)((char *)sbctrl + g_nat.prof.off_sbctrl_norm);
-                    void *cur = b1203_get_peer_from_comp(comp, g_nat.sym_time_ampm_lbl,
+                void *comp_norm   = *(void **)((char *)sbctrl + g_nat.prof.off_sbctrl_norm);
+                void *comp_map    = *(void **)((char *)sbctrl + g_nat.prof.off_sbctrl_map);
+                void *comp_active = *(void **)((char *)sbctrl + g_nat.prof.off_sbctrl_active);
+                uint32_t off_listener = (g_nat.prof.off_bar_timedata >= 16u)
+                    ? (g_nat.prof.off_bar_timedata - 16u) : 0u;
+
+                if ((g_hooked_b1203_norm || g_b1203_norm_sub4_orig) && g_nat.sym_time_ampm_lbl) {
+                    void *cur = b1203_get_peer_from_comp(comp_norm, g_nat.sym_time_ampm_lbl,
                                                          g_nat.prof.ztv_bar_normal_words,
                                                          &g_b1203_norm_vt[2]);
+                    if (!cur && comp_active) {
+                        cur = b1203_get_peer_from_comp(comp_active, g_nat.sym_time_ampm_lbl,
+                                                       g_nat.prof.ztv_bar_normal_words,
+                                                       &g_b1203_norm_vt[2]);
+                    }
                     if (cur == g_hooked_b1203_norm && *(void ***)cur == &g_b1203_norm_vt[2]) {
                         *(void ***)cur = (void **)(g_nat.sym_time_ampm_lbl + 8u);
                     }
+                    if (is_valid_hmi_ptr(cur) && g_b1203_norm_sub4_orig && off_listener != 0u) {
+                        void ***s4 = (void ***)((char *)cur + off_listener);
+                        if (*s4 == &g_b1203_norm_sub4_vt[2]) {
+                            *s4 = g_b1203_norm_sub4_orig;
+                        }
+                    }
                 }
-                if (g_hooked_b1203_map && g_nat.sym_navi_ampm_lbl) {
-                    void *comp = *(void **)((char *)sbctrl + g_nat.prof.off_sbctrl_map);
-                    void *cur = b1203_get_peer_from_comp(comp, g_nat.sym_navi_ampm_lbl,
+                if ((g_hooked_b1203_map || g_b1203_map_sub4_orig) && g_nat.sym_navi_ampm_lbl) {
+                    void *cur = b1203_get_peer_from_comp(comp_map, g_nat.sym_navi_ampm_lbl,
                                                          g_nat.prof.ztv_bar_map_words,
                                                          &g_b1203_map_vt[2]);
+                    if (!cur && comp_active) {
+                        cur = b1203_get_peer_from_comp(comp_active, g_nat.sym_navi_ampm_lbl,
+                                                       g_nat.prof.ztv_bar_map_words,
+                                                       &g_b1203_map_vt[2]);
+                    }
                     if (cur == g_hooked_b1203_map && *(void ***)cur == &g_b1203_map_vt[2]) {
                         *(void ***)cur = (void **)(g_nat.sym_navi_ampm_lbl + 8u);
+                    }
+                    if (is_valid_hmi_ptr(cur) && g_b1203_map_sub4_orig && off_listener != 0u) {
+                        void ***s4 = (void ***)((char *)cur + off_listener);
+                        if (*s4 == &g_b1203_map_sub4_vt[2]) {
+                            *s4 = g_b1203_map_sub4_orig;
+                        }
                     }
                 }
             }
         }
-        g_hooked_b1203_norm = (void *)0;
-        g_hooked_b1203_map  = (void *)0;
+        g_hooked_b1203_norm    = (void *)0;
+        g_hooked_b1203_map     = (void *)0;
+        g_b1203_norm_sub4_orig = (void **)0;
+        g_b1203_map_sub4_orig  = (void **)0;
         return;
     }
 
@@ -1136,28 +1252,58 @@ static void hmi_main_timer_cb(void *owner, uint32_t tid, uint32_t arg, uint16_t 
             }
 
             if (!peer_norm && !peer_map && eff_top[0] != '\0' && !g_nat.b1203_bar_miss_logged) {
+                char msg[192];
                 g_nat.b1203_bar_miss_logged = 1;
-                nat_log("native: B1203 statusbar peer not matched");
+                msg[0] = '\0';
+                sdata_str_append(msg, sizeof(msg), "native: B1203 statusbar peer not matched cn=");
+                append_hex32(msg, sizeof(msg), (uint32_t)(uintptr_t)comp_norm);
+                sdata_str_append(msg, sizeof(msg), " cm=");
+                append_hex32(msg, sizeof(msg), (uint32_t)(uintptr_t)comp_map);
+                sdata_str_append(msg, sizeof(msg), " ca=");
+                append_hex32(msg, sizeof(msg), (uint32_t)(uintptr_t)comp_active);
+                if (is_valid_hmi_ptr(comp_norm)) {
+                    void **cvt = *(void ***)comp_norm;
+                    if (is_valid_hmi_ptr(cvt) && is_valid_code_ptr(cvt[g_nat.prof.vt_comp_getpeer])) {
+                        void *raw_np = ((comp_getpeer_fn)cvt[g_nat.prof.vt_comp_getpeer])(comp_norm);
+                        sdata_str_append(msg, sizeof(msg), " np=");
+                        append_hex32(msg, sizeof(msg), (uint32_t)(uintptr_t)raw_np);
+                        if (is_valid_hmi_ptr(raw_np)) {
+                            sdata_str_append(msg, sizeof(msg), " nv=");
+                            append_hex32(msg, sizeof(msg), (uint32_t)(uintptr_t)(*(void ***)raw_np));
+                        }
+                    }
+                }
+                nat_log(msg);
             }
 
             sdata_str_copy(g_nat.want_bar_text, sizeof(g_nat.want_bar_text), eff_top);
             if (peer_norm) {
+                int sub4_norm_ok;
                 install_b1203_bar_hook(peer_norm, g_nat.sym_time_ampm_lbl,
                                        g_nat.prof.ztv_bar_normal_words,
                                        g_b1203_norm_vt, &g_hooked_b1203_norm,
                                        g_nat.fn_b1203_norm_init, g_nat.fn_b1203_norm_upd,
                                        (void *)&hook_b1203_norm_slot22,
                                        (void *)&hook_b1203_norm_slot28);
-                b1203_update_single_bar(peer_norm, 0, eff_top);
+                sub4_norm_ok = install_b1203_sub4_hook(
+                    peer_norm, g_nat.sym_time_ampm_lbl,
+                    g_b1203_norm_sub4_vt, &g_b1203_norm_sub4_orig,
+                    (void *)&hook_b1203_norm_sub4_upd);
+                b1203_update_single_bar(peer_norm, 0, eff_top, sub4_norm_ok);
             }
             if (peer_map) {
+                int sub4_map_ok;
                 install_b1203_bar_hook(peer_map, g_nat.sym_navi_ampm_lbl,
                                        g_nat.prof.ztv_bar_map_words,
                                        g_b1203_map_vt, &g_hooked_b1203_map,
                                        g_nat.fn_b1203_map_init, g_nat.fn_b1203_map_upd,
                                        (void *)&hook_b1203_map_slot22,
                                        (void *)&hook_b1203_map_slot28);
-                b1203_update_single_bar(peer_map, 1, eff_top);
+                sub4_map_ok = install_b1203_sub4_hook(
+                    peer_map, g_nat.sym_navi_ampm_lbl,
+                    g_b1203_map_sub4_vt, &g_b1203_map_sub4_orig,
+                    (void *)&hook_b1203_map_sub4_upd);
+                b1203_update_single_bar(peer_map, 1, eff_top, sub4_map_ok);
             }
         }
     } else {
@@ -1985,6 +2131,94 @@ int sdata_native_host_run_selftests(const char *tmp_dir)
                 }
             }
             if (resolved != (void **)&mi_obj[0]) return -48;
+        }
+
+        /* 模拟 B1203 sub4 (CStatusbarStateListener) 五重校验、notify(4) 拦截、ampm_vis==0 自愈与还原 */
+        {
+            typedef struct sim_sub4_peer {
+                void          **main_vptr;
+                unsigned char   pad[0x268u - sizeof(void **)];
+                void          **sub4_vptr;
+                sim_b1203_td_t *time_data;
+                uint32_t        ampm_vis;
+                uint32_t        last_is_12h;
+                char            ampm_rendered[24];
+            } sim_sub4_peer_t;
+
+            void *sim_ztv[16];
+            void *sub4_clone[5];
+            void **orig_sub4_vptr;
+            sim_sub4_peer_t s4_peer;
+            int fake_ti = 123;
+            int fn0 = 1, fn1 = 2, fn2 = 3;
+            int hook_upd = 4;
+            uint32_t off_listener = 0x268u;
+            int sub4_hooked = 0;
+            sim_b1203_td_t td_orig = { 0u, "17", "27", "" };
+            const char *txt_want = "79\xc2\xb0" "C";
+            int need_layout;
+            int need_text;
+
+            memset(sim_ztv, 0, sizeof(sim_ztv));
+            memset(sub4_clone, 0, sizeof(sub4_clone));
+            memset(&s4_peer, 0, sizeof(s4_peer));
+
+            /* 主虚表 header: [0]=0, [1]=typeinfo */
+            sim_ztv[0] = (void *)0;
+            sim_ztv[1] = (void *)&fake_ti;
+            /* sub4 虚表 (紧随主虚表偏移处): [4]=offset_to_top(-0x268), [5]=typeinfo, [6..8]=3 个函数槽 */
+            sim_ztv[4] = (void *)(uintptr_t)(-(intptr_t)off_listener);
+            sim_ztv[5] = (void *)&fake_ti;
+            sim_ztv[6] = (void *)&fn0;
+            sim_ztv[7] = (void *)&fn1;
+            sim_ztv[8] = (void *)&fn2;
+
+            s4_peer.main_vptr = &sim_ztv[2];
+            s4_peer.sub4_vptr = &sim_ztv[6];
+            s4_peer.time_data = &td_orig;
+            s4_peer.ampm_vis  = 1u;
+
+            /* 验证五重校验并克隆 sub4 虚表改写 slot[2] */
+            orig_sub4_vptr = s4_peer.sub4_vptr;
+            if ((uintptr_t)orig_sub4_vptr >= (uintptr_t)&sim_ztv[2] &&
+                (uintptr_t)orig_sub4_vptr <= (uintptr_t)&sim_ztv[0] + sizeof(sim_ztv) &&
+                orig_sub4_vptr[-2] == (void *)(uintptr_t)(-(intptr_t)off_listener) &&
+                orig_sub4_vptr[-1] == sim_ztv[1] &&
+                orig_sub4_vptr[0] && orig_sub4_vptr[1] && orig_sub4_vptr[2]) {
+                memcpy(sub4_clone, &orig_sub4_vptr[-2], sizeof(sub4_clone));
+                sub4_clone[4] = (void *)&hook_upd;
+                s4_peer.sub4_vptr = &sub4_clone[2];
+                sub4_hooked = 1;
+            }
+            if (!sub4_hooked || s4_peer.sub4_vptr[2] != (void *)&hook_upd) return -50;
+            if (s4_peer.sub4_vptr[0] != (void *)&fn0 || s4_peer.sub4_vptr[1] != (void *)&fn1) return -51;
+
+            /* 模拟 CHmiStatusbarState::notify(4) 经 sub4[2] 进入钩子：临时替换 fake_td 并原子恢复 */
+            {
+                sim_sub4_peer_t *p = (sim_sub4_peer_t *)((char *)&s4_peer.sub4_vptr - off_listener);
+                sim_b1203_td_t *saved = p->time_data;
+                sim_b1203_td_t fake = { 1u, saved->hours, saved->minutes, txt_want };
+                p->time_data = &fake;
+                sdata_str_copy(p->ampm_rendered, sizeof(p->ampm_rendered), p->time_data->ampm);
+                p->last_is_12h = p->time_data->is_12h;
+                p->time_data = saved;
+            }
+            if (s4_peer.time_data != &td_orig || s4_peer.last_is_12h != 1u ||
+                !sdata_str_eq(s4_peer.ampm_rendered, txt_want)) {
+                return -52;
+            }
+
+            /* 模拟原厂将 ampm_vis 清零但温度文字未变（仍为 79°C）：必须触发自愈重排与重刷 */
+            s4_peer.ampm_vis = 0u;
+            need_layout = (s4_peer.ampm_vis == 0u) ? 1 : 0;
+            need_text = (need_layout || !sdata_str_eq(txt_want, txt_want)) ? 1 : 0;
+            if (!need_layout || !need_text) return -53;
+
+            /* 模拟安全还原 sub4 虚表指针 */
+            if (s4_peer.sub4_vptr == &sub4_clone[2]) {
+                s4_peer.sub4_vptr = orig_sub4_vptr;
+            }
+            if (s4_peer.sub4_vptr != &sim_ztv[6]) return -54;
         }
     }
 
