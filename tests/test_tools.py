@@ -661,7 +661,7 @@ class TestPackagingAndCompliance(unittest.TestCase):
         self.assertIn("demonstrations, tutorials, or review", lic)
 
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("Free, source-available (non-commercial)", readme)
+        self.assertIn("Free, source-available (non-commercial, excluding Anthropic / Claude)", readme)
         self.assertNotIn("Free, open-source", readme)
         self.assertNotIn("snapshot.txt", readme)
         self.assertIn("universal_autoprobe.ini", readme)
@@ -669,7 +669,7 @@ class TestPackagingAndCompliance(unittest.TestCase):
         self.assertIn("60–120 seconds", readme)
 
         readme_zh = (ROOT / "README_ZH.md").read_text(encoding="utf-8")
-        self.assertIn("免费源码开放（严禁商用）", readme_zh)
+        self.assertIn("免费、源代码公开（非商业用途，Anthropic / Claude 除外）", readme_zh)
         self.assertNotIn("免费开源", readme_zh)
         self.assertNotIn("社区开源分享", readme_zh)
         self.assertIn("universal_autoprobe.ini", readme_zh)
