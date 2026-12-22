@@ -3,7 +3,12 @@
 > **Free, source-available (non-commercial), strictly read-only native live telemetry plugin for BMW CIC head units (E-series & F-series).**  
 > No external OBD dongle, no phone mirroring, no permanent USB stick required — runs natively inside `HmiMain` and coexists cleanly with `bmw-cic-mmi` CarPlay.
 
-[简体中文文档 (Chinese)](README_ZH.md) · [Contributing Guide](CONTRIBUTING.md) · [License: MITNC-NC-1.0](LICENSE)
+> **Start here:**
+> - **For Car Owners (Super Easy Beginner Guide)**: [`HUMAN_GUIDE.md`](HUMAN_GUIDE.md) · [中文超简单说明书](HUMAN_GUIDE_ZH.md)
+> - **For AI Agents & Developers (Architecture, Invariants & Playbooks)**: [`AI_GUIDE.md`](AI_GUIDE.md)
+> - **Prebuilt Downloads**: Grab `BMW-CIC-SportData-Install.zip`, `BMW-CIC-SportData-Uninstall.zip`, `BMW-CIC-Dump-HmiMain-USB.zip`, and `BMW-CIC-RemoteHMI-Helper.exe` from the **Releases** page.
+
+[简体中文文档 (Chinese)](README_ZH.md) · [Beginner Guide](HUMAN_GUIDE.md) · [AI Guide](AI_GUIDE.md) · [Contributing Guide](CONTRIBUTING.md) · [License: MITNC-NC-1.0](LICENSE)
 
 ---
 

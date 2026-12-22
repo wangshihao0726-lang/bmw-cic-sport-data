@@ -1,0 +1,159 @@
+# BMW CIC Sport Data — Super Easy Beginner Guide
+
+> **What this does in one sentence:**  
+> It puts **5 hidden live car numbers** — **Coolant Temp, Oil Temp, Engine RPM, Battery Voltage, and Exact Fuel Level (+ stock range)** — straight onto your factory BMW CIC screen!  
+> **No** OBD Bluetooth dongle, **no** phone mirroring, **no** permanent USB stick — unplug the USB drive when you're done and keep your USB port free for CarPlay.
+
+Looking for the technical docs? → [English Technical README](README.md) · [中文超简单说明书](HUMAN_GUIDE_ZH.md) · [AI Developer Guide](AI_GUIDE.md)
+
+---
+
+## 1. Check 3 Quick Things First (30 Seconds)
+
+### ① Do I have a BMW **CIC** head unit?
+
+Look at your dashboard:
+- **Wide screen** with a vertical grey menu on the left side when booted.
+- **7 buttons** around the iDrive knob: `MENU`, `CD`, `RADIO`, `TEL`, `NAV`, `BACK`, `OPTION`.
+- Usually **2009–2014** models (e.g., late E90/E92/E93, late E60, E70/E71, early F01/F10/F25).
+
+### ② Will this break or brick my car?
+
+**No!** It has **4 built-in safety shields**:
+
+1. **Read-only only**: Like looking through glass at your gauges — it **only reads** numbers and **never writes** to your engine computer, never clears fault codes, and never flashes anything.
+2. **Never modifies BMW's `HmiMain`**: The factory head unit program stays 100% untouched. This plugin lives safely inside the standard `Plugins/` folder.
+3. **65-second anti-bootloop fuse**: The status-bar and splitscreen features only mark themselves "safe" after running smoothly for **65 seconds** (crossing a full minute clock tick). If anything ever crashes twice in a row on boot, the next startup automatically switches to **Safe Mode** (main page only) — **zero chance of an endless reboot loop**.
+4. **15-second clean uninstall**: A separate uninstall USB package removes everything cleanly without touching CarPlay or BMW files.
+
+### ③ The one prerequisite: `REMOTE_HMI = aktiv`
+
+Think of this as **unlocking a little door so the head unit allows plugins to load**.
+
+- **Already installed `bmw-cic-mmi` CarPlay?** That door is **already open**! Jump straight to **Section 2**.
+- **Haven't enabled it yet?**
+  - **E-series BMW**: Use a **K+DCAN cable** (for **post-03/2007 cars**, flip the switch to **disconnect pins 7 & 8**) plus the optional Windows helper `BMW-CIC-RemoteHMI-Helper.exe` in **Releases** (see [helper guide](tools/win_remote_hmi_helper/README.md)).
+  - **F-series BMW**: K+DCAN cannot code F-series `HU_CIC`. Use an **ENET cable + BimmerCode or E-Sys** to set `REMOTE_HMI = aktiv`.
+
+---
+
+## 2. Prepare a FAT32 USB Drive
+
+Grab a regular USB stick (**8 GB – 32 GB** works best; back up anything important because formatting wipes it) and format it as **FAT32** (NOT NTFS and NOT exFAT!):
+
+- **Windows**: Open *This PC* → right-click the USB drive → **Format...** → choose **FAT32** → **Start**.
+- **Mac**: Open **Disk Utility** (`Cmd + Space`, type *Disk Utility*) → select your USB drive on the left → click **Erase** → choose **MS-DOS (FAT)** (Scheme: *Master Boot Record*) → **Erase**.
+
+---
+
+## 3. Install in 6 Super Easy Steps
+
+### Step 1: Download and **unzip directly onto the USB root**
+
+Open **Releases** on the right side of this GitHub page and download **`BMW-CIC-SportData-Install.zip`**.  
+Unzip it, and copy **everything inside** straight to the **top level (root)** of your USB drive:
+
+```text
+✅ RIGHT (you see copie_scr.sh and SDATA as soon as you open the USB):
+USB_ROOT/
+├── copie_scr.sh
+├── SDATA/
+├── OPTIONAL_HMI_PROFILES/
+├── README.txt
+└── LICENSE
+
+❌ WRONG #1 (do NOT wrap them in an extra folder):
+USB_ROOT/
+└── BMW-CIC-SportData-Install/
+    ├── copie_scr.sh
+    └── SDATA/
+
+❌ WRONG #2 (do NOT copy the .zip file without unzipping):
+USB_ROOT/
+└── BMW-CIC-SportData-Install.zip
+```
+
+### Step 2: Turn ignition ON and wait for the main menu
+
+Wait until your BMW screen has **completely finished booting** to the normal main menu before plugging anything in.
+
+### Step 3: Plug into the **GLOVEBOX** USB port
+
+> **Very important!** Use the USB port **inside the passenger glovebox** — **NOT** the USB port in the center armrest!
+
+### Step 4: Wait 20 seconds, then unplug
+
+Nothing scary pops up on screen — that's normal.  
+Wait calmly for **20 seconds** (if your USB stick has a blinking light, wait **5 seconds after it stops blinking**), then pull it out.
+
+- *Optional check*: Plug the USB back into your computer. You should see a tiny file called **`DONE`** containing **`OK`**.
+
+### Step 5: Reboot the head unit
+
+Press and **hold the audio volume knob for about 25 seconds** until the screen goes black, then let go. Wait for the BMW logo to boot back up.
+
+### Step 6: Enjoy!
+
+Go to: **Vehicle Information → Sport Data**.  
+All 5 live numbers are ready to go!
+
+---
+
+## 4. What Each Button Does
+
+| Metric | What it means | Typical warm-engine range |
+|---|---|---|
+| **Coolant Temp** | Engine coolant temperature | ~`85–108°C` (N52 often `95–105°C`) |
+| **Oil Temp** | Engine oil temperature | ~`85–115°C` |
+| **RPM** | Engine revolutions per minute | Idle ~`600–800 rpm` |
+| **Voltage** | Battery / alternator voltage | Running ~`13.8–14.8 V`, ignition ON ~`11.8–12.6 V` |
+| **Fuel** | Exact remaining fuel + stock range | To `0.1 L`, with OEM `km` range in parentheses |
+
+- **Status Bar (Top Slot)**: Pick **1 of 6** options (Off / Coolant / Oil / RPM / Voltage / Fuel) to display right next to the clock, flicker-free.
+- **Right Splitscreen**: Turn it ON, then select **Splitscreen content → Sport Data** on the right side of the screen so you can watch temperatures while navigating.
+- **Language / 界面语言**: One-click switch between **English** and **简体中文** (saved automatically).
+- **CarPlay**: Fully compatible — when CarPlay is active, this plugin politely steps aside from the top bar.
+
+---
+
+## 5. Missing the Status Bar / Splitscreen on Your Firmware?
+
+Don't worry — **that's the safety guard protecting you!**  
+Right now, **B0909 (`CIC.C0D`)** has the status-bar and splitscreen profile built in. On other firmware builds (e.g., C08 / C0A / C10 / C13 / C16 / C1A), the **main page still works 100%**, and the two extra UI hooks stay safely off until you generate a matching profile:
+
+1. Download **`BMW-CIC-Dump-HmiMain-USB.zip`** from Releases and unzip it to a FAT32 USB drive with **at least 200 MB free**.
+2. Plug it into the **glovebox USB port** and wait until the LED stops blinking:
+   - Newer CIC builds copy `HmiMain` in **~15–30 seconds**.
+   - Early CIC builds automatically fall back to dumping the 128 MB `fs0.img` (**~1–2 minutes** — do **not** unplug early!).
+   - Confirm `DONE` contains `OK` on your PC.
+3. Run:
+   ```bash
+   python3 tools/gen_hmi_profile.py CIC_HMIMAIN_DUMP/HmiMain -o hmi_profile.ini
+   # or if fs0.img was exported:
+   python3 tools/gen_hmi_profile.py CIC_HMIMAIN_DUMP/fs0.img -o hmi_profile.ini
+   ```
+   Copy `hmi_profile.ini` into `SDATA/` on your installer USB and run the install again. Feel free to open a PR to share it with other owners!
+
+---
+
+## 6. Clean Uninstall (15 Seconds)
+
+1. Download **`BMW-CIC-SportData-Uninstall.zip`** from Releases.
+2. Unzip it to the **root** of a FAT32 USB drive (you should see `copie_scr.sh` and `SDATA_UNINSTALL/`).
+3. With CIC booted, plug into the **glovebox USB port**, wait **15–20 seconds**, unplug.
+4. Hold the volume knob for **25 seconds** to reboot.
+
+CarPlay and all stock BMW files stay completely untouched.
+
+---
+
+## 7. Quick Troubleshooting FAQ
+
+- **I don't see "Sport Data" after rebooting.**  
+  Check 3 things: (1) Are `copie_scr.sh` and `SDATA/` directly at the USB root (no extra folder, not zipped)? (2) Does `DONE` on the USB say `OK`? (3) Is `REMOTE_HMI = aktiv` coded on your CIC?
+- **All 5 numbers show `--`.**  
+  Right after boot, the head unit's internal bus takes **~35–45 seconds** to wake up — wait a moment. Some engine values only appear when the engine is actually running. Occasional bus hiccups self-recover automatically within **15 seconds**.
+- **Want to use a specific engine template (N55 / N20 / S65 / N63 / Diesel)?**  
+  The default built-in autoprobe works for most cars automatically. To force a template from `profiles/pid_maps/`, run the uninstaller first, copy your chosen `.ini` to `SDATA/pid_map.ini` on the installer USB, and reinstall.
+- **Is it free?**  
+  **100% free for personal car owners!** Selling USB drives or charging installation/activation fees is strictly forbidden under [LICENSE](LICENSE) (`MITNC-NC-1.0` — non-commercial, Anthropic/Claude excluded).

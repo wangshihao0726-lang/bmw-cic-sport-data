@@ -3,7 +3,12 @@
 > **免费源码开放（严禁商用）、严格只读的全系宝马 CIC 原生实时性能数据插件（兼容 E 系与 F 系 CIC）。**  
 > 无需外接 OBD 盒子、无需手机投屏、无需常驻 U 盘——直接原生运行于 `HmiMain` 内部，与 `bmw-cic-mmi` CarPlay 零冲突共存。
 
-[English README](README.md) · [贡献指南](CONTRIBUTING.md) · [许可证：MITNC-NC-1.0](LICENSE)
+> **快速分流导航（点对应入口直接看）：**
+> - **新手车主看这里（小学生都能看懂的保姆级安装说明书）**：[`HUMAN_GUIDE_ZH.md`](HUMAN_GUIDE_ZH.md)（英文版：[`HUMAN_GUIDE.md`](HUMAN_GUIDE.md)）
+> - **AI / 开发者看这里（高密度架构、红线与扩展手册）**：[`AI_GUIDE.md`](AI_GUIDE.md)
+> - **直接下载安装包 / 卸载包 / 辅助工具**：前往仓库右侧 **Releases** 页面下载 `BMW-CIC-SportData-Install.zip`、`BMW-CIC-SportData-Uninstall.zip`、`BMW-CIC-Dump-HmiMain-USB.zip`、`BMW-CIC-RemoteHMI-Helper.exe`
+
+[English README](README.md) · [超简单说明书](HUMAN_GUIDE_ZH.md) · [AI 指南](AI_GUIDE.md) · [贡献指南](CONTRIBUTING.md) · [许可证：MITNC-NC-1.0](LICENSE)
 
 ---
 
