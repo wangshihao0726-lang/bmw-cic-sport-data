@@ -1,6 +1,6 @@
 # BMW CIC Sport Data
 
-> **Free, source-available (non-commercial), strictly read-only native live telemetry plugin for BMW CIC head units (E-series & F-series).**  
+> **Free, source-available (non-commercial) — no Anthropic / Claude — strictly read-only native live telemetry plugin for BMW CIC head units (E-series & F-series).**  
 > No external OBD dongle, no phone mirroring, no permanent USB stick required — runs natively inside `HmiMain` and coexists cleanly with `bmw-cic-mmi` CarPlay.
 
 > **Start here:**
