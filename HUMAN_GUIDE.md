@@ -16,7 +16,7 @@ Look at your dashboard:
 - **Wide screen** with a vertical grey menu on the left side when booted.
 - **7 buttons** around the iDrive knob: `MENU`, `CD`, `RADIO`, `TEL`, `NAV`, `BACK`, `OPTION`.
 - Usually **2009–2014** models (e.g., late E90/E92/E93, late E60, E70/E71, early F01/F10/F25).
-- **Currently tested vehicles**: **E92 330i (N52)**, **E82 1M (N54, `M11432B`)**, **E89 Z4 28i (N20)**, **E84 X1 (N20)**, and **E9x LCI / upgraded `M11432B` CIC**; other E-series & F-series CIC head units are supported out of the box (main page safe mode).
+- **Currently tested vehicles**: **E92 330i (N52)**, **E82 1M (N54, `M11432B`)**, **E89 Z4 28i (N20 — all 5 gauges & splitscreen real-car verified)**, **E84 X1 (N20)**, and **E9x LCI / upgraded `M11432B` CIC**; other E-series & F-series CIC head units are supported out of the box (main page safe mode).
 
 ### ② Will this break or brick my car?
 

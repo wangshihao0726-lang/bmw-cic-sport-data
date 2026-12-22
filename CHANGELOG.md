@@ -9,6 +9,7 @@
 - **新增 `ampm_lbl` 可见性自愈检测**：`b1203_update_single_bar()` 检测 `*(lbl + 40) == 0` 或 `Map` 缓存为 `0` 时强制触发重排与重刷，避免数值未变化时一直停留在原厂隐藏态。
 - **增强单次十六进制诊断日志与宿主机回归自测**：新增纯位运算 `append_hex32()`（零 libgcc helper），记录 `sub4=1/0` 及异常分支 `td=`、`cn=/cm=/ca=/np=/nv=` 指针值，并补齐 `sub4` 校验、拦截、自愈与还原自测。
 - **零退化与安全红线**：100% 保持 B0909 (`CIC.C0D`) 零退化、严格只读诊断白名单、65 秒防重启熔断锁及 SH-4 ELF 安全规范。
+- **实车验证更新**：**E89 Z4 28i（N20 / Bosch `MEVD17.2.4` / CIC.C1A）** 经实车验证，全部 5 项实时数据（水温/机油/转速/电压/油量）与右侧分屏均完美运行。
 
 ### English
 - **Fixed late `CIC.C1A (B1203-490-1143A Build 72 / M11432B)` top status bar staying centered in 24h mode without showing the live value slot**:
@@ -17,6 +18,7 @@
 - **Added visibility self-healing**: `b1203_update_single_bar()` detects `*(lbl + 40) == 0` or `Map` cache `== 0` and triggers relayout/refresh even when the formatted value string has not changed.
 - **Added one-shot hex diagnostic logs & host regression tests**: Pure bitwise `append_hex32()` (zero libgcc helpers) logs `sub4=1/0` and failure diagnostics (`td=`, `cn=/cm=/ca=/np=/nv=`), covered by new `sub4` host selftests.
 - **Zero regression & safety**: Keeps B0909 (`CIC.C0D`) untouched, preserves the strict read-only diagnostic allowlist, 65s boot-guard lock, and SH-4 ELF compliance.
+- **Real-car verification update**: **E89 Z4 28i (N20 / Bosch `MEVD17.2.4` / CIC.C1A)** real-car verified with all 5 live telemetry channels (coolant/oil/RPM/voltage/fuel) and right splitscreen working perfectly.
 
 ---
 

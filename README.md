@@ -55,7 +55,7 @@ HmiMain (SH-4 QNX 6.3.2)
 | Firmware | Main Page + Live Bus | Status Bar + Splitscreen | Status |
 |---|---|---|---|
 | **CIC.C0D (`B0909-500-0920E Build 84`)** | Yes | Yes (built-in profile) | **Real-car verified (E92 330i N52 — full features)** |
-| **CIC.C1A (`B1203-490-1143A Build 72` / `M11432B`)** | Yes | Yes (built-in B1203 profile, `getPeer()` MI fix included) | **Main + split verified (E82 1M N54); main verified (E89 Z4 28i N20 / E84 X1 N20 / E9x LCI `M11432B`); bar fix pending quick re-check** |
+| **CIC.C1A (`B1203-490-1143A Build 72` / `M11432B`)** | Yes | Yes (built-in B1203 profile, `sub1`/`sub4` MI hooks included) | **Real-car verified: E89 Z4 28i N20 (all 5 telemetry items + right splitscreen working perfectly); E82 1M N54 (main + split verified); E84 X1 N20 / E9x LCI `M11432B` (main verified); `v1.0.4` `sub4` bar fix included** |
 | **Other CIC (C08 / C0A / C10 / C13 / C16)** | Yes | Safe downgrade until `hmi_profile.ini` is added | Supported via `tools/gen_hmi_profile.py` |
 
 ### Vehicle & Engine PID Templates (`profiles/pid_maps/`)
@@ -63,7 +63,7 @@ HmiMain (SH-4 QNX 6.3.2)
 | Engine / DME / DDE | Chassis Examples | Template | Verification |
 |---|---|---|---|
 | **N52 / N53 / N54 (`MSV80` / `MSD80` / `MSD81`)** | **E92 330i (N52)**, **E82 1M (N54)**, E90/E93, E60, E70 | `e9x_e60_e70_n52_n53_n54_msv80_msd80.ini` | **E92 N52 full verified**; **E82 1M (`M11432B`) main+split verified** |
-| **N55 / N20 / late N46 (`MEVD17.2` / `MEVD17.2.4` / `MEV17N46`)** | **E89 Z4 28i (N20)**, **E84 X1 (N20)**, E82/E9x LCI, F10, F25 | `e8x_e9x_f10_n55_n20_mevd172.ini` | **E89 N20 WT verified**; **E84 X1 load & `mtp03` verified**; Bosch vendor auto-detect & DIDs built in |
+| **N55 / N20 / late N46 (`MEVD17.2` / `MEVD17.2.4` / `MEV17N46`)** | **E89 Z4 28i (N20)**, **E84 X1 (N20)**, E82/E9x LCI, F10, F25 | `e8x_e9x_f10_n55_n20_mevd172.ini` | **E89 Z4 28i (N20 / `MEVD17.2.4`) real-car verified (all 5 telemetry items + right splitscreen working perfectly)**; **E84 X1 load & `mtp03` verified**; Bosch vendor auto-detect & DIDs built in |
 | **S65 / S85 (`MSS60` / `MSS65`)** | E9x M3, E60 M5, E63 M6 | `e9x_m3_e60_m5_s65_s85.ini` | Candidate (community verify) |
 | **N63 / S63 V8 (`MSD85` / `MEVD17.2.8`)** | E70/E71, F01, F10/F12 | `e70_f01_f10_n63_s63_v8.ini` | Candidate (community verify) |
 | **M57 / N47 / N57 Diesel (`DDE6` / `DDE7`)** | E60/E70/E9x/F10 | `diesel_m57_n47_n57_dde.ini` | Candidate (community verify) |
