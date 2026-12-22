@@ -8,7 +8,7 @@
 > - **AI / 开发者看这里（高密度架构、红线与扩展手册）**：[`AI_GUIDE.md`](AI_GUIDE.md)
 > - **直接下载安装包 / 卸载包 / 辅助工具**：前往仓库右侧 **Releases** 页面下载 `BMW-CIC-SportData-Install.zip`、`BMW-CIC-SportData-Uninstall.zip`、`BMW-CIC-Dump-HmiMain-USB.zip`、`BMW-CIC-RemoteHMI-Helper.exe`
 
-[English README](README.md) · [超简单说明书](HUMAN_GUIDE_ZH.md) · [AI 指南](AI_GUIDE.md) · [贡献指南](CONTRIBUTING.md) · [许可证：MITNC-NC-1.0](LICENSE)
+[English README](README.md) · [超简单说明书](HUMAN_GUIDE_ZH.md) · [AI 指南](AI_GUIDE.md) · [更新日志](CHANGELOG.md) · [贡献指南](CONTRIBUTING.md) · [许可证：MITNC-NC-1.0](LICENSE)
 
 ---
 
@@ -24,7 +24,7 @@
 - **顶栏零闪烁无缝刷新**：实例级克隆 `CGfxLabel` 虚表拦截原厂 `setTime` 清空槽位，支持 6 选 1 单选菜单（关闭 / 水温 / 机油 / 转速 / 电压 / 油量）。
 - **右侧分屏原生集成**：开启后将分屏菜单项（`cmdId=12`）改名为 `Sport Data`，采用左列大号纯数字 + 右列单位标签排版，彻底消除 `...` 截断。
 - **中英双语一键切换**：主页面内置「界面语言 / Language」按钮，实时切换并持久化至 `/mnt/hbdebug/sdata/lang.cfg`。
-- **CarPlay 无冲突共存**：自动扫描并避开 `Plugins/CPL` 及其它插件的 connector `<id>` 占用；CarPlay 激活（`/mnt/hbdebug/cpl/route.lock`）时自动礼让顶栏；安装与卸载绝不触碰 CarPlay 文件。
+- **CarPlay 无冲突共存**：采用 3 字母 `Plugins/SDP/` 目录与连接器 `<id>0</id>`（与 `wdijahah/bmw-cic-mmi` 的 `CPL`/`AAP` 在 C0D~C1A 全系一致）；CarPlay 激活（`/mnt/hbdebug/cpl/route.lock`）时自动礼让顶栏；安装与卸载绝不触碰 CarPlay 文件。
 
 ---
 
@@ -35,7 +35,8 @@
 | 固件版本 | 主页面 + 实时总线 | 顶栏显示 + 右侧分屏 | 状态 |
 |---|---|---|---|
 | **CIC.C0D（`B0909-500-0920E Build 84`）** | 支持 | 支持（内置 Profile） | **实车验收通过（E92 330i N52）** |
-| **其它 CIC（C08 / C0A / C10 / C13 / C16 / C1A）** | 支持 | 未提供 Profile 时自动安全降级 | 支持通过 `tools/gen_hmi_profile.py` 一键生成 |
+| **CIC.C1A（`M11432B`）** | 支持 | 安全降级（待补充 C1A Profile） | **主页面实车已点亮（E89，KOMBI 电压/油量正常）** |
+| **其它 CIC（C08 / C0A / C10 / C13 / C16）** | 支持 | 未提供 Profile 时自动安全降级 | 支持通过 `tools/gen_hmi_profile.py` 一键生成 |
 
 ### 车型与发动机模板（`profiles/pid_maps/`）
 

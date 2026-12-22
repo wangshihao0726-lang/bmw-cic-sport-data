@@ -507,6 +507,8 @@ typedef struct mock_shim_env {
     int             vt_match;
     int             sync_reenter_on_trigger;
     int             expose_setpos;
+    int             hide_global_op_new;
+    int             ecpp_dlopen_hits;
 
     int             sub_65_registered;
     bmw_delegate_t  focus_65_cb;
@@ -667,6 +669,10 @@ void *shim_mock_dlopen(const char *path, int mode)
 {
     (void)mode;
     if (!path) return (void *)0x1;
+    if (strcmp(path, "libecpp-ne.so.4") == 0) {
+        ++g_env.ecpp_dlopen_hits;
+        return (void *)0x3;
+    }
     if (g_env.core_load_fail) return NULL;
     return (void *)0x2;
 }
@@ -677,7 +683,13 @@ void *shim_mock_dlsym(void *handle, const char *sym)
         if (strcmp(sym, "sd_core_bind") == 0) return (void *)(uintptr_t)&mock_sd_core_bind;
         return NULL;
     }
-    if (strcmp(sym, "_Znwj") == 0) return (void *)(uintptr_t)&mock_op_new;
+    if (handle == (void *)0x3) {
+        if (strcmp(sym, "_Znwj") == 0) return (void *)(uintptr_t)&mock_op_new;
+        return NULL;
+    }
+    if (strcmp(sym, "_Znwj") == 0) {
+        return g_env.hide_global_op_new ? NULL : (void *)(uintptr_t)&mock_op_new;
+    }
     if (strcmp(sym, "_ZN3bmw9PluginApp5startEv") == 0) return (void *)(uintptr_t)&mock_vt_start;
     if (strcmp(sym, "_ZN3bmw9PluginApp8activateEv") == 0) return (void *)(uintptr_t)&mock_vt_act;
     if (strcmp(sym, "_ZN3bmw9PluginApp4initEv") == 0) return (void *)(uintptr_t)&mock_vt_init;
@@ -949,6 +961,17 @@ static void test_shim_p0_p1_regressions(const char *tmpdir)
         assert(parcel_read_i32(&mp, &out_v) == 0);
         assert(mp.u16_calls == 0);
     }
+    pluginAppInfo.destroy(app);
+
+    /* 5. C1A 兼容：全局作用域缺失 _Znwj 时自动回退 dlopen("libecpp-ne.so.4") */
+    reset_shim_env(tmpdir);
+    g_env.vt_match = 1;
+    g_env.core_exists = 0;
+    g_env.wait_ms = 1000u;
+    g_env.hide_global_op_new = 1;
+    app = pluginAppInfo.create(NULL, "SportData", NULL, NULL);
+    assert(app != NULL);
+    assert(g_env.ecpp_dlopen_hits == 1);
     pluginAppInfo.destroy(app);
 
     printf("[PASS] test_shim_p0_p1_regressions\n");

@@ -73,7 +73,7 @@ def _sandbox_install_script(raw_script: str, sb: Path) -> str:
     s = s.replace("/usr/Hmi/bin/HmiMain", str(sb / "usr" / "Hmi" / "bin" / "HmiMain"))
     s = s.replace("/etc/L6Version.txt", str(sb / "etc" / "L6Version.txt"))
     s = s.replace("/mnt/hbdata/.version", str(sb / "mnt" / "hbdata" / ".version"))
-    s = s.replace("/tmp/SDPlugin.manifest.inst", str(sb / "tmp" / "SDPlugin.manifest.inst"))
+    s = s.replace("/opt/bin/codingtool", str(sb / "bin" / "codingtool"))
     s = s.replace("/bin/sync", "sync")
     # Invoke our sandbox sleep stub explicitly (ksh93 has a builtin sleep that bypasses PATH)
     s = s.replace("sleep 1", f'"{sb / "bin" / "sleep"}" 1')
@@ -116,6 +116,7 @@ exit 1
 
     _write_exec(sb / "bin" / "sync", "#!/bin/sh\nexit 0\n")
     _write_exec(sb / "bin" / "sloginfo", "#!/bin/sh\necho 'mock slog'\n")
+    _write_exec(sb / "bin" / "codingtool", "#!/bin/sh\necho 'codingtool set gHMI fREMOTE_HMI vAKTIV # 0x1'\n")
     _write_exec(sb / "bin" / "sleep", f"#!/bin/sh\necho \"sleep $*\" >> \"{sb / 'sleep.log'}\"\nexit 0\n")
 
     if fail_cp_substr:
@@ -188,11 +189,11 @@ class TestKshScriptsAndSyntax(unittest.TestCase):
                 )
 
         # INSTALL_SH specifics
-        self.assertIn("print -r --", inst_mod.INSTALL_SH)
-        self.assertNotIn("grep -q", inst_mod.INSTALL_SH)
         self.assertIn("df -kP /mnt/EFS_RO", inst_mod.INSTALL_SH)
+        self.assertNotIn("grep -q", inst_mod.INSTALL_SH)
         self.assertIn("mount -u -o rw /mnt/EFS_RO", inst_mod.INSTALL_SH)
         self.assertIn("mount -u -o ro /mnt/EFS_RO", inst_mod.INSTALL_SH)
+        self.assertIn("/opt/bin/codingtool get gHMI fREMOTE_HMI", inst_mod.INSTALL_SH)
         self.assertIn("IN_CONN", inst_mod.INSTALL_SH)
         self.assertIn("/mnt/hbuser/*/ro/Plugins/*/*.manifest", inst_mod.INSTALL_SH)
 
@@ -241,7 +242,8 @@ class TestLiveKshInstallerAndDumper(unittest.TestCase):
                 self.assertEqual(done, expect_done, f"{label}: stdout={r.stdout}\nstderr={r.stderr}")
                 if expect_ok:
                     self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-                    self.assertTrue((sb / "mnt/EFS_RO/Hmi/data/ro/Plugins/SDATA/SDPlugin.so").is_file())
+                    self.assertTrue((sb / "mnt/EFS_RO/Hmi/data/ro/Plugins/SDP/SDPlugin.so").is_file())
+                    self.assertIn("REMOTE_HMI: codingtool set gHMI fREMOTE_HMI vAKTIV", r.stdout)
                 else:
                     self.assertNotEqual(r.returncode, 0)
                     self.assertFalse(mount_log.exists(), f"{label}: should abort before remount_rw")
@@ -251,35 +253,43 @@ class TestLiveKshInstallerAndDumper(unittest.TestCase):
             sb = Path(td)
             _create_sandbox_base(sb, "/dev/fs0p2 32768 26830 5938 82% /mnt/EFS_RO")
             plug = sb / "mnt/EFS_RO/Hmi/data/ro/Plugins"
-            # CarPlay occupies id=17
+            # CarPlay occupies id=0 (C1A coexistence convention)
             (plug / "CPL").mkdir(parents=True)
             (plug / "CPL" / "CPPlugin.manifest").write_text(
-                "<plugin><config><dependencies><pluginAppConnector><type>MOST</type><id>17</id></pluginAppConnector></dependencies></config></plugin>\n",
+                "<plugin><config><dependencies><pluginAppConnector><type>MOST</type><id>0</id></pluginAppConnector></dependencies></config></plugin>\n",
                 encoding="utf-8",
             )
-            # Third-party plugin has decoy <id>20</id> OUTSIDE pluginAppConnector, and real id=19 on single line without trailing newline
-            (plug / "OTHER").mkdir(parents=True)
-            (plug / "OTHER" / "Other.manifest").write_bytes(
-                b"<plugin><id>20</id><pluginAppConnector><type>MOST</type><id>19</id></pluginAppConnector></plugin>"
-            )
-            # Alternate hbuser plugin occupies id=18
-            alt = sb / "mnt/hbuser/eu/ro/Plugins/ALT"
-            alt.mkdir(parents=True)
-            (alt / "Alt.manifest").write_text(
-                "<plugin>\n<pluginAppConnector>\n<id>18</id>\n</pluginAppConnector>\n</plugin>\n",
+            # Legacy 5-letter Plugins/SDATA present on NOR and hbuser alt dir
+            (plug / "SDATA").mkdir(parents=True)
+            (plug / "SDATA" / "SDPlugin.so").write_bytes(b"old")
+            alt = sb / "mnt/hbuser/eu/ro/Plugins"
+            (alt / "SDATA").mkdir(parents=True)
+            (alt / "SDATA" / "SDPlugin.manifest").write_text("old", encoding="utf-8")
+            (alt / "ALT").mkdir(parents=True)
+            (alt / "ALT" / "Alt.manifest").write_text(
+                "<plugin>\n<pluginAppConnector>\n<id>5</id>\n</pluginAppConnector>\n</plugin>\n",
                 encoding="utf-8",
             )
 
             r = self._run_sandboxed(_sandbox_install_script(inst_mod.INSTALL_SH, sb), sb)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertEqual((sb / "usb/DONE").read_text(encoding="utf-8").strip(), "OK")
+            self.assertIn("REMOTE_HMI: codingtool set gHMI fREMOTE_HMI vAKTIV", r.stdout)
+            self.assertIn("uses connector id=0", r.stdout)
+            self.assertIn("uses connector id=5", r.stdout)
 
-            inst_mf = plug / "SDATA" / "SDPlugin.manifest"
+            inst_mf = plug / "SDP" / "SDPlugin.manifest"
+            self.assertTrue(inst_mf.is_file())
             mf_bytes = inst_mf.read_bytes()
-            self.assertTrue(all(b < 128 for b in mf_bytes), "Patched manifest must remain pure ASCII")
+            self.assertTrue(all(b < 128 for b in mf_bytes), "Manifest must remain pure ASCII")
             root = ET.fromstring(mf_bytes.decode("ascii"))
-            self.assertEqual(root.findtext(".//pluginAppConnector/id"), "20",
-                             f"Expected id=20 (skipping 17,18,19 and ignoring decoy <id>20</id>), got:\n{mf_bytes.decode()}")
+            self.assertEqual(root.findtext(".//pluginAppConnector/id"), "0")
+            self.assertEqual(root.findtext("file"), "/usr/Hmi/data/ro/Plugins/SDP/SDPlugin.so")
+            self.assertEqual(root.findtext(".//parameters/DescFile"), "/usr/Hmi/data/ro/Plugins/SDP/SDPlugin.xml")
+            # Legacy 5-letter dirs migrated away after SDP install succeeded
+            self.assertFalse((plug / "SDATA").exists(), "Legacy Plugins/SDATA should be removed after SDP install")
+            self.assertTrue((alt / "SDP" / "SDPlugin.manifest").is_file())
+            self.assertFalse((alt / "SDATA").exists(), "Legacy hbuser SDATA should be removed after SDP sync")
             # CarPlay untouched
             self.assertTrue((plug / "CPL" / "CPPlugin.manifest").is_file())
 
@@ -330,8 +340,8 @@ class TestLiveKshInstallerAndDumper(unittest.TestCase):
             r = self._run_sandboxed(_sandbox_install_script(inst_mod.INSTALL_SH, sb), sb)
             self.assertNotEqual(r.returncode, 0)
             self.assertEqual((sb / "usb/DONE").read_text(encoding="utf-8").strip(), "FAIL_COPY_XML")
-            # Partial SDATA directory must be cleanly rolled back
-            self.assertFalse((plug / "SDATA").exists(), "Partial NOR SDATA dir should be rolled back")
+            # Partial SDP directory must be cleanly rolled back
+            self.assertFalse((plug / "SDP").exists(), "Partial NOR SDP dir should be rolled back")
             # CarPlay must remain intact
             self.assertEqual((plug / "CPL" / "keep.txt").read_text(encoding="utf-8"), "carplay")
             # Cleanup must have remounted RO
@@ -360,12 +370,16 @@ class TestLiveKshInstallerAndDumper(unittest.TestCase):
             self.assertGreaterEqual(len(ro_calls), 4, f"Expected cleanup remount_ro retry, got:\n{mlog}")
             self.assertTrue((sb / "sleep.log").exists(), "Expected sleep before cleanup remount_ro retry")
 
+            # Also plant legacy Plugins/SDATA to verify uninstaller removes both SDP and SDATA
+            (plug / "SDATA").mkdir(parents=True)
+            (plug / "SDATA" / "old.txt").write_text("legacy", encoding="utf-8")
             # Now test UNINSTALL_SH with first remount_ro failing too
             mount_log.unlink()
             (sb / "ro_fail_cnt").write_text("3", encoding="utf-8")
             r_un = self._run_sandboxed(_sandbox_install_script(inst_mod.UNINSTALL_SH, sb), sb)
             self.assertEqual(r_un.returncode, 0, r_un.stdout + r_un.stderr)
             self.assertEqual((sb / "usb/DONE").read_text(encoding="utf-8").strip(), "OK")
+            self.assertFalse((plug / "SDP").exists())
             self.assertFalse((plug / "SDATA").exists())
             self.assertFalse((sb / "mnt/hbdebug/sdata").exists())
             self.assertEqual((plug / "CPL" / "keep.txt").read_text(encoding="utf-8"), "carplay")

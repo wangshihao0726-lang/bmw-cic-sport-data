@@ -1,7 +1,7 @@
 /*
  * BMW E92 CIC (B0909-500-0920E Build 84) 原生 HmiMain 超薄加载层 (SDPlugin.so, v7)。
  *
- * 部署位置: /mnt/EFS_RO/Hmi/data/ro/Plugins/SDATA/SDPlugin.so (目标体积 <= 24 KB)
+ * 部署位置: /mnt/EFS_RO/Hmi/data/ro/Plugins/SDP/SDPlugin.so (目标体积 <= 24 KB)
  * 运行机制:
  *   - 导出 20 字节 pluginAppInfo，由 HmiMain 启动时原生加载
  *   - 纯 C 实现 Itanium C++ ABI 绑定实车 libAppFramework.A.so / libCoreFramework.A.so
@@ -893,15 +893,46 @@ static void *sd_create(void *dispatcher, const char *name,
     bmw_bstr_c_t bname;
     sd_tid_t tid;
 
-    if (!name || name[0] == '\0') return (void *)0;
+    init_static_mutexes_once();
+    {
+        int locked = 0;
+        log_lock(&locked);
+        g_early_len = 0u;
+        g_early_flushed = 0;
+        log_unlock(locked);
+    }
+    shim_trace("sd_create enter");
+
+    if (!name || name[0] == '\0') {
+        shim_trace("sd_create fail: empty name");
+        return (void *)0;
+    }
     self = dlopen((const char *)0, 2 /* RTLD_NOW */);
-    if (!self) return (void *)0;
+    if (!self) {
+        shim_trace("sd_create fail: dlopen(NULL)");
+        return (void *)0;
+    }
     op_new = (fn_new_t)dlsym(self, "_Znwj");
-    if (!op_new) return (void *)0;
+    if (!op_new) {
+        void *ecpp = dlopen("libecpp-ne.so.4", 2 /* RTLD_NOW */);
+        if (ecpp) {
+            op_new = (fn_new_t)dlsym(ecpp, "_Znwj");
+            if (op_new) {
+                shim_trace("sd_create: _Znwj resolved via libecpp-ne.so.4");
+            }
+        }
+    }
+    if (!op_new) {
+        shim_trace("sd_create fail: _Znwj not found");
+        return (void *)0;
+    }
 
     /* 分配 512 字节清零空间（远大于原生 PluginApp >= 268 B） */
     app = op_new(512u);
-    if (!app) return (void *)0;
+    if (!app) {
+        shim_trace("sd_create fail: op_new(512) returned NULL");
+        return (void *)0;
+    }
     memset(app, 0, 512u);
 
     bname.data = (void *)0;
@@ -909,8 +940,6 @@ static void *sd_create(void *dispatcher, const char *name,
     _ZN3bmw9PluginAppC1ERNS_11IDispatcherENS_11BasicStringIcEERKNS_6BundleES7_(
         app, dispatcher, &bname, dependencies, parameters);
     _ZN3bmw11BasicStringIcED1Ev(&bname);
-
-    init_static_mutexes_once();
 
     g_quit = 0;
     g_ui_activated = 0;
@@ -921,13 +950,6 @@ static void *sd_create(void *dispatcher, const char *name,
     g_loader_started = 0;
     g_core = (const sd_core_ops_t *)0;
     g_app = app;
-    {
-        int locked = 0;
-        log_lock(&locked);
-        g_early_len = 0u;
-        g_early_flushed = 0;
-        log_unlock(locked);
-    }
 
     /* 运行时 6 符号 + 主虚表边界 (-4) 强校验，布局不符则跳过虚表 hook 进入安全模式 */
     g_vt_hooked = 0;

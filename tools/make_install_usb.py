@@ -8,10 +8,11 @@ Outputs:
   out/BMW-CIC-SportData-Uninstall.zip  Uninstaller archive
 
 Safety:
-  - Only writes /mnt/EFS_RO/Hmi/data/ro/Plugins/SDATA/ (~20 KB thin shim)
+  - Only writes /mnt/EFS_RO/Hmi/data/ro/Plugins/SDP/ (~20 KB thin shim; 3-letter dir for C1A compatibility)
   - Only writes /mnt/hbdebug/sdata/ (core engine, configs, optional hmi_profile.ini & logs)
-  - Checks /mnt/EFS_RO free space before fresh install and auto-avoids connector <id> collisions
-  - Never touches CarPlay Plugins/CPL, /mnt/hbdebug/cpl, HmiMain, or dvd_dm642.bin
+  - Checks /mnt/EFS_RO free space before fresh install and migrates legacy Plugins/SDATA only after SDP succeeds
+  - Uses connector <id>0</id> (coexists cleanly with CarPlay CPL & Android Auto AAP on C0D..C1A)
+  - Never touches CarPlay Plugins/CPL, Android Auto Plugins/AAP, /mnt/hbdebug/cpl, HmiMain, or dvd_dm642.bin
   - trap ensures sync and remount -ur /mnt/EFS_RO on every exit path
 """
 import hashlib
@@ -58,7 +59,8 @@ umask 022
 USB="$1"
 SRC="$USB/SDATA"
 PLUG="/mnt/EFS_RO/Hmi/data/ro/Plugins"
-EFS_DIR="$PLUG/SDATA"
+EFS_DIR="$PLUG/SDP"
+LEGACY_EFS_DIR="$PLUG/SDATA"
 HDD_DIR="/mnt/hbdebug/sdata"
 EXPORT_DIR="$USB/SDATA_EXPORT"
 EFS_RW=0
@@ -92,7 +94,6 @@ cleanup() {
       echo "WARN: cleanup remount_ro failed"
     fi
   fi
-  rm -f /tmp/SDPlugin.manifest.inst 2>/dev/null || true
   flush
 }
 trap cleanup EXIT
@@ -109,7 +110,7 @@ rollback_efs_and_fail() {
   CODE="$1"
   MSG="$2"
   echo "ERROR: $MSG -> rolling back partial $EFS_DIR (Plugins/CPL untouched)"
-  if [ "$EFS_RW" -eq 1 ] && [ "$EFS_DIR" = "$PLUG/SDATA" ] && [ -d "$EFS_DIR" ]; then
+  if [ "$EFS_RW" -eq 1 ] && [ "$EFS_DIR" = "$PLUG/SDP" ] && [ -d "$EFS_DIR" ]; then
     rm -rf "$EFS_DIR" 2>/dev/null || true
     flush
   fi
@@ -204,6 +205,11 @@ fi
 
 [ -f /etc/L6Version.txt ] && echo "L6Version: $(cat /etc/L6Version.txt)"
 [ -f /mnt/hbdata/.version ] && echo "hbdata_version: $(cat /mnt/hbdata/.version)"
+if [ -x /opt/bin/codingtool ]; then
+  echo "REMOTE_HMI: $(/opt/bin/codingtool get gHMI fREMOTE_HMI 2>&1)"
+else
+  echo "REMOTE_HMI: (codingtool not found)"
+fi
 ls -la /usr/Hmi/bin/HmiMain 2>/dev/null || ls -la /mnt/EFS_RO/Hmi/bin/HmiMain 2>/dev/null || echo "(HmiMain path not directly visible)"
 
 echo "--- df before ---"
@@ -211,7 +217,7 @@ df -kP /mnt/EFS_RO /mnt/hbdebug 2>/dev/null || df -k /mnt/EFS_RO /mnt/hbdebug 2>
 
 # Safety check: on fresh install require >= 40 KB free on /mnt/EFS_RO (pure ksh, no awk)
 # Supports both POSIX 2-line (with header) and QNX 1-line (no header) df outputs.
-if [ ! -d "$EFS_DIR" ]; then
+if [ ! -d "$EFS_DIR" ] && [ ! -d "$LEGACY_EFS_DIR" ]; then
   EFS_AVAIL=$(get_efs_avail_kb)
   case "$EFS_AVAIL" in
     ''|*[!0-9]*) echo "WARN: could not parse /mnt/EFS_RO free space" ;;
@@ -249,16 +255,18 @@ for f in SDPlugin.so SDPlugin.manifest SDPlugin.xml libsportdata_core.so pid_map
   fi
 done
 
-# 3. Check CarPlay coexistence & auto-select free pluginAppConnector <id>
+# 3. Check CarPlay coexistence & log existing pluginAppConnector <id> values (diagnostic only)
 if [ -d "$PLUG/CPL" ]; then
   echo "INFO: CarPlay Plugins/CPL detected -> keeping untouched"
 fi
+if [ -d "$PLUG/AAP" ]; then
+  echo "INFO: Android Auto Plugins/AAP detected -> keeping untouched"
+fi
 
-USED_IDS=" "
 for mf in "$PLUG"/*/*.manifest /mnt/hbuser/*/ro/Plugins/*/*.manifest; do
   [ -f "$mf" ] || continue
   case "$mf" in
-    *"/SDATA/"*) continue ;;
+    *"/SDP/"*|*"/SDATA/"*) continue ;;
   esac
   MID=""
   IN_CONN=0
@@ -293,57 +301,13 @@ for mf in "$PLUG"/*/*.manifest /mnt/hbuser/*/ro/Plugins/*/*.manifest; do
     fi
   done < "$mf"
   if [ -n "$MID" ]; then
-    case "$USED_IDS" in
-      *" $MID "*) ;;
-      *) USED_IDS="${USED_IDS}${MID} " ;;
-    esac
     echo "INFO: existing plugin $mf uses connector id=$MID"
   fi
 done
 
-CONN_ID=17
-case "$USED_IDS" in
-  *" 17 "*)
-    CONN_ID=""
-    for cand in 18 19 20 21 22 23 24 25 26 27 28 29; do
-      case "$USED_IDS" in
-        *" $cand "*) ;;
-        *) CONN_ID="$cand"; break ;;
-      esac
-    done
-    [ -n "$CONN_ID" ] || fail "FAIL_NO_FREE_ID" "no free pluginAppConnector id in 17..29"
-    echo "INFO: connector id=17 occupied -> auto-selected id=$CONN_ID"
-    ;;
-esac
-
+# C1A compatibility: always deploy SDPlugin.manifest verbatim with <id>0</id> and Plugins/SDP/
+# (matches bmw-cic-mmi CPPlugin & AAPlugin coexistence convention across C0D..C1A).
 MANIFEST_SRC="$SRC/SDPlugin.manifest"
-if [ "$CONN_ID" != "17" ]; then
-  rm -f /tmp/SDPlugin.manifest.inst
-  IN_CONN=0
-  while IFS= read -r line || [ -n "$line" ]; do
-    case "$line" in
-      *"<pluginAppConnector>"*) IN_CONN=1 ;;
-    esac
-    if [ "$IN_CONN" -eq 1 ]; then
-      case "$line" in
-        *"<id>17</id>"*)
-          print -r -- "                <id>${CONN_ID}</id>"
-          ;;
-        *)
-          print -r -- "$line"
-          ;;
-      esac
-    else
-      print -r -- "$line"
-    fi
-    case "$line" in
-      *"</pluginAppConnector>"*) IN_CONN=0 ;;
-    esac
-  done < "$SRC/SDPlugin.manifest" > /tmp/SDPlugin.manifest.inst || \
-    fail "FAIL_PATCH_MANIFEST" "cannot generate patched manifest for id=$CONN_ID"
-  [ -s /tmp/SDPlugin.manifest.inst ] || fail "FAIL_PATCH_MANIFEST" "empty patched manifest"
-  MANIFEST_SRC="/tmp/SDPlugin.manifest.inst"
-fi
 
 # 3b. Ensure /usr/Hmi/data/rw/hmigen exists
 if [ -d /usr/Hmi/data/rw ] && [ ! -d /usr/Hmi/data/rw/hmigen ]; then
@@ -376,14 +340,18 @@ if [ -s "$SRC/lang.cfg" ] && [ ! -f "$HDD_DIR/lang.cfg" ]; then
 fi
 flush
 
-# 5. Deploy thin shim to NOR Flash (/mnt/EFS_RO/Hmi/data/ro/Plugins/SDATA)
+# 5. Deploy thin shim to NOR Flash (/mnt/EFS_RO/Hmi/data/ro/Plugins/SDP)
 remount_rw || fail "FAIL_REMOUNT_RW" "cannot remount /mnt/EFS_RO read-write"
 EFS_RW=1
 [ -d "$PLUG" ] || mkdir "$PLUG" || fail "FAIL_MKDIR_PLUGINS" "cannot create $PLUG"
-[ -d "$EFS_DIR" ] || mkdir "$EFS_DIR" || fail "FAIL_MKDIR_SDATA" "cannot create $EFS_DIR"
+[ -d "$EFS_DIR" ] || mkdir "$EFS_DIR" || fail "FAIL_MKDIR_SDP" "cannot create $EFS_DIR"
 inst_file "$SRC/SDPlugin.so" "$EFS_DIR/SDPlugin.so" 555 1 || rollback_efs_and_fail "FAIL_COPY_SHIM_SO" "failed to install SDPlugin.so"
 inst_file "$MANIFEST_SRC" "$EFS_DIR/SDPlugin.manifest" 555 1 || rollback_efs_and_fail "FAIL_COPY_MANIFEST" "failed to install SDPlugin.manifest"
 inst_file "$SRC/SDPlugin.xml" "$EFS_DIR/SDPlugin.xml" 555 1 || rollback_efs_and_fail "FAIL_COPY_XML" "failed to install SDPlugin.xml"
+# Migrate & remove legacy 5-letter Plugins/SDATA only after all SDP files succeeded
+if [ -d "$LEGACY_EFS_DIR" ]; then
+  rm -rf "$LEGACY_EFS_DIR" && echo "INFO: migrated & removed legacy $LEGACY_EFS_DIR" || echo "WARN: failed to remove legacy $LEGACY_EFS_DIR"
+fi
 flush
 if remount_ro; then
   EFS_RW=0
@@ -396,13 +364,19 @@ flush
 # Note: Stock B0909 HmiMain scans /usr/Hmi/data/ro/Plugins only; this branch only aids remapped setups.
 for ALT in /mnt/hbuser/*/ro/Plugins; do
   [ -d "$ALT" ] || continue
-  [ -d "$ALT/SDATA" ] || mkdir "$ALT/SDATA" || {
-    echo "WARN: cannot create $ALT/SDATA"
+  [ -d "$ALT/SDP" ] || mkdir "$ALT/SDP" || {
+    echo "WARN: cannot create $ALT/SDP"
     continue
   }
-  inst_file "$SRC/SDPlugin.xml" "$ALT/SDATA/SDPlugin.xml" 644 0 || echo "WARN: failed to copy $ALT/SDATA/SDPlugin.xml"
-  inst_file "$MANIFEST_SRC" "$ALT/SDATA/SDPlugin.manifest" 644 0 || echo "WARN: failed to copy $ALT/SDATA/SDPlugin.manifest"
-  echo "INFO: synced alt plugin dir $ALT/SDATA"
+  ALT_OK=1
+  inst_file "$SRC/SDPlugin.xml" "$ALT/SDP/SDPlugin.xml" 644 0 || { echo "WARN: failed to copy $ALT/SDP/SDPlugin.xml"; ALT_OK=0; }
+  inst_file "$MANIFEST_SRC" "$ALT/SDP/SDPlugin.manifest" 644 0 || { echo "WARN: failed to copy $ALT/SDP/SDPlugin.manifest"; ALT_OK=0; }
+  if [ "$ALT_OK" -eq 1 ]; then
+    echo "INFO: synced alt plugin dir $ALT/SDP"
+    if [ -d "$ALT/SDATA" ]; then
+      rm -rf "$ALT/SDATA" && echo "INFO: removed legacy $ALT/SDATA" || echo "WARN: failed to remove legacy $ALT/SDATA"
+    fi
+  fi
 done
 flush
 
@@ -415,7 +389,7 @@ done
 
 echo "--- Plugins dir after ---"
 ls -la "$PLUG" 2>/dev/null || true
-echo "--- SDATA NOR after ---"
+echo "--- SDP NOR after ---"
 ls -la "$EFS_DIR"
 echo "--- sdata HDD after ---"
 ls -la "$HDD_DIR"
@@ -453,7 +427,8 @@ umask 022
 
 USB="$1"
 PLUG="/mnt/EFS_RO/Hmi/data/ro/Plugins"
-EFS_DIR="$PLUG/SDATA"
+EFS_DIR="$PLUG/SDP"
+LEGACY_EFS_DIR="$PLUG/SDATA"
 HDD_DIR="/mnt/hbdebug/sdata"
 EXPORT_DIR="$USB/SDATA_EXPORT"
 EFS_RW=0
@@ -514,25 +489,36 @@ if [ -d "$HDD_DIR" ]; then
   done
 fi
 
-# 2. Remove only Plugins/SDATA (never touches Plugins/CPL)
-if [ -d "$EFS_DIR" ]; then
+# 2. Remove only Plugins/SDP and legacy Plugins/SDATA (never touches Plugins/CPL or Plugins/AAP)
+if [ -d "$EFS_DIR" ] || [ -d "$LEGACY_EFS_DIR" ]; then
   remount_rw || fail "FAIL_REMOUNT_RW" "cannot remount /mnt/EFS_RO read-write"
   EFS_RW=1
-  rm -rf "$EFS_DIR" || fail "FAIL_REMOVE_EFS" "failed to remove $EFS_DIR"
+  if [ -d "$EFS_DIR" ]; then
+    rm -rf "$EFS_DIR" || fail "FAIL_REMOVE_EFS" "failed to remove $EFS_DIR"
+    echo "REMOVED: $EFS_DIR"
+  fi
+  if [ -d "$LEGACY_EFS_DIR" ]; then
+    rm -rf "$LEGACY_EFS_DIR" || fail "FAIL_REMOVE_EFS" "failed to remove $LEGACY_EFS_DIR"
+    echo "REMOVED: $LEGACY_EFS_DIR"
+  fi
   flush
   if remount_ro; then
     EFS_RW=0
   else
     echo "WARN: remount_ro returned non-zero (cleanup will retry)"
   fi
-  echo "REMOVED: $EFS_DIR"
 fi
 
 # 3. Clean alternate region plugin dirs
 for ALT in /mnt/hbuser/*/ro/Plugins; do
-  [ -d "$ALT/SDATA" ] || continue
-  rm -rf "$ALT/SDATA" || echo "WARN: failed to remove $ALT/SDATA"
-  echo "REMOVED: $ALT/SDATA"
+  if [ -d "$ALT/SDP" ]; then
+    rm -rf "$ALT/SDP" || echo "WARN: failed to remove $ALT/SDP"
+    echo "REMOVED: $ALT/SDP"
+  fi
+  if [ -d "$ALT/SDATA" ]; then
+    rm -rf "$ALT/SDATA" || echo "WARN: failed to remove $ALT/SDATA"
+    echo "REMOVED: $ALT/SDATA"
+  fi
 done
 
 # 4. Remove only /mnt/hbdebug/sdata (never touches /mnt/hbdebug/cpl)
@@ -568,7 +554,7 @@ README_INSTALL = """BMW CIC Sport Data - Universal Installer / 通用内建安�
   * Existing customized pid_map.ini on CIC is preserved on upgrade (uninstall first to switch templates).
   * Placing SDATA/hmi_profile.ini on the USB overwrites the existing profile (previous copy backed up to SDATA_EXPORT/).
 - Strictly read-only diagnostic allowlist (1A / 21 / 22 / 2C10 / 2C01|03(F2xx/F3xx) / 3E only). 0x14 & writes blocked.
-- Coexists safely with CarPlay (Plugins/CPL): auto-avoids connector <id> collisions.
+- Coexists safely with CarPlay (Plugins/CPL) & Android Auto (Plugins/AAP): uses 3-letter Plugins/SDP dir & connector <id>0</id> for C0D..C1A compatibility.
 - Language toggle (English / 简体中文) built into the main page (persists to lang.cfg).
 
 Install steps:
@@ -592,7 +578,7 @@ Install steps:
   * 升级时默认保留车机上已自定义的 pid_map.ini（如需更换模板请先用卸载盘清理）。
   * 手动放入 SDATA/hmi_profile.ini 会直接覆盖更新车机配置（旧版自动备份至 SDATA_EXPORT/）。
 - 严格只读诊断白名单（仅 1A/21/22/2C10/2C01|03(F2xx/F3xx)/3E），永久禁绝 0x14 清码与一切写/刷写服务。
-- 自动扫描避开 CarPlay (Plugins/CPL) 及已有插件的 connector <id>，零冲突共存。
+- 使用 3 字母插件目录 Plugins/SDP 与连接器 <id>0</id> 兼容早期 C0D 与后期 C1A，与 CarPlay (Plugins/CPL) 及 Android Auto (Plugins/AAP) 零冲突共存。
 - 主页面内置「界面语言」按钮，支持简体中文 / English 一键切换并持久化。
 
 安装步骤：
@@ -639,8 +625,14 @@ def verify_xml_and_ids():
         raise SystemExit("SDPlugin.xml must contain pure ASCII bytes only")
     m_root = ET.fromstring(manifest_raw.decode("ascii"))
     conn_id = m_root.findtext(".//pluginAppConnector/id")
-    if conn_id != "17":
-        raise SystemExit(f"manifest default connector id must be 17, got {conn_id!r}")
+    if conn_id != "0":
+        raise SystemExit(f"manifest default connector id must be 0, got {conn_id!r}")
+    so_path = m_root.findtext("file")
+    if so_path != "/usr/Hmi/data/ro/Plugins/SDP/SDPlugin.so":
+        raise SystemExit(f"manifest <file> must use 3-letter Plugins/SDP path, got {so_path!r}")
+    desc_path = m_root.findtext(".//parameters/DescFile")
+    if desc_path != "/usr/Hmi/data/ro/Plugins/SDP/SDPlugin.xml":
+        raise SystemExit(f"manifest <DescFile> must use 3-letter Plugins/SDP path, got {desc_path!r}")
     x_root = ET.fromstring(xml_raw.decode("ascii"))
     app = x_root.find("pluginApp")
     if app is None or app.attrib.get("applicationType") != "VehicleInformation":
@@ -771,7 +763,7 @@ def build_packages():
     for s in sums:
         print(" ", s)
     nor_total = sum((pay / fn).stat().st_size for fn in ("SDPlugin.so", "SDPlugin.manifest", "SDPlugin.xml"))
-    print(f"NOR Flash footprint (/mnt/EFS_RO/Hmi/data/ro/Plugins/SDATA): {nor_total} bytes")
+    print(f"NOR Flash footprint (/mnt/EFS_RO/Hmi/data/ro/Plugins/SDP): {nor_total} bytes")
 
 
 if __name__ == "__main__":

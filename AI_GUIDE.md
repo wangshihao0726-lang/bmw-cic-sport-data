@@ -20,9 +20,9 @@ Native, strictly read-only live telemetry plugin for **BMW CIC HIGH** head units
 
 ```text
 HmiMain (SH-4 QNX 6.3.2)
- ├── /mnt/EFS_RO/Hmi/data/ro/Plugins/SDATA/      (NOR Flash, ultra-thin shim)
- │     ├── SDPlugin.so          (13,740 B; hard limit <= 24,576 B; exports ONLY pluginAppInfo)
- │     ├── SDPlugin.manifest    (auto-selected free connector <id>, default 17; avoids CPL)
+ ├── /mnt/EFS_RO/Hmi/data/ro/Plugins/SDP/        (NOR Flash, ultra-thin shim; 3-letter dir for C1A)
+ │     ├── SDPlugin.so          (14,096 B; hard limit <= 24,576 B; exports ONLY pluginAppInfo)
+ │     ├── SDPlugin.manifest    (connector <id>0</id>, matches CPL/AAP coexistence on C0D..C1A)
  │     └── SDPlugin.xml         (pure ASCII RHMI UI tree)
  └── /mnt/hbdebug/sdata/                         (Internal HDD, core engine & persistent state)
        ├── libsportdata_core.so (72,140 B; exports ONLY sd_core_bind; dlopen'd by shim)
@@ -79,7 +79,7 @@ HmiMain (SH-4 QNX 6.3.2)
 1. **Zero libgcc helpers**: Never emit non-power-of-two integer `/` or `%` (always use `sdata_udiv32` / `sdata_sdiv32` / `sdata_umod32`). Never emit large struct value assignments that lower to `__movmem*` (use `memcpy`). Forbidden prefixes: `__udivsi3`, `__sdivsi3`, `__umodsi3`, `__modsi3`, `__stack_chk`, `__movmem`, `__ashl`, `__ashr`, `__lshr`.
 2. **Strict libc allowlist**: Never import `fcntl`, `__get_errno_ptr`, `errno`, `ioctl`, `printf`, `snprintf`, `fprintf`, `stdout`, `stderr`, `_Files`.
 3. **ELF layout**: `ELF32`, little-endian, `EM_SH (42)`, SysV `.hash` (**no `.gnu.hash`**), no `.ctors`/`.dtors`/`.init_array`/`.fini_array`, no `DT_TEXTREL`/`DF_TEXTREL`, non-executable `PT_GNU_STACK`, exact `DT_SONAME`, exact `DT_NEEDED`, exact single export per `.so`.
-4. **Size ceiling**: `SDPlugin.so <= 24,576 B` (currently `13,740 B`).
+4. **Size ceiling**: `SDPlugin.so <= 24,576 B` (currently `14,096 B`).
 5. **Small QNX thread stack**: Place large frame/text buffers in static globals or persistent structs (e.g. `sdata_moip_t.rx`, `frame_buf`, `ev_tmp`, `g_snap_buf`), **never** as large stack locals.
 
 ### C. HMI Main-Thread Safety, Boot-Guard & CarPlay Coexistence (`src/core/hmi_native_b0909.c`)
@@ -106,11 +106,12 @@ HmiMain (SH-4 QNX 6.3.2)
 - **Models**: `590..594` (5 telemetry lines), `595..597` (3 buttons), `560..565` (6 radio options), `566` (submenu hint)
 - **RHMI OEM Data**: `531` (`vehicle.tankrange`), `532` (`mileage`). **`vehicle.speed` was permanently removed in v7.**
 
-### Dual-Mode Bus Transport & Two Real-Car Lessons Learned
+### Dual-Mode Bus Transport & Real-Car Lessons Learned
 - Primary: QNX native channel `/dev/name/local/mtp03-out` (RX) & `mtp03-in` (TX), **GMTP v1** (`04DB`/`0BDB` device IDs + heartbeat auto-reply).
 - Fallback: TCP `127.0.0.1:10200` (**MOIP 1.2**).
 - **Pitfall 1 — Cold-boot race**: On real E92 B0909 hardware, `SDPlugin.so` starts at ~16.7s after power-on, whereas `CicHighAsnSecond` creates `mtp03-out` at ~34–42s. **Never permanently clear `qnx_allowed` on early open failure**; `sd_core_main.c` keeps `qnx_allowed` sticky and retries both modes each cycle (backoff capped at 3s before first connect).
 - **Pitfall 2 — Transient MOST `EV_ERROR` isolation**: A single MOST FBlock error (`OpType 0x0F/0x09`) returns `-2` from `sdata_moip_recv()` and `3` from `sdata_diag_query()`. **Do NOT tear down the session on `3`**; only `-1` (transport failure) triggers reconnect.
+- **Pitfall 3 — Late CIC C1A (`M11432B`) plugin loading**: C1A's plugin scanner truncates folder names to 4 bytes (3 chars + NUL) and expects connector `<id>0</id>` (shared cleanly with `CPL`/`AAP`). Always deploy to **`Plugins/SDP/`** (not 5-letter `Plugins/SDATA/`) with `<id>0</id>`, and keep the `dlopen("libecpp-ne.so.4")` fallback for `_Znwj` in `sd_plugin_shim.c`.
 
 ### Telemetry Autoprobe & 15s Self-Healing (`src/core/telemetry.c`)
 - **Real-car verified E92 N52 (MSV80 `0x12`, KOMBI `0x60`) rules** in `sdata_pid_map_load_universal_autoprobe()`:

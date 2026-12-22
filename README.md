@@ -8,7 +8,7 @@
 > - **For AI Agents & Developers (Architecture, Invariants & Playbooks)**: [`AI_GUIDE.md`](AI_GUIDE.md)
 > - **Prebuilt Downloads**: Grab `BMW-CIC-SportData-Install.zip`, `BMW-CIC-SportData-Uninstall.zip`, `BMW-CIC-Dump-HmiMain-USB.zip`, and `BMW-CIC-RemoteHMI-Helper.exe` from the **Releases** page.
 
-[简体中文文档 (Chinese)](README_ZH.md) · [Beginner Guide](HUMAN_GUIDE.md) · [AI Guide](AI_GUIDE.md) · [Contributing Guide](CONTRIBUTING.md) · [License: MITNC-NC-1.0](LICENSE)
+[简体中文文档 (Chinese)](README_ZH.md) · [Beginner Guide](HUMAN_GUIDE.md) · [AI Guide](AI_GUIDE.md) · [Changelog](CHANGELOG.md) · [Contributing Guide](CONTRIBUTING.md) · [License: MITNC-NC-1.0](LICENSE)
 
 ---
 
@@ -24,7 +24,7 @@
 - **Flicker-Free Status Bar Slot**: Per-instance cloned `CGfxLabel` vtable hook prevents BMW's stock `setTime` from clearing the slot every minute (configurable 6-in-1 selector: Off / Coolant / Oil / RPM / Voltage / Fuel).
 - **Right Splitscreen Integration**: Renames the splitscreen trip-computer entry (`cmdId=12`) to `Sport Data` when enabled, with numeric-left / label-right layout so zero truncation (`...`) occurs.
 - **Bilingual UI**: Switch between **简体中文** and **English** directly from the main page (persists to `/mnt/hbdebug/sdata/lang.cfg`).
-- **CarPlay Coexistence**: Automatically avoids connector `<id>` collisions with `Plugins/CPL` (`wdijahah/bmw-cic-mmi`), yields the status bar when `/mnt/hbdebug/cpl/route.lock` is active, and keeps all CarPlay files untouched on install/uninstall.
+- **CarPlay Coexistence**: Uses a 3-letter `Plugins/SDP/` directory and connector `<id>0</id>` (matching `wdijahah/bmw-cic-mmi` `CPL`/`AAP` across C0D–C1A), yields the status bar when `/mnt/hbdebug/cpl/route.lock` is active, and keeps all CarPlay files untouched on install/uninstall.
 
 ---
 
@@ -32,9 +32,9 @@
 
 ```
 HmiMain (SH-4 QNX 6.3.2)
- ├── /mnt/EFS_RO/Hmi/data/ro/Plugins/SDATA/   (~15–20 KB NOR Flash thin shim)
+ ├── /mnt/EFS_RO/Hmi/data/ro/Plugins/SDP/     (~15–20 KB NOR Flash thin shim; 3-letter dir for C1A)
  │     ├── SDPlugin.so                        (exports 20-byte pluginAppInfo)
- │     ├── SDPlugin.manifest                  (auto-selected free connector id, default 17)
+ │     ├── SDPlugin.manifest                  (connector id 0, matches CPL/AAP coexistence)
  │     └── SDPlugin.xml                       (pure ASCII, VehicleInformation -> Sport Data)
  └── /mnt/hbdebug/sdata/                      (internal HDD core engine & configs)
        ├── libsportdata_core.so               (native mtp03 GMTP v1 + TCP MOIP 1.2 fallback)
@@ -55,7 +55,8 @@ HmiMain (SH-4 QNX 6.3.2)
 | Firmware | Main Page + Live Bus | Status Bar + Splitscreen | Status |
 |---|---|---|---|
 | **CIC.C0D (`B0909-500-0920E Build 84`)** | Yes | Yes (built-in profile) | **Real-car verified (E92 330i N52)** |
-| **Other CIC (C08 / C0A / C10 / C13 / C16 / C1A)** | Yes | Safe downgrade until `hmi_profile.ini` is added | Supported via `tools/gen_hmi_profile.py` |
+| **CIC.C1A (`M11432B`)** | Yes | Safe downgrade (C1A profile WIP) | **Main page verified on E89 (KOMBI voltage/fuel OK)** |
+| **Other CIC (C08 / C0A / C10 / C13 / C16)** | Yes | Safe downgrade until `hmi_profile.ini` is added | Supported via `tools/gen_hmi_profile.py` |
 
 ### Vehicle & Engine PID Templates (`profiles/pid_maps/`)
 
