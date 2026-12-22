@@ -244,10 +244,12 @@ def make_gmtp_fblock_error(src_dev: int, tester: int, err: int = 0x07, info: int
 class FakeGmtpB0909Server:
     """严格重放实车 B0909 GMTP v1 协议行为（mtp03 + ChannelSocketAdapter）。"""
 
-    def __init__(self, only_fa: bool = False, msv80_real_only: bool = False, merr_cic_volt_once: bool = False):
+    def __init__(self, only_fa: bool = False, msv80_real_only: bool = False,
+                 merr_cic_volt_once: bool = False, bosch_profile: str = ""):
         self.only_fa = only_fa
         self.msv80_real_only = msv80_real_only
         self.merr_cic_volt_once = merr_cic_volt_once
+        self.bosch_profile = bosch_profile
         self.merr_cic_volt_sent = False
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -360,7 +362,29 @@ class FakeGmtpB0909Server:
                         self.merr_cic_volt_sent = True
                         conn.sendall(make_gmtp_fblock_error(0x0100, tester, 0x07, 0x02))
                         continue
-                    if self.msv80_real_only and ecu == 0x12 and req in (b"\x22\xF4\x05", b"\x22\xF4\x5C", b"\x22\xF4\x0C", b"\x22\xF4\x42"):
+                    if self.bosch_profile in ("n20", "n55"):
+                        if ecu == 0x12 and req == b"\x1A\x80":
+                            # 实车 60B Bosch 1A80 应答 (rsp[18]=0x08)
+                            rsp = bytearray(60)
+                            rsp[0:2] = b"\x5A\x80"
+                            rsp[18] = 0x08
+                            reply = bytes(rsp)
+                        elif ecu == 0x12 and req in (b"\x22\xF4\x05", b"\x22\xF4\x5C", b"\x22\xF4\x0C", b"\x22\xF4\x42"):
+                            reply = bytes([0x7F, 0x22, 0x12])
+                        elif ecu == 0x12 and req == b"\x22\x40\x00":
+                            blen = 43 if self.bosch_profile == "n20" else 47
+                            rsp = bytearray(blen)
+                            rsp[0:3] = b"\x62\x40\x00"
+                            rsp[10:12] = b"\xFF\x00"
+                            rsp[13:15] = struct.pack(">H", 961 * 4)  # Bosch nmot_w @ off=13
+                            rsp[22] = 187                            # Bosch tmot = 92C @ off=22
+                            rsp[30] = 0x13                           # 干扰值：若误锁 MSV80 会算出 -34C
+                            reply = bytes(rsp)
+                        elif ecu == 0x12 and req == b"\x22\x58\x22":
+                            reply = bytes([0x62, 0x58, 0x22, 148])   # toel = 148 - 60 = 88C
+                        else:
+                            reply = _make_shared_ecu_reply(ecu, req)
+                    elif self.msv80_real_only and ecu == 0x12 and req in (b"\x22\xF4\x05", b"\x22\xF4\x5C", b"\x22\xF4\x0C", b"\x22\xF4\x42"):
                         reply = bytes([0x7F, 0x22, 0x31])
                     else:
                         reply = _make_shared_ecu_reply(ecu, req)
@@ -643,6 +667,32 @@ def main():
                     raise SystemExit(f"forbidden/broadcast requests seen: {srv_mt.forbidden_seen} {srv_mt.broadcast_seen}")
         finally:
             srv_mt.stop()
+
+    # 8 & 9. Bosch MEVD17.2.4 (N20 43B) 与 MEVD17.2 (N55 47B) 实车同构仿真：
+    #        验证 1A 80 识别 vendor=0x08 (Bosch)，43B/47B 均不误锁 MSV80，且精确解出
+    #        WT=92C / OIL=88C (22 58 22) / RPM=961 / VOLT=14.2V / FUEL=14.8L。
+    if sd_bin:
+        for bprof in ("n20", "n55"):
+            gsrv_b = FakeGmtpB0909Server(only_fa=False, bosch_profile=bprof)
+            gsrv_b.start()
+            try:
+                with tempfile.TemporaryDirectory() as b_td:
+                    rsd_b = subprocess.run(
+                        [sd_bin, str(gsrv_b.port), b_td],
+                        capture_output=True, text=True, timeout=25
+                    )
+                    print(rsd_b.stdout)
+                    if rsd_b.returncode != 0:
+                        raise SystemExit(f"test_sd_plugin_host (bosch={bprof}) failed ({rsd_b.returncode}):\n{rsd_b.stderr}\n{rsd_b.stdout}")
+                    slog_txt = (Path(b_td) / "sdata.log").read_text()
+                    if "DME vendor=0x08 (Bosch)" not in slog_txt:
+                        raise SystemExit(f"missing DME vendor=0x08 (Bosch) in sdata.log for {bprof}:\n{slog_txt}")
+                    if gsrv_b.accept_count != 1:
+                        raise SystemExit(f"expected single stable connection for bosch={bprof}, got {gsrv_b.accept_count}")
+                    if gsrv_b.forbidden_seen:
+                        raise SystemExit(f"forbidden requests seen for bosch={bprof}: {gsrv_b.forbidden_seen}")
+            finally:
+                gsrv_b.stop()
 
     print("ALL E2E MOIP 1.2 + B0909 GMTP V1 TESTS PASSED.")
 

@@ -100,11 +100,19 @@ def _sh4_clobbered_gpr(w: int):
 class HmiElf:
     @staticmethod
     def _extract_embedded_hmimain(raw: bytes) -> bytes:
-        marker = b"_ZN16CPeerL6StatusBar16m_activStatusBarE"
-        mpos = raw.find(marker)
+        markers = [
+            b"_ZN16CPeerL6StatusBar16m_activStatusBarE",
+            b"_ZN18CHmiControllerBase22m_pControllerDirectoryE",
+        ]
+        mpos = -1
+        for marker in markers:
+            pos = raw.find(marker)
+            if pos >= 0:
+                mpos = pos
+                break
         if mpos < 0:
             raise SystemExit("ERROR: Input is neither a valid ELF nor a CIC fs0.img containing HmiMain")
-        search_start = max(0, mpos - 0x200000)
+        search_start = max(0, mpos - 0x400000)
         cand = mpos
         while True:
             cand = raw.rfind(b"\x7fELF", search_start, cand)
@@ -278,6 +286,11 @@ class HmiElf:
         return struct.unpack_from("<h", self.text, va - self.text_va)[0]
 
     def extract_build_str(self) -> str:
+        m = re.search(rb"CIC_L6_[0-9A-Za-z_]*Release [^\x00]{8,160}", self.data)
+        if m:
+            raw = m.group(0).decode("ascii", errors="ignore").strip()
+            if len(raw) >= 8:
+                return raw
         idx = self.data.find(b"CIC_L6_Release ")
         if idx < 0:
             idx = self.data.find(b"CIC_")
@@ -654,6 +667,30 @@ def analyze_hmimain(elf: HmiElf):
         return elf.sym_by_name[name]
 
     # 1. 11 fingerprint symbols + 3 extra clock label symbols
+    required_statusbar_syms = [
+        "_ZN16CPeerL6StatusBar16m_activStatusBarE",
+        "_ZN16CPeerL6StatusBar16m_TimeHoursLabelE",
+        "_ZN16CPeerL6StatusBar20m_TimeSeparatorLabelE",
+        "_ZN16CPeerL6StatusBar18m_TimeMinutesLabelE",
+        "_ZN16CPeerL6StatusBar15m_TimeAmPmLabelE",
+        "_ZN16CPeerL6StatusBar20m_Navi_TimeAmPmLabelE",
+    ]
+    missing_sb = [s for s in required_statusbar_syms if s not in elf.sym_by_name]
+    if missing_sb:
+        build_str = elf.extract_build_str()
+        lbl_sz = elf.sym_by_name["_ZTV9CGfxLabel"][1] if "_ZTV9CGfxLabel" in elf.sym_by_name else 0
+        lst_sz = elf.sym_by_name["_ZTV8CHmiList"][1] if "_ZTV8CHmiList" in elf.sym_by_name else 0
+        print(f"INFO: Detected CIC build: {build_str}")
+        if lbl_sz or lst_sz:
+            print(f"INFO: Vtable sizes: CGfxLabel={lbl_sz // 4} words, CHmiList={lst_sz // 4} words")
+        raise SystemExit(
+            f"ERROR: Unsupported late CIC HMI architecture ({build_str}): "
+            f"missing {len(missing_sb)} exported CPeerL6StatusBar symbol(s) "
+            f"(first missing: {missing_sb[0]}). "
+            "Main page and all 5 live telemetry channels work normally via safe downgrade, "
+            "but status bar & splitscreen hooks require a dedicated reverse-engineered profile. "
+            "Refusing to emit an invalid hmi_profile.ini."
+        )
     sym_active_statusbar, _, _ = need_sym("_ZN16CPeerL6StatusBar16m_activStatusBarE")
     need_sym("_ZN16CPeerL6StatusBar16m_TimeHoursLabelE")
     need_sym("_ZN16CPeerL6StatusBar20m_TimeSeparatorLabelE")

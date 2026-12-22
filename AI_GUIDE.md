@@ -114,10 +114,10 @@ HmiMain (SH-4 QNX 6.3.2)
 - **Pitfall 3 — Late CIC C1A (`M11432B`) plugin loading**: C1A's plugin scanner truncates folder names to 4 bytes (3 chars + NUL) and expects connector `<id>0</id>` (shared cleanly with `CPL`/`AAP`). Always deploy to **`Plugins/SDP/`** (not 5-letter `Plugins/SDATA/`) with `<id>0</id>`, and keep the `dlopen("libecpp-ne.so.4")` fallback for `_Znwj` in `sd_plugin_shim.c`.
 
 ### Telemetry Autoprobe & 15s Self-Healing (`src/core/telemetry.c`)
-- **Real-car verified E92 N52 (MSV80 `0x12`, KOMBI `0x60`) rules** in `sdata_pid_map_load_universal_autoprobe()`:
-  - `WT`: `12, 22 F4 05` (UDS 4B) → `12, 22 40 00` off `19` (`raw*3/4 - 48`, min_len 40) → `12, 22 58 05`
-  - `OIL`: `12, 22 F4 5C` (UDS 4B) → `12, 22 40 00` off `30` (`raw*3/4 - 48`, min_len 40) → `12, 22 58 1D`
-  - `RPM`: `12, 22 F4 0C` (UDS 5B) → `12, 22 40 00` off `10` (`U16_BE`, min_len 40)
+- **DME vendor auto-detection & real-car verified rules** in `sdata_pid_map_load_universal_autoprobe()` (`0x12 1A 80` `rsp[18]` / `ID_LIEF_NR`: `0x04`=Siemens/Continental, `0x08`=Bosch; `22 58 1D` permanently removed — it was exhaust cam target angle):
+  - `WT`: `12, 22 F4 05` (UDS 4B) → `12, 22 40 00` off `19` (`len=47`, `siemens`) → `12, 22 40 00` off `22` (`len=43..47`, `bosch`) → `12, 22 58 05` (`len=4`, `bosch`, E89 verified) → `12, 22 43 00` (`len=4`, `bosch`)
+  - `OIL`: `12, 22 F4 5C` (UDS 4B) → `12, 22 40 00` off `30` (`len=47`, `siemens`) → `12, 22 58 22` (`len=4`, `u8-60`, `bosch`) → `12, 22 44 08` (`len=5`, `s16be/10`, `any`) → `12, 22 44 02` (`len=5`, `u16be*3/4-48`, `bosch`)
+  - `RPM`: `12, 22 F4 0C` (UDS 5B) → `12, 22 40 00` off `10` (`len=47`, `siemens`) → `12, 22 40 00` off `13` (`len=43..47`, `/4`, `bosch`) → `12, 22 48 07` (`len=5`, `/4`, `bosch`) → `12, 22 58 19` (`len=5`, `s16be/2`, `bosch`) → `12, 22 58 0C` (`len=4`, `*40`, `bosch`)
   - `VOLT` (`0.1V`, `90..165`): `12, 22 F4 42` (UDS 5B) → **`60, 21 21` (4B BE mV `/100`, verified idling `0x38BA = 14.5V` & ignition-on `0x2E5F = 11.8V`)** → `63, 22 17 0C` (CIC 5B mV). *(Note: `0x18 21 02` is 6HP ATF temp, permanently removed.)*
   - `FUEL` (`0.1L`, `0..1000`): **`60, 21 0A` off `8` (`U16_BE * 10 / 128`, min_len 10)** → `60, 22 D1 0D` → `60, 22 20 10`
 - **Channel revival**: `SDATA_AUTOPROBE_UNLOCK_FAILS = 10u`, `SDATA_AUTOPROBE_REVIVE_MS = 15000u`. Once all candidates for a channel are marked dead, `sdata_autoprobe_maybe_revive()` clears `rule_dead`/`rule_misses` after 15s (or immediately on reconnect) so transient multi-frame drops never permanently freeze a metric at `--`.

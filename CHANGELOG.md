@@ -1,5 +1,30 @@
 # Changelog / 更新日志
 
+## v1.0.2 (2026-12-22) — Bosch MEVD17 / N20 / N55 / N46 Telemetry Fix / 博世发动机遥测精准修复
+
+### 中文说明
+- **修复 E89 Z4 28i（N20B20 / Bosch MEVD17.2.4）机油温度误报 `-34 °C` 与引擎转速显示 `--`**：
+  - 自动读取 `0x12 1A 80` 应答中的 DME 供应商标识（`rsp[18]`：`0x04`=Siemens/Continental，`0x08`=Bosch），彻底消除跨厂商同 DID 交叉误锁。
+  - 将 Siemens `MSV80` 的 `22 40 00` 规则严格收紧为 `len=47 + vendor=siemens`（绝不破坏 E92 N52 实车体验）。
+  - **永久移除**此前误当机油温度的 `22 58 1D`（实为排气凸轮轴目标角度）。
+  - 新增 `s16be` 有符号大端解码与 Bosch `MEVD17.2` / `MEVD17.2.4` / `MEV17N46` 官方只读映射：
+    - 水温：`22 40 00` off=22 (`len=43..47`)、`22 58 05` (`len=4`, E89 实车已验)、`22 43 00` (`len=4`)
+    - 机油温度：`22 58 22` (`len=4`, `raw-60`)、`22 44 08` (`len=5`, `s16be/10`)、`22 44 02` (`len=5`, `raw*3/4-48`)
+    - 转速：`22 40 00` off=13 (`len=43..47`, `/4`)、`22 48 07` (`len=5`, `/4`)、`22 58 19` (`len=5`, `s16be/2`)、`22 58 0C` (`len=4`, `*40`)
+- **增强 `tools/gen_hmi_profile.py` 后期 C1A (`B1203`) 识别**：可从后期 C1A `fs0.img` 提取并识别 `HmiMain` 构建号；若缺少 `CPeerL6StatusBar` 导出符号则明确提示安全降级原因，绝不输出无效 INI。
+- **增强首轮探测诊断日志**：`sdata.log` 记录 `DME vendor=0xXX`，`probe_hits.txt` 首轮记录 `SKIP` / `NRC` / `TO` / `MERR` 并将 `BAD`/`SKIP` 响应截断放宽至 64 字节。
+
+### English
+- **Fixed E89 Z4 28i (N20B20 / Bosch MEVD17.2.4) showing `-34 °C` oil temp and `--` RPM**:
+  - Auto-detects DME vendor from `0x12 1A 80` (`rsp[18]`: `0x04`=Siemens/Continental, `0x08`=Bosch) so same-DID frames never cross-lock across vendors.
+  - Tightened Siemens `MSV80` `22 40 00` rules to exact `len=47, vendor=siemens` (zero regression on E92 N52).
+  - **Permanently removed** erroneous `22 58 1D` (exhaust camshaft target angle, not oil temperature).
+  - Added `s16be` decoding and official Bosch `MEVD17.2` / `MEVD17.2.4` / `MEV17N46` read-only DIDs for WT (`22 40 00` off=22, `22 58 05`, `22 43 00`), OIL (`22 58 22`, `22 44 08`, `22 44 02`), and RPM (`22 40 00` off=13, `22 48 07`, `22 58 19`, `22 58 0C`).
+- **Improved `tools/gen_hmi_profile.py` for late C1A (`B1203`) `fs0.img`**: Extracts embedded `HmiMain` via controller-directory fallback, prints its build string, and exits clearly explaining safe downgrade when `CPeerL6StatusBar` symbols are absent.
+- **Improved first-round probe observability**: Logs `DME vendor=0xXX` in `sdata.log`, logs `SKIP`/`NRC`/`TO`/`MERR` on round 1 in `probe_hits.txt`, and widens hex dump truncation to 64 bytes.
+
+---
+
 ## v1.0.1 (2026-12-22) — Late CIC C1A Compatibility Fix & Diagnostics / 后期 CIC C1A 兼容性修复与安装诊断升级
 
 ### 中文说明

@@ -63,14 +63,14 @@ HmiMain (SH-4 QNX 6.3.2)
 | Engine / DME / DDE | Chassis Examples | Template | Verification |
 |---|---|---|---|
 | **N52 / N53 / N54 (`MSV80` / `MSD80` / `MSD81`)** | E90/E92/E93, E60, E70 | `e9x_e60_e70_n52_n53_n54_msv80_msd80.ini` | **E92 N52 real-car verified** (N53/N54 candidates included) |
-| **N55 / N20 (`MEVD17.2` / `MEVD17.2.4`)** | E82/E9x LCI, F10, F25 | `e8x_e9x_f10_n55_n20_mevd172.ini` | Candidate (community verify) |
+| **N55 / N20 / late N46 (`MEVD17.2` / `MEVD17.2.4` / `MEV17N46`)** | E82/E89/E9x LCI, F10, F25 | `e8x_e9x_f10_n55_n20_mevd172.ini` | **E89 N20 WT verified**; Bosch DIDs & vendor auto-detect added |
 | **S65 / S85 (`MSS60` / `MSS65`)** | E9x M3, E60 M5, E63 M6 | `e9x_m3_e60_m5_s65_s85.ini` | Candidate (community verify) |
 | **N63 / S63 V8 (`MSD85` / `MEVD17.2.8`)** | E70/E71, F01, F10/F12 | `e70_f01_f10_n63_s63_v8.ini` | Candidate (community verify) |
 | **M57 / N47 / N57 Diesel (`DDE6` / `DDE7`)** | E60/E70/E9x/F10 | `diesel_m57_n47_n57_dde.ini` | Candidate (community verify) |
 | **Generic OBD-II / UDS (`22 F4xx` + `21 0A`)** | Most BMW engines | `obd_uds_generic_fallback.ini` | Built-in fallback |
 | **Universal Autoprobe (Default Template)** | All E-series & F-series CIC | `universal_autoprobe.ini` | Default commented template |
 
-By default, leaving `pid_map.ini` commented out (as in `universal_autoprobe.ini`) runs the **built-in universal autoprobe table** (real-car verified E92 N52 rules — `MSV80 22 40 00`, `KOMBI 21 0A` fuel, and `KOMBI 21 21` 4B mV voltage — plus OBD-UDS `22 F405/F45C/F40C/F442`, `22 58xx`, `22 D10D`, and CIC `22 17 0C` fallback, with automatic 15s cooldown channel revival so no transient bus hiccup can permanently lock out a metric).
+By default, leaving `pid_map.ini` commented out (as in `universal_autoprobe.ini`) runs the **built-in universal autoprobe table**: auto-detects DME vendor via `0x12 1A 80` (`rsp[18]`: `0x04`=Siemens, `0x08`=Bosch) so **E92 N52 (`MSV80 22 40 00`, `len=47`)** and **E89 N20 / N55 / late N46 (`MEVD17`/`MEV17` `22 40 00` `len=43..47`, `22 58 05`, `22 43 00`, `22 58 22`, `22 44 08`, `22 44 02`, `22 48 07`, `22 58 19`, `22 58 0C`)** never collide, alongside verified `KOMBI 21 0A` fuel, `KOMBI 21 21` 4B mV voltage, OBD-UDS `22 F4xx`, `22 D10D`, and CIC `22 17 0C` fallback, with automatic 15s cooldown channel revival.
 
 ---
 

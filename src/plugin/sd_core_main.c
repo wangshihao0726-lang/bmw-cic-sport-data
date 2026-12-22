@@ -49,6 +49,7 @@ typedef struct sd_core_state {
 
     int               ecu_online[4];
     int               ecu_online_count;
+    uint8_t           dme_vendor;
     int               hits_logged;
     int               consec_io_errs;
     int               consec_most_errs;
@@ -294,6 +295,8 @@ static void save_snapshot_now(void)
     sdata_append_i32(g_snap_buf, sizeof(g_snap_buf), g_sd.ecu_online_count);
     sdata_str_append(g_snap_buf, sizeof(g_snap_buf), " locked=");
     sdata_append_i32(g_snap_buf, sizeof(g_snap_buf), sdata_autoprobe_locked_count(&g_sd.ap));
+    sdata_str_append(g_snap_buf, sizeof(g_snap_buf), " dme_vendor=0x");
+    sdata_append_hex_u8(g_snap_buf, sizeof(g_snap_buf), g_sd.dme_vendor);
     sdata_str_append(g_snap_buf, sizeof(g_snap_buf), " proto=");
     sdata_str_append(g_snap_buf, sizeof(g_snap_buf), g_sd.moip.proto_gmtp ? "GMTP_V1" : "MOIP_1_2");
     sdata_str_append(g_snap_buf, sizeof(g_snap_buf), " transport=");
@@ -395,7 +398,7 @@ static void log_locked_fail_event(const char *tag, uint8_t ch, uint8_t ecu,
         sdata_str_append(g_probe_log_line, sizeof(g_probe_log_line), " len=");
         sdata_append_u32(g_probe_log_line, sizeof(g_probe_log_line), (uint32_t)rsp_len);
         sdata_str_append(g_probe_log_line, sizeof(g_probe_log_line), " rsp=");
-        sdata_append_hex_bytes(g_probe_log_line, sizeof(g_probe_log_line), rsp, (rsp_len > 32u) ? 32u : rsp_len, ' ');
+        sdata_append_hex_bytes(g_probe_log_line, sizeof(g_probe_log_line), rsp, (rsp_len > 64u) ? 64u : rsp_len, ' ');
     } else if (nrc_or_err != 0u || info != 0u) {
         sdata_str_append(g_probe_log_line, sizeof(g_probe_log_line), " code=0x");
         sdata_append_hex_u8(g_probe_log_line, sizeof(g_probe_log_line), nrc_or_err);
@@ -601,11 +604,16 @@ static void probe_ecu_ident_all(void)
             }
         }
         if (r == 0 || r == 1) {
+            uint8_t detected_vendor = SDATA_DME_VENDOR_ANY;
             ++online;
             sdata_mutex_lock(&g_sd_mtx);
             g_sd.ecu_online[i] = 1;
             if (r == 0) {
                 sdata_telemetry_set_ecu_ident(&g_sd.tel, ecus[i], g_worker_rsp.bytes, g_worker_rsp.size);
+                if (ecus[i] == SDATA_ECU_DME && !used_f190) {
+                    detected_vendor = sdata_extract_1a80_vendor(g_worker_rsp.bytes, g_worker_rsp.size);
+                    g_sd.dme_vendor = detected_vendor;
+                }
             }
             sdata_mutex_unlock(&g_sd_mtx);
             if (r == 0 && !g_sd.hits_logged) {
@@ -613,6 +621,19 @@ static void probe_ecu_ident_all(void)
                     log_probe_hit(ecus[i], req_f190, sizeof(req_f190), g_worker_rsp.bytes, g_worker_rsp.size);
                 } else {
                     log_probe_hit(ecus[i], req_1a80, sizeof(req_1a80), g_worker_rsp.bytes, g_worker_rsp.size);
+                    if (ecus[i] == SDATA_ECU_DME && detected_vendor != SDATA_DME_VENDOR_ANY) {
+                        if (detected_vendor == SDATA_DME_VENDOR_BOSCH) {
+                            core_log("DME vendor=0x08 (Bosch)");
+                        } else if (detected_vendor == SDATA_DME_VENDOR_SIEMENS) {
+                            core_log("DME vendor=0x04 (Siemens)");
+                        } else {
+                            char vmsg[32];
+                            vmsg[0] = '\0';
+                            sdata_str_append(vmsg, sizeof(vmsg), "DME vendor=0x");
+                            sdata_append_hex_u8(vmsg, sizeof(vmsg), detected_vendor);
+                            core_log(vmsg);
+                        }
+                    }
                 }
             }
         }
@@ -798,7 +819,7 @@ typedef struct sd_req_cache_entry {
 } sd_req_cache_entry_t;
 
 /* 仅由唯一工作线程 worker_main 访问，放在静态段避免占用 QNX 线程栈 */
-#define SD_ROUND_CACHE_CAP 16u
+#define SD_ROUND_CACHE_CAP 24u
 static sd_req_cache_entry_t g_round_cache[SD_ROUND_CACHE_CAP];
 
 static void poll_rules_round(void)
@@ -833,6 +854,10 @@ static void poll_rules_round(void)
         /* 若已知 4-ECU 在线列表已建立且目标 ECU 离线（如手动挡无 0x18 EGS），未锁定时直接跳过 */
         if (!g_sd.ap.locked[r->channel] && g_sd.ecu_online_count > 0 &&
             is_known_4ecu(r->ecu) && !is_ecu_online(r->ecu)) {
+            continue;
+        }
+        /* 若已识别 DME 供应商 (Bosch 0x08 / Siemens 0x04)，未锁定时跳过不匹配供应商的候选 */
+        if (!g_sd.ap.locked[r->channel] && !sdata_pid_rule_vendor_matches(r, g_sd.dme_vendor)) {
             continue;
         }
         /* 绝对防线：每条请求发包前再过 ECU 地址与只读白名单 */
@@ -882,6 +907,7 @@ static void poll_rules_round(void)
             uint32_t now_ms = sdata_clock_ms();
             int locked_ok;
             int log_bad = 0;
+            int log_skip = 0;
             sdata_mutex_lock(&g_sd_mtx);
             g_sd.consec_io_errs = 0;
             g_sd.consec_most_errs = 0;
@@ -894,6 +920,9 @@ static void poll_rules_round(void)
                 /* 修复 rc==0 但长度/数值校验失败未记 miss 导致 350ms 死循环发包，以及已锁通道失配自愈 */
                 if (!g_sd.ap.locked[r->channel]) {
                     sdata_autoprobe_mark_miss(&g_sd.ap, i);
+                    if (!g_sd.hits_logged && !from_cache) {
+                        log_skip = 1;
+                    }
                 } else {
                     if (g_sd.ch_fail_logged[r->channel] < 3u) {
                         ++g_sd.ch_fail_logged[r->channel];
@@ -906,12 +935,16 @@ static void poll_rules_round(void)
             if (log_bad) {
                 log_locked_fail_event("BAD", r->channel, r->ecu, r->req, r->req_len,
                                       0u, 0u, rsp_ptr->bytes, rsp_ptr->size);
+            } else if (log_skip) {
+                log_locked_fail_event("SKIP", r->channel, r->ecu, r->req, r->req_len,
+                                      0u, 0u, rsp_ptr->bytes, rsp_ptr->size);
             }
             if (locked_ok && !g_sd.hits_logged) {
                 log_probe_hit(r->ecu, r->req, r->req_len, rsp_ptr->bytes, rsp_ptr->size);
             }
         } else if (rc == 1) {
             int log_nrc = 0;
+            int log_probe_nrc = 0;
             sdata_mutex_lock(&g_sd_mtx);
             g_sd.consec_io_errs = 0;
             g_sd.consec_most_errs = 0;
@@ -921,6 +954,9 @@ static void poll_rules_round(void)
             }
             if (!g_sd.ap.locked[r->channel]) {
                 sdata_autoprobe_mark_miss(&g_sd.ap, i);
+                if (!g_sd.hits_logged && !from_cache) {
+                    log_probe_nrc = 1;
+                }
             } else {
                 if (g_sd.ch_fail_logged[r->channel] < 3u) {
                     ++g_sd.ch_fail_logged[r->channel];
@@ -932,9 +968,12 @@ static void poll_rules_round(void)
             if (log_nrc) {
                 log_locked_fail_event("LOCK_NRC", r->channel, r->ecu, r->req, r->req_len,
                                       nrc, 0u, (const uint8_t *)0, 0u);
+            } else if (log_probe_nrc) {
+                log_probe_status(r->ecu, r->req, r->req_len, rc, nrc, (const uint8_t *)0, 0u);
             }
         } else if (rc == 2) {
             int log_to = 0;
+            int log_probe_to = 0;
             sdata_mutex_lock(&g_sd_mtx);
             g_sd.consec_most_errs = 0;
             if (!from_cache) {
@@ -942,6 +981,9 @@ static void poll_rules_round(void)
             }
             if (!g_sd.ap.locked[r->channel]) {
                 sdata_autoprobe_mark_miss(&g_sd.ap, i);
+                if (!g_sd.hits_logged && !from_cache) {
+                    log_probe_to = 1;
+                }
             } else {
                 if (g_sd.ch_fail_logged[r->channel] < 3u) {
                     ++g_sd.ch_fail_logged[r->channel];
@@ -953,9 +995,12 @@ static void poll_rules_round(void)
             if (log_to) {
                 log_locked_fail_event("LOCK_TO", r->channel, r->ecu, r->req, r->req_len,
                                       0u, 0u, (const uint8_t *)0, 0u);
+            } else if (log_probe_to) {
+                log_probe_status(r->ecu, r->req, r->req_len, rc, nrc, (const uint8_t *)0, 0u);
             }
         } else if (rc == 3) {
             int log_merr = 0;
+            int log_probe_merr = 0;
             int too_many = 0;
             uint8_t merr = g_sd.moip.most_error;
             uint8_t minfo = g_sd.moip.most_info;
@@ -971,6 +1016,9 @@ static void poll_rules_round(void)
             }
             if (!g_sd.ap.locked[r->channel]) {
                 sdata_autoprobe_mark_miss(&g_sd.ap, i);
+                if (!g_sd.hits_logged && !from_cache) {
+                    log_probe_merr = 1;
+                }
             } else {
                 if (g_sd.ch_fail_logged[r->channel] < 3u) {
                     ++g_sd.ch_fail_logged[r->channel];
@@ -982,6 +1030,8 @@ static void poll_rules_round(void)
             if (log_merr) {
                 log_locked_fail_event("LOCK_MERR", r->channel, r->ecu, r->req, r->req_len,
                                       merr, minfo, (const uint8_t *)0, 0u);
+            } else if (log_probe_merr) {
+                log_probe_status(r->ecu, r->req, r->req_len, rc, nrc, (const uint8_t *)0, 0u);
             }
             if (too_many) {
                 transport_lost = 1;
@@ -1034,6 +1084,7 @@ static void *worker_main(void *arg)
             memset(g_sd.ch_fail_logged, 0, sizeof(g_sd.ch_fail_logged));
             memset(g_sd.ecu_online, 0, sizeof(g_sd.ecu_online));
             g_sd.ecu_online_count = 0;
+            g_sd.dme_vendor = SDATA_DME_VENDOR_ANY;
             sdata_str_copy(g_sd.hint, sizeof(g_sd.hint), "Rescanning 4 ECUs...");
             sdata_mutex_unlock(&g_sd_mtx);
             backoff_ms = 500u;

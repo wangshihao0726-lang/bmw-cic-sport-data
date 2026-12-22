@@ -398,9 +398,9 @@ static void test_autoprobe_and_utf16(void)
     assert(n16 == 11u);
     assert(u16[0] == 'W' && u16[5] == 0x00b0u && u16[6] == 'C' && u16[10] == 0x6c34u && u16[11] == 0u);
 
-    /* 2. 全系通用自动探测表全部必须通过只读白名单、非广播地址且无 21 0B/0C/0D/0F/10 占位规则 */
+    /* 2. 全系通用自动探测表全部必须通过只读白名单、非广播地址、无 21 0B/0C/0D/0F/10 占位规则及无误写 22 58 1D */
     sdata_pid_map_load_e92_autoprobe(&map);
-    assert(map.count >= 10u);
+    assert(map.count >= 15u);
     {
         uint32_t i;
         for (i = 0u; i < map.count; ++i) {
@@ -409,6 +409,10 @@ static void test_autoprobe_and_utf16(void)
             if (map.rules[i].req[0] == 0x21u) {
                 uint8_t lid = map.rules[i].req[1];
                 assert(lid != 0x0bu && lid != 0x0cu && lid != 0x0du && lid != 0x0fu && lid != 0x10u);
+            }
+            /* 22 58 1D 实为排气凸轮轴目标角，永久禁止出现在探测表中 */
+            if (map.rules[i].req_len == 3u && map.rules[i].req[0] == 0x22u) {
+                assert(!(map.rules[i].req[1] == 0x58u && map.rules[i].req[2] == 0x1du));
             }
         }
     }
@@ -568,7 +572,7 @@ static void test_autoprobe_and_utf16(void)
         }
     }
 
-    /* 3b. pid_map.ini 新长度字段、广播地址拒绝、scale_num 溢出防护与小数拦截 */
+    /* 3b. pid_map.ini 新长度字段、供应商字段、s16be、广播地址拒绝、scale_num 溢出防护与小数拦截 */
     {
         sdata_pid_map_t pm_check;
         const char *bad_and_good =
@@ -577,14 +581,20 @@ static void test_autoprobe_and_utf16(void)
             "WT=12,22F405,3,u8,0.75,1,-40,-40,150,len=4\n"       /* 小数 scale_num 拒 */
             "WT=12,22F405,3,u8,40000,1,-40,-40,150,len=4\n"      /* 超 32767 溢出拒 */
             "WT=12,22F405,3,u8,1,1,-40,150,-40,len=4\n"          /* min > max 拒 */
-            "WT=12,224000,19,u8,3,4,-48,-40,150,verified,minlen=40\n"
-            "OIL=12,22F45C,3,u8,1,1,-40,-40,180,len=4\n"
+            "WT=12,22F405,3,u8,1,1,-40,-40,150,vendor=unknown\n" /* 非法 vendor 拒 */
+            "WT=12,224000,19,u8,3,4,-48,-40,150,verified,len=47,vendor=siemens\n"
+            "WT=12,224000,22,u8,3,4,-48,-40,150,verified,len=43..47,vendor=bosch\n"
+            "OIL=12,224408,3,s16be,1,10,0,-40,180,len=5\n"
             "FUEL=60,22D10D,3,u16be,1,10,0,0,1000,len=5..6\n";
         assert(sdata_pid_map_parse_text(&pm_check, bad_and_good, strlen(bad_and_good)) == 0);
-        assert(pm_check.count == 3u);
-        assert(pm_check.rules[0].unverified_candidate == 0 && pm_check.rules[0].min_rsp_len == 40u && pm_check.rules[0].max_rsp_len == 0u);
-        assert(pm_check.rules[1].min_rsp_len == 4u && pm_check.rules[1].max_rsp_len == 4u);
-        assert(pm_check.rules[2].min_rsp_len == 5u && pm_check.rules[2].max_rsp_len == 6u);
+        assert(pm_check.count == 4u);
+        assert(pm_check.rules[0].unverified_candidate == 0 && pm_check.rules[0].min_rsp_len == 47u &&
+               pm_check.rules[0].max_rsp_len == 47u && pm_check.rules[0].dme_vendor == SDATA_DME_VENDOR_SIEMENS);
+        assert(pm_check.rules[1].min_rsp_len == 43u && pm_check.rules[1].max_rsp_len == 47u &&
+               pm_check.rules[1].dme_vendor == SDATA_DME_VENDOR_BOSCH);
+        assert(pm_check.rules[2].enc == SDATA_ENC_S16_BE && pm_check.rules[2].min_rsp_len == 5u &&
+               pm_check.rules[2].max_rsp_len == 5u && pm_check.rules[2].dme_vendor == SDATA_DME_VENDOR_ANY);
+        assert(pm_check.rules[3].min_rsp_len == 5u && pm_check.rules[3].max_rsp_len == 6u);
     }
 
     /* 4. 连续两次失败自动标记规则为 dead */
@@ -838,6 +848,146 @@ static void test_hmi_profile_i18n_and_pid_templates(void)
     printf("[PASS] test_hmi_profile_i18n_and_pid_templates\n");
 }
 
+static void test_bosch_mevd17_and_vendor_isolation(void)
+{
+    sdata_pid_map_t map;
+    sdata_telemetry_t tel;
+    sdata_pid_rule_t s16_rule;
+    uint32_t i;
+
+    /* 1. 1A 80 供应商提取 (实车 E92 MSV80=0x04, E89 N20 MEVD17.2.4=0x08) */
+    static const uint8_t msv80_1a80[31] = {
+        0x5au, 0x80u, 0x00u, 0x00u, 0x07u, 0x62u, 0x90u, 0x52u,
+        0x00u, 0x0du, 0x00u, 0x00u, 0x4du, 0x57u, 0x20u, 0x10u,
+        0x01u, 0x20u, 0x04u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+        0x00u, 0x00u, 0x00u, 0x00u, 0xffu, 0xffu, 0xffu
+    };
+    static const uint8_t n20_1a80[31] = {
+        0x5au, 0x80u, 0x00u, 0x00u, 0x08u, 0x66u, 0x44u, 0x10u,
+        0x00u, 0x04u, 0x00u, 0x01u, 0x32u, 0x33u, 0x20u, 0x12u,
+        0x05u, 0x06u, 0x08u, 0x00u, 0x00u, 0x00u, 0x0au, 0x13u,
+        0x01u, 0x00u, 0x00u, 0x00u, 0xffu, 0xffu, 0xffu
+    };
+    static const uint8_t short_1a80[18] = { 0x5au, 0x80u };
+    static const uint8_t ff_1a80[20] = {
+        0x5au, 0x80u, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0xffu, 0
+    };
+    assert(sdata_extract_1a80_vendor(msv80_1a80, sizeof(msv80_1a80)) == SDATA_DME_VENDOR_SIEMENS);
+    assert(sdata_extract_1a80_vendor(n20_1a80, sizeof(n20_1a80)) == SDATA_DME_VENDOR_BOSCH);
+    assert(sdata_extract_1a80_vendor(short_1a80, sizeof(short_1a80)) == SDATA_DME_VENDOR_ANY);
+    assert(sdata_extract_1a80_vendor(ff_1a80, sizeof(ff_1a80)) == SDATA_DME_VENDOR_ANY);
+
+    /* 2. SDATA_ENC_S16_BE 正负温度与越界校验 */
+    memset(&s16_rule, 0, sizeof(s16_rule));
+    s16_rule.enabled = 1;
+    s16_rule.channel = SDATA_CH_OIL;
+    s16_rule.ecu = SDATA_ECU_DME;
+    s16_rule.req_len = 3u;
+    s16_rule.req[0] = 0x22u; s16_rule.req[1] = 0x44u; s16_rule.req[2] = 0x08u;
+    s16_rule.offset = 3u; s16_rule.enc = SDATA_ENC_S16_BE;
+    s16_rule.min_rsp_len = 5u; s16_rule.max_rsp_len = 5u;
+    s16_rule.scale_num = 1; s16_rule.scale_den = 10; s16_rule.offset_val = 0;
+    s16_rule.min_valid = -40; s16_rule.max_valid = 180;
+
+    sdata_telemetry_init(&tel, 1000u);
+    {
+        static const uint8_t pos_rsp[5] = { 0x62u, 0x44u, 0x08u, 0x03u, 0x52u }; /* 850 / 10 = 85C */
+        static const uint8_t neg_rsp[5] = { 0x62u, 0x44u, 0x08u, 0xffu, 0x83u }; /* -125 / 10 = -12C */
+        static const uint8_t oor_rsp[5] = { 0x62u, 0x44u, 0x08u, 0xfdu, 0x00u }; /* -768 / 10 = -76C < -40 */
+        assert(sdata_pid_decode_and_apply(&s16_rule, pos_rsp, sizeof(pos_rsp), &tel, 10u) == 1);
+        assert(tel.ch[SDATA_CH_OIL].value == 85);
+        assert(sdata_pid_decode_and_apply(&s16_rule, neg_rsp, sizeof(neg_rsp), &tel, 20u) == 1);
+        assert(tel.ch[SDATA_CH_OIL].value == -12);
+        assert(sdata_pid_decode_and_apply(&s16_rule, oor_rsp, sizeof(oor_rsp), &tel, 30u) == 0);
+    }
+
+    /* 3. 回归验证 E89 N20 真实 43 字节 22 40 00 帧 + 全部 Bosch MEVD17/MEV17 官方 DID */
+    sdata_pid_map_load_universal_autoprobe(&map);
+    {
+        uint8_t n20_4000[43];
+        static const uint8_t rsp_5805[4] = { 0x62u, 0x58u, 0x05u, 0x8fu };        /* 143*3/4-48 = 59C */
+        static const uint8_t rsp_5822[4] = { 0x62u, 0x58u, 0x22u, 0x96u };        /* 150-60 = 90C */
+        static const uint8_t rsp_4408[5] = { 0x62u, 0x44u, 0x08u, 0x03u, 0x7au }; /* 890/10 = 89C */
+        static const uint8_t rsp_4402[5] = { 0x62u, 0x44u, 0x02u, 0x00u, 0xb8u }; /* 184*3/4-48 = 90C */
+        static const uint8_t rsp_4807[5] = { 0x62u, 0x48u, 0x07u, 0x0bu, 0xb8u }; /* 3000/4 = 750 rpm */
+        static const uint8_t rsp_5819[5] = { 0x62u, 0x58u, 0x19u, 0x05u, 0xdcu }; /* 1500/2 = 750 rpm */
+        static const uint8_t rsp_580c[4] = { 0x62u, 0x58u, 0x0cu, 0x13u };        /* 19*40 = 760 rpm */
+        int hit_bosch_wt = 0, hit_bosch_rpm = 0, hit_5805 = 0;
+        int hit_5822 = 0, hit_4408 = 0, hit_4402 = 0;
+        int hit_4807 = 0, hit_5819 = 0, hit_580c = 0;
+
+        memset(n20_4000, 0, sizeof(n20_4000));
+        n20_4000[0] = 0x62u; n20_4000[1] = 0x40u; n20_4000[2] = 0x00u;
+        n20_4000[10] = 0xffu; n20_4000[11] = 0x00u;
+        n20_4000[13] = 0x0au; n20_4000[14] = 0xc4u; /* 2756 / 4 = 689 rpm */
+        n20_4000[22] = 0x8fu;                       /* 143 * 3 / 4 - 48 = 59C */
+        n20_4000[30] = 0x13u;                       /* 过去误锁 MSV80 会算出 -34C */
+
+        for (i = 0u; i < map.count; ++i) {
+            const sdata_pid_rule_t *r = &map.rules[i];
+            if (r->ecu == SDATA_ECU_DME && r->req_len == 3u &&
+                r->req[0] == 0x22u && r->req[1] == 0x40u && r->req[2] == 0x00u) {
+                if (r->dme_vendor == SDATA_DME_VENDOR_SIEMENS) {
+                    /* Siemens MSV80 规则绝不可误锁 N20 43B 帧，且不可匹配 Bosch 供应商 */
+                    assert(sdata_pid_rule_vendor_matches(r, SDATA_DME_VENDOR_BOSCH) == 0);
+                    assert(sdata_pid_rule_vendor_matches(r, SDATA_DME_VENDOR_SIEMENS) == 1);
+                    assert(sdata_pid_decode_and_apply(r, n20_4000, sizeof(n20_4000), &tel, 50u) == 0);
+                } else if (r->dme_vendor == SDATA_DME_VENDOR_BOSCH) {
+                    assert(sdata_pid_rule_vendor_matches(r, SDATA_DME_VENDOR_BOSCH) == 1);
+                    assert(sdata_pid_rule_vendor_matches(r, SDATA_DME_VENDOR_SIEMENS) == 0);
+                    assert(sdata_pid_decode_and_apply(r, n20_4000, sizeof(n20_4000), &tel, 50u) == 1);
+                    if (r->channel == SDATA_CH_WT) {
+                        assert(tel.ch[SDATA_CH_WT].value == 59);
+                        hit_bosch_wt = 1;
+                    } else if (r->channel == SDATA_CH_RPM) {
+                        assert(tel.ch[SDATA_CH_RPM].value == 689);
+                        hit_bosch_rpm = 1;
+                    }
+                }
+            }
+            if (r->req_len == 3u && r->req[0] == 0x22u && r->req[1] == 0x58u && r->req[2] == 0x05u) {
+                assert(sdata_pid_decode_and_apply(r, rsp_5805, sizeof(rsp_5805), &tel, 60u) == 1);
+                assert(tel.ch[SDATA_CH_WT].value == 59);
+                hit_5805 = 1;
+            }
+            if (r->req_len == 3u && r->req[0] == 0x22u && r->req[1] == 0x58u && r->req[2] == 0x22u) {
+                assert(sdata_pid_decode_and_apply(r, rsp_5822, sizeof(rsp_5822), &tel, 60u) == 1);
+                assert(tel.ch[SDATA_CH_OIL].value == 90);
+                hit_5822 = 1;
+            }
+            if (r->req_len == 3u && r->req[0] == 0x22u && r->req[1] == 0x44u && r->req[2] == 0x08u) {
+                assert(sdata_pid_decode_and_apply(r, rsp_4408, sizeof(rsp_4408), &tel, 60u) == 1);
+                assert(tel.ch[SDATA_CH_OIL].value == 89);
+                hit_4408 = 1;
+            }
+            if (r->req_len == 3u && r->req[0] == 0x22u && r->req[1] == 0x44u && r->req[2] == 0x02u) {
+                assert(sdata_pid_decode_and_apply(r, rsp_4402, sizeof(rsp_4402), &tel, 60u) == 1);
+                assert(tel.ch[SDATA_CH_OIL].value == 90);
+                hit_4402 = 1;
+            }
+            if (r->req_len == 3u && r->req[0] == 0x22u && r->req[1] == 0x48u && r->req[2] == 0x07u) {
+                assert(sdata_pid_decode_and_apply(r, rsp_4807, sizeof(rsp_4807), &tel, 60u) == 1);
+                assert(tel.ch[SDATA_CH_RPM].value == 750);
+                hit_4807 = 1;
+            }
+            if (r->req_len == 3u && r->req[0] == 0x22u && r->req[1] == 0x58u && r->req[2] == 0x19u) {
+                assert(sdata_pid_decode_and_apply(r, rsp_5819, sizeof(rsp_5819), &tel, 60u) == 1);
+                assert(tel.ch[SDATA_CH_RPM].value == 750);
+                hit_5819 = 1;
+            }
+            if (r->req_len == 3u && r->req[0] == 0x22u && r->req[1] == 0x58u && r->req[2] == 0x0cu) {
+                assert(sdata_pid_decode_and_apply(r, rsp_580c, sizeof(rsp_580c), &tel, 60u) == 1);
+                assert(tel.ch[SDATA_CH_RPM].value == 760);
+                hit_580c = 1;
+            }
+        }
+        assert(hit_bosch_wt && hit_bosch_rpm && hit_5805 && hit_5822 && hit_4408 &&
+               hit_4402 && hit_4807 && hit_5819 && hit_580c);
+    }
+
+    printf("[PASS] test_bosch_mevd17_and_vendor_isolation\n");
+}
+
 int main(void)
 {
     test_math();
@@ -847,6 +997,7 @@ int main(void)
     test_autoprobe_and_utf16();
     test_v7_topbar_menu_and_split();
     test_hmi_profile_i18n_and_pid_templates();
+    test_bosch_mevd17_and_vendor_isolation();
     printf("ALL CORE UNIT TESTS PASSED.\n");
     return 0;
 }

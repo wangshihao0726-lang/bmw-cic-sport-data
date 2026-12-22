@@ -128,6 +128,8 @@ int sdata_pid_decode_and_apply(const sdata_pid_rule_t *rule,
                                sdata_telemetry_t *t, uint32_t now_ms)
 {
     uint32_t raw = 0u;
+    int32_t raw_s = 0;
+    int is_signed = 0;
     int32_t val;
     if (!rule || !rule->enabled || !rsp || !t || rule->req_len == 0u) return 0;
     if (len == 0u || rsp[0] != (uint8_t)(rule->req[0] + 0x40u)) return 0;
@@ -174,15 +176,21 @@ int sdata_pid_decode_and_apply(const sdata_pid_rule_t *rule,
         if (rule->offset + 1u >= len) return 0;
         raw = ((uint32_t)rsp[rule->offset + 1u] << 8) | (uint32_t)rsp[rule->offset];
         break;
+    case SDATA_ENC_S16_BE:
+        if (rule->offset + 1u >= len) return 0;
+        raw = ((uint32_t)rsp[rule->offset] << 8) | (uint32_t)rsp[rule->offset + 1u];
+        raw_s = (int32_t)(int16_t)(uint16_t)raw;
+        is_signed = 1;
+        break;
     default:
         return 0;
     }
 
-    /* 限制 |scale_num| <= 32767，确保最大 u16(65535) * scale_num 永不触发 int32 溢出 UB */
+    /* 限制 |scale_num| <= 32767，确保最大 u16(65535)/s16(-32768) * scale_num 永不触发 int32 溢出 UB */
     if (rule->scale_num < -32767 || rule->scale_num > 32767) return 0;
     {
         int32_t den = (rule->scale_den == 0) ? 1 : rule->scale_den;
-        int32_t prod = (int32_t)raw * rule->scale_num;
+        int32_t prod = is_signed ? (raw_s * rule->scale_num) : ((int32_t)raw * rule->scale_num);
         val = sdata_sdiv32(prod, den) + rule->offset_val;
     }
 
@@ -288,11 +296,33 @@ void sdata_pid_map_load_defaults(sdata_pid_map_t *map, int enable_unverified_can
     }
 }
 
-static void add_u22_rule(sdata_pid_map_t *map, uint8_t ch, uint8_t ecu,
-                         uint8_t hi, uint8_t lo, uint8_t off, sdata_enc_t enc,
-                         uint16_t min_rsp_len, uint16_t max_rsp_len,
-                         int32_t snum, int32_t sden, int32_t oval,
-                         int32_t vmin, int32_t vmax)
+uint8_t sdata_extract_1a80_vendor(const uint8_t *rsp, size_t len)
+{
+    uint8_t v;
+    if (!rsp || len < 19u) return SDATA_DME_VENDOR_ANY;
+    if (rsp[0] != 0x5au || rsp[1] != 0x80u) return SDATA_DME_VENDOR_ANY;
+    v = rsp[18];
+    if (v == 0x00u || v == 0xffu) return SDATA_DME_VENDOR_ANY;
+    return v;
+}
+
+int sdata_pid_rule_vendor_matches(const sdata_pid_rule_t *rule, uint8_t detected_dme_vendor)
+{
+    if (!rule) return 0;
+    if (rule->ecu != SDATA_ECU_DME ||
+        rule->dme_vendor == SDATA_DME_VENDOR_ANY ||
+        detected_dme_vendor == SDATA_DME_VENDOR_ANY) {
+        return 1;
+    }
+    return (rule->dme_vendor == detected_dme_vendor) ? 1 : 0;
+}
+
+static void add_u22_vendor_rule(sdata_pid_map_t *map, uint8_t ch, uint8_t ecu,
+                                uint8_t dme_vendor,
+                                uint8_t hi, uint8_t lo, uint8_t off, sdata_enc_t enc,
+                                uint16_t min_rsp_len, uint16_t max_rsp_len,
+                                int32_t snum, int32_t sden, int32_t oval,
+                                int32_t vmin, int32_t vmax)
 {
     sdata_pid_rule_t *r;
     if (!map || map->count >= SDATA_PID_MAX_RULES) return;
@@ -301,6 +331,7 @@ static void add_u22_rule(sdata_pid_map_t *map, uint8_t ch, uint8_t ecu,
     r->unverified_candidate = 1;
     r->channel = ch;
     r->ecu = ecu;
+    r->dme_vendor = dme_vendor;
     r->req_len = 3u;
     r->req[0] = 0x22u;
     r->req[1] = hi;
@@ -314,6 +345,17 @@ static void add_u22_rule(sdata_pid_map_t *map, uint8_t ch, uint8_t ecu,
     r->offset_val = oval;
     r->min_valid = vmin;
     r->max_valid = vmax;
+}
+
+static void add_u22_rule(sdata_pid_map_t *map, uint8_t ch, uint8_t ecu,
+                         uint8_t hi, uint8_t lo, uint8_t off, sdata_enc_t enc,
+                         uint16_t min_rsp_len, uint16_t max_rsp_len,
+                         int32_t snum, int32_t sden, int32_t oval,
+                         int32_t vmin, int32_t vmax)
+{
+    add_u22_vendor_rule(map, ch, ecu, SDATA_DME_VENDOR_ANY,
+                        hi, lo, off, enc, min_rsp_len, max_rsp_len,
+                        snum, sden, oval, vmin, vmax);
 }
 
 static void add_u21_rule(sdata_pid_map_t *map, uint8_t ch, uint8_t ecu,
@@ -351,26 +393,36 @@ void sdata_pid_map_load_universal_autoprobe(sdata_pid_map_t *map)
 
     /*
      * 全系 BMW CIC 通用只读多候选探测表（全部经过 sdata_diag_allowed()，仅 0x22 / 0x21）：
-     *   - 优先带精确响应长度保护的 SAE 标准 UDS (22 F4 05/5C len=4, 22 F4 0C/42 len=5)，
-     *     防止非 MSV80 车型误锁专有大块 22 40 00；
-     *   - 紧接 E92 N52 MSV80 实车 47B 规则 22 40 00 (min_rsp_len=40)，在 MSV80 上
-     *     因 22 F4xx 返回 NRC，仍在第 1 轮内自动落入 22 40 00 精确锁定、零退化；
-     *   - 已移除未经验证、易全 0 误锁的占位规则 21 0B/0C/0D/0F/10；
+     *   - 优先带精确响应长度保护的 SAE 标准 UDS (22 F4 05/5C len=4, 22 F4 0C/42 len=5)；
+     *   - 通过 0x12 1A 80 rsp[18] (ID_LIEF_NR: 0x04=Siemens, 0x08=Bosch) 自动区分供应商，
+     *     彻底防止 Bosch MEVD17.2/MEVD17.2.4 (43B/47B) 与 Siemens MSV80 (47B) 交叉误锁；
+     *   - E92 N52 MSV80 22 40 00 严格收紧为 len=47..47 + vendor=siemens，零退化；
+     *   - 已永久移除误作机油温度的 22 58 1D（实为排气凸轮轴目标角），并补齐 Bosch
+     *     MEVD17.2/MEVD17.2.4/MEV17N46 官方机油温度 (22 58 22 / 22 44 08 / 22 44 02)
+     *     与转速 (22 40 00 off=13 / 22 48 07 / 22 58 19 / 22 58 0C)；
      *   - FUEL 上限 1000 (100.0L) 覆盖 X5/X6/7 系大油箱车型。
      */
-    /* WT 冷却液温度 (°C, -40..150) */
-    add_u22_rule(map, SDATA_CH_WT, SDATA_ECU_DME, 0xf4u, 0x05u,  3u, SDATA_ENC_U8,      4u,  4u,  1,   1, -40, -40, 150);
-    add_u22_rule(map, SDATA_CH_WT, SDATA_ECU_DME, 0x40u, 0x00u, 19u, SDATA_ENC_U8,     40u,  0u,  3,   4, -48, -40, 150);
-    add_u22_rule(map, SDATA_CH_WT, SDATA_ECU_DME, 0x58u, 0x05u,  3u, SDATA_ENC_U8,      4u,  6u,  3,   4, -48, -40, 150);
+    /* WT 冷却液温度 (°C, -40..150) — 保持 rules[0]=22F405, rules[1]=MSV80 224000 */
+    add_u22_vendor_rule(map, SDATA_CH_WT, SDATA_ECU_DME, SDATA_DME_VENDOR_ANY,     0xf4u, 0x05u,  3u, SDATA_ENC_U8,  4u,  4u,  1, 1, -40, -40, 150);
+    add_u22_vendor_rule(map, SDATA_CH_WT, SDATA_ECU_DME, SDATA_DME_VENDOR_SIEMENS, 0x40u, 0x00u, 19u, SDATA_ENC_U8, 47u, 47u,  3, 4, -48, -40, 150);
+    add_u22_vendor_rule(map, SDATA_CH_WT, SDATA_ECU_DME, SDATA_DME_VENDOR_BOSCH,   0x40u, 0x00u, 22u, SDATA_ENC_U8, 43u, 47u,  3, 4, -48, -40, 150);
+    add_u22_vendor_rule(map, SDATA_CH_WT, SDATA_ECU_DME, SDATA_DME_VENDOR_BOSCH,   0x58u, 0x05u,  3u, SDATA_ENC_U8,  4u,  4u,  3, 4, -48, -40, 150);
+    add_u22_vendor_rule(map, SDATA_CH_WT, SDATA_ECU_DME, SDATA_DME_VENDOR_BOSCH,   0x43u, 0x00u,  3u, SDATA_ENC_U8,  4u,  4u,  3, 4, -48, -40, 150);
 
-    /* OIL 机油温度 (°C, -40..180) */
-    add_u22_rule(map, SDATA_CH_OIL, SDATA_ECU_DME, 0xf4u, 0x5cu,  3u, SDATA_ENC_U8,     4u,  4u,  1,   1, -40, -40, 180);
-    add_u22_rule(map, SDATA_CH_OIL, SDATA_ECU_DME, 0x40u, 0x00u, 30u, SDATA_ENC_U8,    40u,  0u,  3,   4, -48, -40, 180);
-    add_u22_rule(map, SDATA_CH_OIL, SDATA_ECU_DME, 0x58u, 0x1du,  3u, SDATA_ENC_U8,     4u,  6u,  3,   4, -48, -40, 180);
+    /* OIL 机油温度 (°C, -40..180) — 已移除错误的 22 58 1D（凸轮轴目标角） */
+    add_u22_vendor_rule(map, SDATA_CH_OIL, SDATA_ECU_DME, SDATA_DME_VENDOR_ANY,     0xf4u, 0x5cu,  3u, SDATA_ENC_U8,     4u,  4u, 1,  1, -40, -40, 180);
+    add_u22_vendor_rule(map, SDATA_CH_OIL, SDATA_ECU_DME, SDATA_DME_VENDOR_SIEMENS, 0x40u, 0x00u, 30u, SDATA_ENC_U8,    47u, 47u, 3,  4, -48, -40, 180);
+    add_u22_vendor_rule(map, SDATA_CH_OIL, SDATA_ECU_DME, SDATA_DME_VENDOR_BOSCH,   0x58u, 0x22u,  3u, SDATA_ENC_U8,     4u,  4u, 1,  1, -60, -40, 180);
+    add_u22_vendor_rule(map, SDATA_CH_OIL, SDATA_ECU_DME, SDATA_DME_VENDOR_ANY,     0x44u, 0x08u,  3u, SDATA_ENC_S16_BE, 5u,  5u, 1, 10,   0, -40, 180);
+    add_u22_vendor_rule(map, SDATA_CH_OIL, SDATA_ECU_DME, SDATA_DME_VENDOR_BOSCH,   0x44u, 0x02u,  3u, SDATA_ENC_U16_BE, 5u,  5u, 3,  4, -48, -40, 180);
 
     /* RPM 发动机转速 (rpm, 0..9000) */
-    add_u22_rule(map, SDATA_CH_RPM, SDATA_ECU_DME, 0xf4u, 0x0cu,  3u, SDATA_ENC_U16_BE, 5u,  5u,  1,   4,   0,   0, 9000);
-    add_u22_rule(map, SDATA_CH_RPM, SDATA_ECU_DME, 0x40u, 0x00u, 10u, SDATA_ENC_U16_BE,40u,  0u,  1,   1,   0,   0, 9000);
+    add_u22_vendor_rule(map, SDATA_CH_RPM, SDATA_ECU_DME, SDATA_DME_VENDOR_ANY,     0xf4u, 0x0cu,  3u, SDATA_ENC_U16_BE, 5u,  5u,  1, 4, 0, 0, 9000);
+    add_u22_vendor_rule(map, SDATA_CH_RPM, SDATA_ECU_DME, SDATA_DME_VENDOR_SIEMENS, 0x40u, 0x00u, 10u, SDATA_ENC_U16_BE,47u, 47u,  1, 1, 0, 0, 9000);
+    add_u22_vendor_rule(map, SDATA_CH_RPM, SDATA_ECU_DME, SDATA_DME_VENDOR_BOSCH,   0x40u, 0x00u, 13u, SDATA_ENC_U16_BE,43u, 47u,  1, 4, 0, 0, 9000);
+    add_u22_vendor_rule(map, SDATA_CH_RPM, SDATA_ECU_DME, SDATA_DME_VENDOR_BOSCH,   0x48u, 0x07u,  3u, SDATA_ENC_U16_BE, 5u,  5u,  1, 4, 0, 0, 9000);
+    add_u22_vendor_rule(map, SDATA_CH_RPM, SDATA_ECU_DME, SDATA_DME_VENDOR_BOSCH,   0x58u, 0x19u,  3u, SDATA_ENC_S16_BE, 5u,  5u,  1, 2, 0, 0, 9000);
+    add_u22_vendor_rule(map, SDATA_CH_RPM, SDATA_ECU_DME, SDATA_DME_VENDOR_BOSCH,   0x58u, 0x0cu,  3u, SDATA_ENC_U8,     4u,  4u, 40, 1, 0, 0, 9000);
 
     /*
      * VOLT 系统电压 (0.1V 定点, 90..165 => 9.0..16.5V)：
@@ -824,6 +876,7 @@ static int parse_enc_name(const char *name, sdata_enc_t *out_enc)
     if (sdata_str_eq(name, "u8"))          { *out_enc = SDATA_ENC_U8; return 0; }
     if (sdata_str_eq(name, "u16be"))       { *out_enc = SDATA_ENC_U16_BE; return 0; }
     if (sdata_str_eq(name, "u16le"))       { *out_enc = SDATA_ENC_U16_LE; return 0; }
+    if (sdata_str_eq(name, "s16be"))       { *out_enc = SDATA_ENC_S16_BE; return 0; }
     if (sdata_str_eq(name, "gear_ascii"))  { *out_enc = SDATA_ENC_GEAR_ASCII; return 0; }
     if (sdata_str_eq(name, "gear_bmw"))    { *out_enc = SDATA_ENC_GEAR_BMW_CODE; return 0; }
     return -1;
@@ -902,6 +955,24 @@ static int parse_len_opt_token(const char *tok, sdata_pid_rule_t *rule)
         if (sdata_parse_u32(tok + 7, &v) != 0 || v > SDATA_DIAG_MAX_RSP) return -1;
         rule->max_rsp_len = (uint16_t)v;
         return 0;
+    }
+    if (tok[0] == 'v' && tok[1] == 'e' && tok[2] == 'n' &&
+        tok[3] == 'd' && tok[4] == 'o' && tok[5] == 'r' && tok[6] == '=') {
+        const char *vn = tok + 7;
+        if (sdata_str_eq(vn, "bosch") || sdata_str_eq(vn, "BOSCH")) {
+            rule->dme_vendor = SDATA_DME_VENDOR_BOSCH;
+            return 0;
+        }
+        if (sdata_str_eq(vn, "siemens") || sdata_str_eq(vn, "SIEMENS") ||
+            sdata_str_eq(vn, "continental") || sdata_str_eq(vn, "CONTINENTAL")) {
+            rule->dme_vendor = SDATA_DME_VENDOR_SIEMENS;
+            return 0;
+        }
+        if (sdata_str_eq(vn, "any") || sdata_str_eq(vn, "ANY")) {
+            rule->dme_vendor = SDATA_DME_VENDOR_ANY;
+            return 0;
+        }
+        return -1;
     }
     return -1;
 }

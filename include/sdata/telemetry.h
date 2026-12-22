@@ -24,6 +24,11 @@ extern "C" {
 #define SDATA_ECU_KOMBI  0x60u
 #define SDATA_ECU_CIC    0x63u /* CIC head unit (HU_CIC) */
 
+/* DME 供应商识别码（来自 0x12 1A 80 响应 rsp[18] / ID_LIEF_NR） */
+#define SDATA_DME_VENDOR_ANY     0x00u
+#define SDATA_DME_VENDOR_SIEMENS 0x04u /* Siemens / Continental (MSV80/MSD80/MSV70) */
+#define SDATA_DME_VENDOR_BOSCH   0x08u /* Bosch (MEVD17.2/MEVD17.2.4/MEV17N46) */
+
 /* 遥测通道索引 */
 enum {
     SDATA_CH_WT = 0,     /* 冷却液温度 (°C, 整数) */
@@ -50,6 +55,7 @@ typedef enum {
     SDATA_ENC_U8 = 0,
     SDATA_ENC_U16_BE,
     SDATA_ENC_U16_LE,
+    SDATA_ENC_S16_BE,
     SDATA_ENC_GEAR_ASCII,
     SDATA_ENC_GEAR_BMW_CODE
 } sdata_enc_t;
@@ -59,6 +65,7 @@ typedef struct sdata_pid_rule {
     int         unverified_candidate; /* 1 表示未经实车锁定 */
     uint8_t     channel;              /* SDATA_CH_* */
     uint8_t     ecu;                  /* SDATA_ECU_* */
+    uint8_t     dme_vendor;           /* SDATA_DME_VENDOR_* (仅对 DME 0x12 生效) */
     uint8_t     req_len;
     uint8_t     req[SDATA_PID_MAX_REQ];
     uint8_t     offset;               /* 数据相对响应报文起始字节偏移 */
@@ -123,6 +130,12 @@ void sdata_telemetry_set_ecu_ident(sdata_telemetry_t *t, uint8_t ecu, const uint
 int sdata_pid_decode_and_apply(const sdata_pid_rule_t *rule,
                                const uint8_t *rsp, size_t len,
                                sdata_telemetry_t *t, uint32_t now_ms);
+
+/* 从 0x12 1A 80 应答中提取 DME 供应商标识 (ID_LIEF_NR: 0x04=Siemens, 0x08=Bosch, 0=未知) */
+uint8_t sdata_extract_1a80_vendor(const uint8_t *rsp, size_t len);
+
+/* 判断规则是否与已探测到的 DME 供应商匹配（非 DME 或任一方未知均返回 1） */
+int sdata_pid_rule_vendor_matches(const sdata_pid_rule_t *rule, uint8_t detected_dme_vendor);
 
 /* 初始化默认 E92 候选探测表（默认仅启用标记清晰、严格只读的候选规则） */
 void sdata_pid_map_load_defaults(sdata_pid_map_t *map, int enable_unverified_candidates);
