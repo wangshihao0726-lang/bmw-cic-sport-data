@@ -1528,6 +1528,33 @@ def _extract_b1203_cds_hooks(elf: HmiElf) -> dict:
                             if off_cs != 0 and (off_cs & 3) == 0 and off_cs <= 0x10000:
                                 out["off_pxy_carspeed"] = off_cs
                         break
+    # Optional CPxyBase::CFktIDs::sendGet (verified via vt[6] - 0x74 standard SH-4 prologue)
+    fkt_vt_sym = "_ZTVN8CPxyBase7CFktIDsE"
+    if fkt_vt_sym in elf.sym_by_name:
+        fkt_vt6 = elf.ru32(elf.sym_by_name[fkt_vt_sym][0] + 8 + 6 * 4)
+        cand_get = fkt_vt6 - 0x74
+        cand_off = v2f(cand_get)
+        if cand_off is not None and cand_off + 10 <= len(elf.data):
+            prologue = bytes.fromhex("862fc62fe62fcbff224f")
+            if elf.data[cand_off:cand_off + 10] == prologue:
+                out["fn_fktids_get"] = cand_get
+                out["off_pxy_fktids"] = 0x68
+    # Optional CPxyVehicle::CVehicleDynamicEngine offset (verified via CVehInstrumentsOfSportController)
+    dyn_sym = "_ZN32CVehInstrumentsOfSportController22onVehicleDynamicEngineEP17CSvcFunctionProxy"
+    if dyn_sym in elf.sym_by_name:
+        dyn_va = elf.sym_by_name[dyn_sym][0]
+        dyn_off = v2f(dyn_va)
+        if dyn_off is not None:
+            for i in range(0, 0x40, 2):
+                w = struct.unpack_from("<H", elf.data, dyn_off + i)[0]
+                if (w & 0xff00) == 0x9100:
+                    lit_va = dyn_va + i + 4 + (w & 0xff) * 2
+                    loff = v2f(lit_va)
+                    if loff is not None:
+                        off_dyn = struct.unpack_from("<H", elf.data, loff)[0]
+                        if 0 < off_dyn < 0x6000 and (off_dyn & 3) == 0:
+                            out["off_pxy_dyneng"] = off_dyn
+                    break
     return out
 
 
@@ -1633,6 +1660,12 @@ def format_ini_b1203(name: str, build_str: str, sha256: str, res: dict, timer_pa
         ])
         if "off_pxy_carspeed" in res:
             lines.append(f"off_pxy_carspeed=0x{res['off_pxy_carspeed']:x}")
+        if "fn_fktids_get" in res:
+            lines.append(f"fn_fktids_get=0x{res['fn_fktids_get']:08x}")
+        if "off_pxy_fktids" in res:
+            lines.append(f"off_pxy_fktids=0x{res['off_pxy_fktids']:x}")
+        if "off_pxy_dyneng" in res:
+            lines.append(f"off_pxy_dyneng=0x{res['off_pxy_dyneng']:x}")
     lines.append("")
     return "\n".join(lines)
 

@@ -109,6 +109,9 @@ typedef struct sdata_hmi_profile {
     uint32_t off_pxy_engspeed;
     uint32_t off_pxy_fuel;
     uint32_t off_pxy_carspeed;
+    uint32_t fn_fktids_get;
+    uint32_t off_pxy_fktids;
+    uint32_t off_pxy_dyneng;
 } sdata_hmi_profile_t;
 
 void sdata_hmi_profile_init_defaults(sdata_hmi_profile_t *p);

@@ -1190,6 +1190,109 @@ static void test_b1203_b105_and_cds_decode(void)
     assert(sdata_native_decode_cds_raw(1, 0xffu, 140u, 0, 3200u, 1, 0xffu, 333u, &dec) == 1);
     assert(!dec.wt_valid && dec.oil_valid && dec.oil_c == 92 && !dec.rpm_valid && !dec.fuel_valid && dec.range_valid && dec.range_km == 333);
 
+    /* 5. 新增 CFktIDs / CVehicleDynamicEngine 内置值校验与旧版 ini 向后兼容 */
+    assert(b72.fn_fktids_get == 0x08d17f88u);
+    assert(b72.off_pxy_fktids == 0x0068u);
+    assert(b72.off_pxy_dyneng == 0x3bf8u);
+    assert(b105.fn_fktids_get == 0x08d18600u);
+    assert(b105.off_pxy_fktids == 0x0068u);
+    assert(b105.off_pxy_dyneng == 0x3bf8u);
+    {
+        sdata_hmi_profile_t compat = b105;
+        compat.fn_fktids_get = 0u;
+        compat.off_pxy_fktids = 0u;
+        compat.off_pxy_dyneng = 0u;
+        assert(sdata_hmi_profile_validate(&compat) == 1);
+        compat = b105;
+        compat.fn_fktids_get |= 1u;
+        assert(sdata_hmi_profile_validate(&compat) == 0);
+        compat = b105;
+        compat.off_pxy_dyneng = 0x3bf9u;
+        assert(sdata_hmi_profile_validate(&compat) == 0);
+    }
+
+    /* 6. 旧版不含 fn_fktids_get/off_pxy_fktids/off_pxy_dyneng 的 .ini 应正常加载 */
+    assert(sdata_hmi_profile_load_matching_file(
+        "profiles/hmi_profiles/B1203-490-1215A-Build105.ini", syms_b105, &parsed) == 0);
+    assert(parsed.off_pxy_fktids == 0x0068u);
+    assert(parsed.off_pxy_dyneng == 0x3bf8u);
+    {
+        static const char k_new_keys[] =
+            "[profile:test-fkt]\n"
+            "name=test-fkt\n"
+            "arch=b1203\n"
+            "ztv_statusbar_ctrl=0x091f70f0\n"
+            "ztv_statusbar_normal=0x09205140\n"
+            "ztv_statusbar_map=0x0920533c\n"
+            "sym_ctrl_dir=0x092f5f78\n"
+            "ztv_cgfxlabel=0x092118f8\n"
+            "ztv_chmilist=0x091ce538\n"
+            "ztv_bc2_ctrl=0x091aaf90\n"
+            "ztv_splitscreen_ctrl=0x091f6b54\n"
+            "ztv_local_conn=0x0924a4f0\n"
+            "ztv_gen_msgr=0x0925caa8\n"
+            "ztv_chmitimer=0x09241134\n"
+            "ztv_comm_adapter=0x0924a660\n"
+            "fn_hmistr_ctor=0x081fbb38\n"
+            "fn_hmistr_dtor=0x081fb670\n"
+            "fn_hmistr_isempty=0x0828664c\n"
+            "fn_hmistr_assign_utf16=0x08200d74\n"
+            "fn_astr_ctor=0x081f60c8\n"
+            "fn_astr_dtor=0x081fb618\n"
+            "fn_ctrldir_find=0x08968bc0\n"
+            "fn_timer_set=0x08249384\n"
+            "fn_timer_kill=0x08249354\n"
+            "fn_bar_normal_upd_time=0x08a64f48\n"
+            "fn_bar_map_upd_time=0x08a68ce0\n"
+            "fn_bar_trigger_upd=0x08ad0d84\n"
+            "fn_listlock_ctor=0x0822a600\n"
+            "fn_listlock_dtor=0x081f6664\n"
+            "fn_listcell_ctor=0x08905c34\n"
+            "fn_listcell_dtor=0x08905f48\n"
+            "fn_fktids_get=0x08d18600\n"
+            "off_pxy_fktids=0x68\n"
+            "off_pxy_dyneng=0x3bf8\n";
+        assert(sdata_hmi_profile_parse_and_match(k_new_keys, sizeof(k_new_keys) - 1u, syms_b105, &parsed) == 0);
+        assert(parsed.fn_fktids_get == 0x08d18600u);
+        assert(parsed.off_pxy_fktids == 0x68u);
+        assert(parsed.off_pxy_dyneng == 0x3bf8u);
+    }
+
+    /* 7. sdata_native_decode_most_fktids() MOST 12-bit 压缩解码测试 */
+    {
+        uint16_t ids[8];
+        /* 空指针 / 1 字节不足 */
+        static const uint8_t b1[1] = { 0x62u };
+        assert(sdata_native_decode_most_fktids((const uint8_t *)0, 3u, ids, 8u) == 0u);
+        assert(sdata_native_decode_most_fktids(b1, sizeof(b1), ids, 8u) == 0u);
+        assert(sdata_native_decode_most_fktids(b1, 0u, ids, 8u) == 0u);
+        /* 2 字节单个 FuncID: 0x0621 -> 62 10 */
+        {
+            static const uint8_t b2[2] = { 0x62u, 0x10u };
+            assert(sdata_native_decode_most_fktids(b2, sizeof(b2), ids, 8u) == 1u);
+            assert(ids[0] == 0x0621u);
+        }
+        /* 3 字节两个 FuncID: 0x0621, 0x0c7b -> 62 1c 7b */
+        {
+            static const uint8_t b3[3] = { 0x62u, 0x1cu, 0x7bu };
+            assert(sdata_native_decode_most_fktids(b3, sizeof(b3), ids, 8u) == 2u);
+            assert(ids[0] == 0x0621u && ids[1] == 0x0c7bu);
+        }
+        /* 混合 0x000 / 0xfff 填充 + 0x0cb8 / 0x0cbe + 末尾 2 字节 0x0621 */
+        {
+            static const uint8_t bmix[8] = {
+                0x00u, 0x0cu, 0xb8u, /* 0x000 (skip), 0x0cb8 */
+                0xffu, 0xfcu, 0xbeu, /* 0xfff (skip), 0x0cbe */
+                0x62u, 0x10u         /* 0x0621 */
+            };
+            assert(sdata_native_decode_most_fktids(bmix, sizeof(bmix), ids, 8u) == 3u);
+            assert(ids[0] == 0x0cb8u && ids[1] == 0x0cbeu && ids[2] == 0x0621u);
+            /* max_ids 截断保护 */
+            assert(sdata_native_decode_most_fktids(bmix, sizeof(bmix), ids, 2u) == 2u);
+            assert(ids[0] == 0x0cb8u && ids[1] == 0x0cbeu);
+        }
+    }
+
     printf("[PASS] test_b1203_b105_and_cds_decode\n");
 }
 

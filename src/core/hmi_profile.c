@@ -82,6 +82,8 @@ void sdata_hmi_profile_init_b1203_defaults(sdata_hmi_profile_t *p)
     p->off_pxy_engspeed     = SDATA_B1203_OFF_PXY_ENGSPEED;
     p->off_pxy_fuel         = SDATA_B1203_OFF_PXY_FUEL;
     p->off_pxy_carspeed     = SDATA_B1203_OFF_PXY_CARSPEED;
+    p->off_pxy_fktids       = SDATA_B1203_OFF_PXY_FKTIDS;
+    p->off_pxy_dyneng       = SDATA_B1203_OFF_PXY_DYNENG;
 }
 
 void sdata_hmi_profile_load_builtin_b0909(sdata_hmi_profile_t *p)
@@ -168,6 +170,7 @@ void sdata_hmi_profile_load_builtin_b1203(sdata_hmi_profile_t *p)
     p->fn_engtemp_get       = SDATA_B1203_FN_ENGTEMP_GET;
     p->fn_engspeed_get      = SDATA_B1203_FN_ENGSPEED_GET;
     p->fn_fuel_get          = SDATA_B1203_FN_FUEL_GET;
+    p->fn_fktids_get        = SDATA_B1203_FN_FKTIDS_GET;
 }
 
 void sdata_hmi_profile_load_builtin_b1203_b105(sdata_hmi_profile_t *p)
@@ -214,6 +217,7 @@ void sdata_hmi_profile_load_builtin_b1203_b105(sdata_hmi_profile_t *p)
     p->fn_engtemp_get         = SDATA_B1203_B105_FN_ENGTEMP_GET;
     p->fn_engspeed_get        = SDATA_B1203_B105_FN_ENGSPEED_GET;
     p->fn_fuel_get            = SDATA_B1203_B105_FN_FUEL_GET;
+    p->fn_fktids_get          = SDATA_B1203_B105_FN_FKTIDS_GET;
 }
 
 static int valid_sym_addr(uint32_t addr)
@@ -282,13 +286,16 @@ int sdata_hmi_profile_validate(const sdata_hmi_profile_t *p)
         !valid_opt_fn_addr(p->fn_pxy_kombi_get) ||
         !valid_opt_fn_addr(p->fn_engtemp_get) ||
         !valid_opt_fn_addr(p->fn_engspeed_get) ||
-        !valid_opt_fn_addr(p->fn_fuel_get)) {
+        !valid_opt_fn_addr(p->fn_fuel_get) ||
+        !valid_opt_fn_addr(p->fn_fktids_get)) {
         return 0;
     }
     if (!valid_opt_pxy_off(p->off_pxy_engtemp) ||
         !valid_opt_pxy_off(p->off_pxy_engspeed) ||
         !valid_opt_pxy_off(p->off_pxy_fuel) ||
-        !valid_opt_pxy_off(p->off_pxy_carspeed)) {
+        !valid_opt_pxy_off(p->off_pxy_carspeed) ||
+        !valid_opt_pxy_off(p->off_pxy_fktids) ||
+        !valid_opt_pxy_off(p->off_pxy_dyneng)) {
         return 0;
     }
     if (p->vt_list_isvis1 == 0u || p->vt_list_isvis1 > 128u ||
@@ -572,6 +579,9 @@ static int apply_kv(sdata_hmi_profile_t *p, const char *key, const char *val, in
     if (sdata_str_eq(key, "off_pxy_engspeed"))     { if (parse_u32_auto(val, &u) != 0) return -1; p->off_pxy_engspeed = u; return 0; }
     if (sdata_str_eq(key, "off_pxy_fuel"))         { if (parse_u32_auto(val, &u) != 0) return -1; p->off_pxy_fuel = u; return 0; }
     if (sdata_str_eq(key, "off_pxy_carspeed"))     { if (parse_u32_auto(val, &u) != 0) return -1; p->off_pxy_carspeed = u; return 0; }
+    if (sdata_str_eq(key, "fn_fktids_get"))        { if (sdata_parse_hex_u32(val, &u) != 0) return -1; p->fn_fktids_get = u; return 0; }
+    if (sdata_str_eq(key, "off_pxy_fktids"))       { if (parse_u32_auto(val, &u) != 0) return -1; p->off_pxy_fktids = u; return 0; }
+    if (sdata_str_eq(key, "off_pxy_dyneng"))       { if (parse_u32_auto(val, &u) != 0) return -1; p->off_pxy_dyneng = u; return 0; }
 
     /* 未知键忽略以保持前向兼容 */
     return 0;

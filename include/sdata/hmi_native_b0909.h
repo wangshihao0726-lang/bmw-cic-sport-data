@@ -14,6 +14,7 @@
 #ifndef SDATA_HMI_NATIVE_B0909_H
 #define SDATA_HMI_NATIVE_B0909_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -63,6 +64,8 @@ int  sdata_native_decode_cds_raw(int temp_valid, uint8_t raw_wt, uint8_t raw_oil
                                  int rpm_valid, uint16_t raw_rpm,
                                  int fuel_valid, uint8_t raw_tank_l, uint16_t raw_range_km,
                                  sdata_native_cds_sample_t *out);
+size_t sdata_native_decode_most_fktids(const uint8_t *buf, size_t len,
+                                       uint16_t *out_ids, size_t max_ids);
 int  sdata_native_read_cds(sdata_native_cds_sample_t *out);
 void sdata_native_shutdown(void);
 

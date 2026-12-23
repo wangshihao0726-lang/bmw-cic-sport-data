@@ -144,6 +144,9 @@ extern "C" {
 #define SDATA_B1203_OFF_PXY_ENGSPEED      0x4b88u
 #define SDATA_B1203_OFF_PXY_CARSPEED      0x1c70u
 #define SDATA_B1203_OFF_PXY_FUEL          0x10e0u
+#define SDATA_B1203_FN_FKTIDS_GET         0x08d17f88u
+#define SDATA_B1203_OFF_PXY_FKTIDS        0x0068u
+#define SDATA_B1203_OFF_PXY_DYNENG        0x3bf8u
 
 /*
  * CIC.C1A / F-series (B1203-490-1215A Build 105) 离线 SH-4 反汇编实证符号、内部函数与 Proxy 遥测表。
@@ -191,6 +194,7 @@ extern "C" {
 #define SDATA_B1203_B105_FN_ENGTEMP_GET        0x08ce092cu
 #define SDATA_B1203_B105_FN_ENGSPEED_GET       0x08ce1344u
 #define SDATA_B1203_B105_FN_FUEL_GET           0x08bf0038u
+#define SDATA_B1203_B105_FN_FKTIDS_GET         0x08d18600u
 
 /* 界面语言 */
 enum {

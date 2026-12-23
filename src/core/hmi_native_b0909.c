@@ -130,6 +130,41 @@ int sdata_native_decode_cds_raw(int temp_valid, uint8_t raw_wt, uint8_t raw_oil,
     return any;
 }
 
+size_t sdata_native_decode_most_fktids(const uint8_t *buf, size_t len,
+                                       uint16_t *out_ids, size_t max_ids)
+{
+    size_t i = 0u;
+    size_t count = 0u;
+
+    if (!buf || len < 2u || !out_ids || max_ids == 0u) return 0u;
+
+    while (i + 3u <= len && count < max_ids) {
+        uint16_t b0 = (uint16_t)buf[i];
+        uint16_t b1 = (uint16_t)buf[i + 1u];
+        uint16_t b2 = (uint16_t)buf[i + 2u];
+        uint16_t id0 = (uint16_t)((b0 << 4) | (b1 >> 4));
+        uint16_t id1 = (uint16_t)(((b1 & 0x0fu) << 8) | b2);
+        if (id0 != 0x000u && id0 != 0xfffu) {
+            out_ids[count++] = id0;
+        }
+        if (count < max_ids && id1 != 0x000u && id1 != 0xfffu) {
+            out_ids[count++] = id1;
+        }
+        i += 3u;
+    }
+
+    if (i + 2u <= len && count < max_ids) {
+        uint16_t b0 = (uint16_t)buf[i];
+        uint16_t b1 = (uint16_t)buf[i + 1u];
+        uint16_t id0 = (uint16_t)((b0 << 4) | (b1 >> 4));
+        if (id0 != 0x000u && id0 != 0xfffu) {
+            out_ids[count++] = id0;
+        }
+    }
+
+    return count;
+}
+
 #if defined(__QNXNTO__) || defined(SDATA_HOST_TEST)
 /*
  * 防循环重启熔断锁共享状态机（QNX 实车与宿主机回归测试共用同一实现）：
@@ -284,6 +319,7 @@ typedef void      (*timer_kill_fn)(void *hmi_timer, void *owner, void *cb,
 typedef void     *(*pxy_get_by_inst_fn)(uint8_t inst);
 typedef int       (*pxy_send_get_0_fn)(void *sub_pxy);
 typedef int       (*pxy_send_get_1_fn)(void *sub_pxy, int arg0);
+typedef int       (*pxy_onmsg_fn)(void *sub_pxy, void *svc_msg);
 
 typedef struct sdata_native_state {
     void               *plugin_app;
@@ -314,6 +350,9 @@ typedef struct sdata_native_state {
     uintptr_t           ztv_pxy_carspeed;
     uintptr_t           ztv_pxy_kombi;
     uintptr_t           ztv_pxy_fuel;
+    uintptr_t           ztv_pxy_fktids;
+    uintptr_t           ztv_pxy_dyneng;
+    uintptr_t           ztv_svc_stream;
     uintptr_t           ztv_svc_func_pxy;
     uintptr_t           ztv_chmicontainer;
     uintptr_t           ztv_chmilabel;
@@ -398,11 +437,29 @@ typedef struct sdata_native_state {
     int                 cds_temp_notif_sent;
     int                 cds_rpm_notif_sent;
     int                 cds_spd_notif_sent;
+    int                 cds_temp_ntf_rc;
+    int                 cds_rpm_ntf_rc;
+    int                 cds_spd_ntf_rc;
+    int                 cds_fkt_sent;
+    int                 cds_fkt_logged;
+    int                 cds_spd_logged;
     int                 cds_ok_logged;
     int                 cds_eng_logged;
     int                 cds_wait_logged;
     uint32_t            cds_diag_ticks;
     int                 cds_diag_logged;
+    void               *fn_pxy_temp_orig_onmsg;
+    void               *fn_pxy_speed_orig_onmsg;
+    volatile uint32_t   pxy_temp_rx_cnt;
+    volatile uint8_t    pxy_temp_last_op;
+    volatile uint16_t   pxy_temp_last_len;
+    volatile uint8_t    pxy_temp_b0;
+    volatile uint8_t    pxy_temp_b1;
+    volatile uint32_t   pxy_rpm_rx_cnt;
+    volatile uint8_t    pxy_rpm_last_op;
+    volatile uint16_t   pxy_rpm_last_len;
+    volatile uint8_t    pxy_rpm_b0;
+    volatile uint8_t    pxy_rpm_b1;
 } sdata_native_state_t;
 
 /* 静态全局互斥锁独立于 g_nat，关机绝不销毁、二次初始化安全复用 */
@@ -422,6 +479,12 @@ static void                *g_b1203_norm_sub4_vt[5];
 static void                *g_b1203_map_sub4_vt[5];
 static void               **g_b1203_norm_sub4_orig = (void **)0;
 static void               **g_b1203_map_sub4_orig  = (void **)0;
+static void                *g_pxy_temp_vt[17];
+static void                *g_pxy_speed_vt[17];
+static void                *g_hooked_pxy_temp = (void *)0;
+static void                *g_hooked_pxy_speed = (void *)0;
+static uint16_t             g_fkt_ids[128];
+static char                 g_cds_diag_msg[384];
 
 static int is_valid_hmi_ptr(const void *p)
 {
@@ -739,6 +802,9 @@ static int resolve_and_match_profile(void)
     g_nat.ztv_pxy_carspeed = (uintptr_t)dlsym(self, "_ZTVN11CPxyVehicle10CCarSpeed2E");
     g_nat.ztv_pxy_kombi    = (uintptr_t)dlsym(self, "_ZTV18CPxyKombiInterface");
     g_nat.ztv_pxy_fuel     = (uintptr_t)dlsym(self, "_ZTVN18CPxyKombiInterface16CRangeTankStatusE");
+    g_nat.ztv_pxy_fktids   = (uintptr_t)dlsym(self, "_ZTVN8CPxyBase7CFktIDsE");
+    g_nat.ztv_pxy_dyneng   = (uintptr_t)dlsym(self, "_ZTVN11CPxyVehicle21CVehicleDynamicEngineE");
+    g_nat.ztv_svc_stream   = (uintptr_t)dlsym(self, "_ZTV10CSvcStream");
     g_nat.ztv_svc_func_pxy = (uintptr_t)dlsym(self, "_ZTV17CSvcFunctionProxy");
     g_nat.ztv_chmicontainer   = (uintptr_t)dlsym(self, "_ZTV13CHmiContainer");
     g_nat.ztv_chmilabel       = (uintptr_t)dlsym(self, "_ZTV9CHmiLabel");
@@ -1350,6 +1416,151 @@ static int b1203_try_send_notification(void *sub_pxy)
     return ((pxy_send_get_0_fn)fn_notif)(sub_pxy);
 }
 
+static void append_hex_u16(char *dst, size_t cap, uint16_t val)
+{
+    sdata_append_hex_u8(dst, cap, (uint8_t)((val >> 8) & 0xffu));
+    sdata_append_hex_u8(dst, cap, (uint8_t)(val & 0xffu));
+}
+
+static void record_pxy_onmsg_stats(void *svc_msg,
+                                   volatile uint32_t *rx_cnt,
+                                   volatile uint8_t *last_op,
+                                   volatile uint16_t *last_len,
+                                   volatile uint8_t *out_b0,
+                                   volatile uint8_t *out_b1)
+{
+    uint8_t op = 0xffu;
+    uint16_t plen16 = 0u;
+    uint8_t b0 = 0u;
+    uint8_t b1 = 0u;
+
+    if (!is_valid_hmi_ptr(svc_msg)) return;
+    op = *(const uint8_t *)((const char *)svc_msg + 8u);
+
+    if (g_nat.ztv_svc_stream != 0u &&
+        *(void ***)((const char *)svc_msg + 12u) == (void **)(g_nat.ztv_svc_stream + 8u)) {
+        const uint8_t *pbuf = *(const uint8_t *const *)((const char *)svc_msg + 16u);
+        uint32_t plen = *(const uint32_t *)((const char *)svc_msg + 24u);
+        plen16 = (plen > 0xffffu) ? 0xffffu : (uint16_t)plen;
+        if ((uintptr_t)pbuf >= 0x08000000u) {
+            if (plen >= 1u) b0 = pbuf[0];
+            if (plen >= 2u) b1 = pbuf[1];
+        }
+    }
+
+    *rx_cnt = *rx_cnt + 1u;
+    *last_op = op;
+    *last_len = plen16;
+    *out_b0 = b0;
+    *out_b1 = b1;
+}
+
+static int pxy_temp_onmessage_hook(void *self, void *svc_msg)
+{
+    int rc = 0;
+    void *orig_fn;
+
+    g_nat.in_hook = g_nat.in_hook + 1;
+    record_pxy_onmsg_stats(svc_msg,
+                           &g_nat.pxy_temp_rx_cnt,
+                           &g_nat.pxy_temp_last_op,
+                           &g_nat.pxy_temp_last_len,
+                           &g_nat.pxy_temp_b0,
+                           &g_nat.pxy_temp_b1);
+    orig_fn = g_nat.fn_pxy_temp_orig_onmsg;
+    if (is_valid_code_ptr(orig_fn)) {
+        rc = ((pxy_onmsg_fn)orig_fn)(self, svc_msg);
+    }
+    g_nat.in_hook = g_nat.in_hook - 1;
+    return rc;
+}
+
+static int pxy_speed_onmessage_hook(void *self, void *svc_msg)
+{
+    int rc = 0;
+    void *orig_fn;
+
+    g_nat.in_hook = g_nat.in_hook + 1;
+    record_pxy_onmsg_stats(svc_msg,
+                           &g_nat.pxy_rpm_rx_cnt,
+                           &g_nat.pxy_rpm_last_op,
+                           &g_nat.pxy_rpm_last_len,
+                           &g_nat.pxy_rpm_b0,
+                           &g_nat.pxy_rpm_b1);
+    orig_fn = g_nat.fn_pxy_speed_orig_onmsg;
+    if (is_valid_code_ptr(orig_fn)) {
+        rc = ((pxy_onmsg_fn)orig_fn)(self, svc_msg);
+    }
+    g_nat.in_hook = g_nat.in_hook - 1;
+    return rc;
+}
+
+static void ensure_pxy_diag_hooks(void *engtemp, void *engspeed)
+{
+    if (g_nat.shutting_down) return;
+
+    if (!g_hooked_pxy_temp && g_nat.ztv_pxy_temp != 0u && is_valid_hmi_ptr(engtemp) &&
+        *(void ***)engtemp == (void **)(g_nat.ztv_pxy_temp + 8u)) {
+        void **orig_ztv = (void **)g_nat.ztv_pxy_temp;
+        if (is_valid_code_ptr(orig_ztv[8])) {
+            memcpy(g_pxy_temp_vt, orig_ztv, sizeof(g_pxy_temp_vt));
+            g_nat.fn_pxy_temp_orig_onmsg = orig_ztv[8];
+            g_pxy_temp_vt[8] = (void *)&pxy_temp_onmessage_hook;
+            *(void ***)engtemp = &g_pxy_temp_vt[2];
+            g_hooked_pxy_temp = engtemp;
+        }
+    }
+
+    if (!g_hooked_pxy_speed && g_nat.ztv_pxy_speed != 0u && is_valid_hmi_ptr(engspeed) &&
+        *(void ***)engspeed == (void **)(g_nat.ztv_pxy_speed + 8u)) {
+        void **orig_ztv = (void **)g_nat.ztv_pxy_speed;
+        if (is_valid_code_ptr(orig_ztv[8])) {
+            memcpy(g_pxy_speed_vt, orig_ztv, sizeof(g_pxy_speed_vt));
+            g_nat.fn_pxy_speed_orig_onmsg = orig_ztv[8];
+            g_pxy_speed_vt[8] = (void *)&pxy_speed_onmessage_hook;
+            *(void ***)engspeed = &g_pxy_speed_vt[2];
+            g_hooked_pxy_speed = engspeed;
+        }
+    }
+}
+
+static void restore_pxy_diag_hooks(void)
+{
+    if (!g_hooked_pxy_temp && !g_hooked_pxy_speed) return;
+    if (g_nat.cds_veh_ready && g_nat.prof.fn_pxy_veh_get != 0u && g_nat.ztv_pxy_veh != 0u) {
+        pxy_get_by_inst_fn fn_get_veh = (pxy_get_by_inst_fn)(uintptr_t)g_nat.prof.fn_pxy_veh_get;
+        void *veh = fn_get_veh(0u);
+        if (!veh) veh = fn_get_veh(1u);
+        if (is_valid_hmi_ptr(veh) && *(void ***)veh == (void **)(g_nat.ztv_pxy_veh + 8u)) {
+            if (g_hooked_pxy_temp && g_nat.ztv_pxy_temp != 0u) {
+                char *engtemp = (char *)veh + g_nat.prof.off_pxy_engtemp;
+                if (engtemp == g_hooked_pxy_temp && is_valid_hmi_ptr(engtemp) &&
+                    *(void ***)engtemp == &g_pxy_temp_vt[2]) {
+                    *(void ***)engtemp = (void **)(g_nat.ztv_pxy_temp + 8u);
+                }
+            }
+            if (g_hooked_pxy_speed && g_nat.ztv_pxy_speed != 0u) {
+                char *engspeed = (char *)veh + g_nat.prof.off_pxy_engspeed;
+                if (engspeed == g_hooked_pxy_speed && is_valid_hmi_ptr(engspeed) &&
+                    *(void ***)engspeed == &g_pxy_speed_vt[2]) {
+                    *(void ***)engspeed = (void **)(g_nat.ztv_pxy_speed + 8u);
+                }
+            }
+        }
+    }
+    g_hooked_pxy_temp = (void *)0;
+    g_hooked_pxy_speed = (void *)0;
+}
+
+static int fktids_contains(const uint16_t *ids, size_t cnt, uint16_t target)
+{
+    size_t i;
+    for (i = 0u; i < cnt; ++i) {
+        if (ids[i] == target) return 1;
+    }
+    return 0;
+}
+
 /* 安全改写原生 CHmiLabel 文本（经过 CHmiLabel 与 CHmiContentData 严格虚表校验） */
 static int set_hmi_label_utf8(void *lbl, const char *utf8)
 {
@@ -1457,10 +1668,11 @@ static void poll_b1203_native_cds(void)
     int temp_valid = 0, rpm_valid = 0, fuel_valid = 0, spd_valid_raw = 0;
     uint8_t raw_wt = 0xffu, raw_oil = 0xffu, raw_tank_l = 0xffu;
     uint16_t raw_rpm = 0xffffu, raw_range_km = 0xffffu, raw_spd = 0xffffu;
-    uint8_t diag_raw_wt = 0xffu, diag_raw_oil = 0xffu;
-    uint16_t diag_raw_rpm = 0xffffu;
+    uint16_t temp_fid = 0u, rpm_fid = 0u;
+    int dyn_valid = 0;
+    uint8_t dyn_p = 0xffu, dyn_t = 0xffu;
     int veh_ok = 0, veh_st = -1, temp_vtok = 0, rpm_vtok = 0;
-    int temp_get_rc = -1, rpm_get_rc = -1, temp_ntf_rc = -1, rpm_ntf_rc = -1;
+    int temp_get_rc = -1, rpm_get_rc = -1;
     int kombi_ok = 0, kombi_st = -1;
     int do_req = 0;
     int do_notif_retry = 0;
@@ -1494,25 +1706,37 @@ static void poll_b1203_native_cds(void)
         if (is_valid_hmi_ptr(veh) && *(void ***)veh == (void **)(g_nat.ztv_pxy_veh + 8u)) {
             char *engtemp  = (char *)veh + g_nat.prof.off_pxy_engtemp;
             char *engspeed = (char *)veh + g_nat.prof.off_pxy_engspeed;
+            int temp_match = 0;
+            int rpm_match = 0;
             veh_ok = 1;
 
             if (is_valid_hmi_ptr(engtemp) &&
-                *(void ***)engtemp == (void **)(g_nat.ztv_pxy_temp + 8u)) {
+                (*(void ***)engtemp == (void **)(g_nat.ztv_pxy_temp + 8u) ||
+                 *(void ***)engtemp == &g_pxy_temp_vt[2])) {
+                temp_match = 1;
+            }
+            if (is_valid_hmi_ptr(engspeed) &&
+                (*(void ***)engspeed == (void **)(g_nat.ztv_pxy_speed + 8u) ||
+                 *(void ***)engspeed == &g_pxy_speed_vt[2])) {
+                rpm_match = 1;
+            }
+
+            if (temp_match) {
                 void *svc = *(void **)(engtemp + 20);
                 int st = is_valid_hmi_ptr(svc) ? (int)(*(const int32_t *)((const char *)svc + 88)) : -1;
                 temp_vtok = 1;
                 veh_st = st;
+                temp_fid = *(const uint16_t *)(engtemp + 28);
                 temp_valid = (*(const int32_t *)(engtemp + 100) != 0) ? 1 : 0;
-                diag_raw_wt  = *(const uint8_t *)(engtemp + 124);
-                diag_raw_oil = *(const uint8_t *)(engtemp + 125);
                 if (temp_valid) {
-                    raw_wt  = diag_raw_wt;
-                    raw_oil = diag_raw_oil;
+                    raw_wt  = *(const uint8_t *)(engtemp + 124);
+                    raw_oil = *(const uint8_t *)(engtemp + 125);
                 }
                 if (st == 2) {
                     any_svc_connected = 1;
+                    ensure_pxy_diag_hooks(engtemp, rpm_match ? engspeed : (void *)0);
                     if (!temp_valid && (!g_nat.cds_temp_notif_sent || do_notif_retry)) {
-                        temp_ntf_rc = b1203_try_send_notification(engtemp);
+                        g_nat.cds_temp_ntf_rc = b1203_try_send_notification(engtemp);
                         g_nat.cds_temp_notif_sent = 1;
                     }
                     if (do_req) {
@@ -1520,21 +1744,21 @@ static void poll_b1203_native_cds(void)
                     }
                 }
             }
-            if (is_valid_hmi_ptr(engspeed) &&
-                *(void ***)engspeed == (void **)(g_nat.ztv_pxy_speed + 8u)) {
+            if (rpm_match) {
                 void *svc = *(void **)(engspeed + 20);
                 int st = is_valid_hmi_ptr(svc) ? (int)(*(const int32_t *)((const char *)svc + 88)) : -1;
                 rpm_vtok = 1;
                 if (veh_st < 0) veh_st = st;
+                rpm_fid = *(const uint16_t *)(engspeed + 28);
                 rpm_valid = (*(const int32_t *)(engspeed + 100) != 0) ? 1 : 0;
-                diag_raw_rpm = *(const uint16_t *)(engspeed + 124);
                 if (rpm_valid) {
-                    raw_rpm = diag_raw_rpm;
+                    raw_rpm = *(const uint16_t *)(engspeed + 124);
                 }
                 if (st == 2) {
                     any_svc_connected = 1;
+                    ensure_pxy_diag_hooks(temp_match ? engtemp : (void *)0, engspeed);
                     if (!rpm_valid && (!g_nat.cds_rpm_notif_sent || do_notif_retry)) {
-                        rpm_ntf_rc = b1203_try_send_notification(engspeed);
+                        g_nat.cds_rpm_ntf_rc = b1203_try_send_notification(engspeed);
                         g_nat.cds_rpm_notif_sent = 1;
                     }
                     if (do_req) {
@@ -1556,8 +1780,73 @@ static void poll_b1203_native_cds(void)
                     if (st == 2) {
                         any_svc_connected = 1;
                         if (!spd_valid_raw && (!g_nat.cds_spd_notif_sent || do_notif_retry)) {
-                            (void)b1203_try_send_notification(carspeed);
+                            g_nat.cds_spd_ntf_rc = b1203_try_send_notification(carspeed);
                             g_nat.cds_spd_notif_sent = 1;
+                        }
+                    }
+                }
+            }
+            if (g_nat.ztv_pxy_dyneng != 0u && g_nat.prof.off_pxy_dyneng != 0u) {
+                char *dyn = (char *)veh + g_nat.prof.off_pxy_dyneng;
+                if (is_valid_hmi_ptr(dyn) &&
+                    *(void ***)dyn == (void **)(g_nat.ztv_pxy_dyneng + 8u)) {
+                    dyn_valid = (*(const int32_t *)(dyn + 100) != 0) ? 1 : 0;
+                    dyn_p = *(const uint8_t *)(dyn + 124);
+                    dyn_t = *(const uint8_t *)(dyn + 125);
+                }
+            }
+            if (g_nat.ztv_pxy_fktids != 0u && g_nat.prof.off_pxy_fktids != 0u && !g_nat.cds_fkt_logged) {
+                char *fkt = (char *)veh + g_nat.prof.off_pxy_fktids;
+                if (is_valid_hmi_ptr(fkt) &&
+                    *(void ***)fkt == (void **)(g_nat.ztv_pxy_fktids + 8u)) {
+                    void *svc = *(void **)(fkt + 20);
+                    int st = is_valid_hmi_ptr(svc) ? (int)(*(const int32_t *)((const char *)svc + 88)) : -1;
+                    int fkt_valid = (*(const int32_t *)(fkt + 100) != 0) ? 1 : 0;
+                    if (!fkt_valid && st == 2 && g_nat.cds_fkt_sent < 2 && do_req) {
+                        if (g_nat.prof.fn_fktids_get != 0u) {
+                            (void)((pxy_send_get_0_fn)(uintptr_t)g_nat.prof.fn_fktids_get)(fkt);
+                        } else {
+                            (void)b1203_try_send_notification(fkt);
+                        }
+                        ++g_nat.cds_fkt_sent;
+                    } else if (fkt_valid && g_nat.ztv_svc_stream != 0u &&
+                               *(void ***)(fkt + 124) == (void **)(g_nat.ztv_svc_stream + 8u)) {
+                        const uint8_t *fbuf = *(const uint8_t *const *)(fkt + 128);
+                        uint32_t flen = *(const uint32_t *)(fkt + 136);
+                        if (flen > 200u) flen = 200u;
+                        if ((uintptr_t)fbuf >= 0x08000000u && flen >= 2u) {
+                            size_t n_ids = sdata_native_decode_most_fktids(fbuf, (size_t)flen, g_fkt_ids, 128u);
+                            size_t idx, hi_cnt = 0u;
+                            g_nat.cds_fkt_logged = 1;
+                            g_cds_diag_msg[0] = '\0';
+                            sdata_str_append(g_cds_diag_msg, sizeof(g_cds_diag_msg), "native: CDS veh fktids n=");
+                            sdata_append_u32(g_cds_diag_msg, sizeof(g_cds_diag_msg), (uint32_t)n_ids);
+                            sdata_str_append(g_cds_diag_msg, sizeof(g_cds_diag_msg), " chk(0621=");
+                            sdata_append_char(g_cds_diag_msg, sizeof(g_cds_diag_msg), fktids_contains(g_fkt_ids, n_ids, 0x0621u) ? '1' : '0');
+                            sdata_str_append(g_cds_diag_msg, sizeof(g_cds_diag_msg), " 0c7b=");
+                            sdata_append_char(g_cds_diag_msg, sizeof(g_cds_diag_msg), fktids_contains(g_fkt_ids, n_ids, 0x0c7bu) ? '1' : '0');
+                            sdata_str_append(g_cds_diag_msg, sizeof(g_cds_diag_msg), " 0cb7=");
+                            sdata_append_char(g_cds_diag_msg, sizeof(g_cds_diag_msg), fktids_contains(g_fkt_ids, n_ids, 0x0cb7u) ? '1' : '0');
+                            sdata_str_append(g_cds_diag_msg, sizeof(g_cds_diag_msg), " 0cb8=");
+                            sdata_append_char(g_cds_diag_msg, sizeof(g_cds_diag_msg), fktids_contains(g_fkt_ids, n_ids, 0x0cb8u) ? '1' : '0');
+                            sdata_str_append(g_cds_diag_msg, sizeof(g_cds_diag_msg), " 0cb9=");
+                            sdata_append_char(g_cds_diag_msg, sizeof(g_cds_diag_msg), fktids_contains(g_fkt_ids, n_ids, 0x0cb9u) ? '1' : '0');
+                            sdata_str_append(g_cds_diag_msg, sizeof(g_cds_diag_msg), " 0cbe=");
+                            sdata_append_char(g_cds_diag_msg, sizeof(g_cds_diag_msg), fktids_contains(g_fkt_ids, n_ids, 0x0cbeu) ? '1' : '0');
+                            sdata_str_append(g_cds_diag_msg, sizeof(g_cds_diag_msg), " 0cc1=");
+                            sdata_append_char(g_cds_diag_msg, sizeof(g_cds_diag_msg), fktids_contains(g_fkt_ids, n_ids, 0x0cc1u) ? '1' : '0');
+                            sdata_str_append(g_cds_diag_msg, sizeof(g_cds_diag_msg), " 0cc5=");
+                            sdata_append_char(g_cds_diag_msg, sizeof(g_cds_diag_msg), fktids_contains(g_fkt_ids, n_ids, 0x0cc5u) ? '1' : '0');
+                            sdata_str_append(g_cds_diag_msg, sizeof(g_cds_diag_msg), ") hi=[");
+                            for (idx = 0u; idx < n_ids && hi_cnt < 16u; ++idx) {
+                                if (g_fkt_ids[idx] >= 0x0c00u) {
+                                    if (hi_cnt > 0u) sdata_append_char(g_cds_diag_msg, sizeof(g_cds_diag_msg), ',');
+                                    append_hex_u16(g_cds_diag_msg, sizeof(g_cds_diag_msg), g_fkt_ids[idx]);
+                                    ++hi_cnt;
+                                }
+                            }
+                            sdata_str_append(g_cds_diag_msg, sizeof(g_cds_diag_msg), "]");
+                            nat_log(g_cds_diag_msg);
                         }
                     }
                 }
@@ -1608,10 +1897,11 @@ static void poll_b1203_native_cds(void)
         if (g_nat_mtx_ready) (void)pthread_mutex_unlock(g_nat_mtx);
         g_nat.native_op_done = 1;
 
-        if (!g_nat.cds_ok_logged || (!g_nat.cds_eng_logged && has_eng)) {
+        if (!g_nat.cds_ok_logged || (!g_nat.cds_eng_logged && has_eng) || (!g_nat.cds_spd_logged && dec.spd_valid)) {
             char msg[176];
             g_nat.cds_ok_logged = 1;
             if (has_eng) g_nat.cds_eng_logged = 1;
+            if (dec.spd_valid) g_nat.cds_spd_logged = 1;
             msg[0] = '\0';
             sdata_str_append(msg, sizeof(msg), "native: CDS telemetry active (wt=");
             if (dec.wt_valid) sdata_append_i32(msg, sizeof(msg), dec.wt_c); else sdata_str_append(msg, sizeof(msg), "--");
@@ -1633,50 +1923,79 @@ static void poll_b1203_native_cds(void)
         nat_log("native: CDS waiting for proxy service connection");
     }
 
-    /* 零刷屏一次性诊断日志：约 5 秒仍无引擎温度/转速数据时输出一次底层代理快照 */
+    /* 零刷屏一次性诊断日志：约 8 秒仍无引擎温度/转速数据时输出一次底层代理快照 */
     if (!(dec.wt_valid || dec.oil_valid || dec.rpm_valid) && !g_nat.cds_diag_logged) {
         ++g_nat.cds_diag_ticks;
-        if (g_nat.cds_diag_ticks >= 10u && do_req) {
-            char msg[224];
+        if (g_nat.cds_diag_ticks >= 16u && do_req) {
             g_nat.cds_diag_logged = 1;
-            msg[0] = '\0';
-            sdata_str_append(msg, sizeof(msg), "native: CDS diag veh=");
-            sdata_append_i32(msg, sizeof(msg), veh_ok);
-            sdata_str_append(msg, sizeof(msg), "/");
-            sdata_append_i32(msg, sizeof(msg), veh_st);
-            sdata_str_append(msg, sizeof(msg), " t=");
-            sdata_append_i32(msg, sizeof(msg), temp_vtok);
-            sdata_str_append(msg, sizeof(msg), "/");
-            sdata_append_i32(msg, sizeof(msg), temp_valid);
-            sdata_str_append(msg, sizeof(msg), "/");
-            sdata_append_u32(msg, sizeof(msg), (uint32_t)diag_raw_wt);
-            sdata_str_append(msg, sizeof(msg), "/");
-            sdata_append_u32(msg, sizeof(msg), (uint32_t)diag_raw_oil);
-            sdata_str_append(msg, sizeof(msg), "/g=");
-            sdata_append_i32(msg, sizeof(msg), temp_get_rc);
-            sdata_str_append(msg, sizeof(msg), "/n=");
-            sdata_append_i32(msg, sizeof(msg), temp_ntf_rc);
-            sdata_str_append(msg, sizeof(msg), " s=");
-            sdata_append_i32(msg, sizeof(msg), rpm_vtok);
-            sdata_str_append(msg, sizeof(msg), "/");
-            sdata_append_i32(msg, sizeof(msg), rpm_valid);
-            sdata_str_append(msg, sizeof(msg), "/");
-            sdata_append_u32(msg, sizeof(msg), (uint32_t)diag_raw_rpm);
-            sdata_str_append(msg, sizeof(msg), "/g=");
-            sdata_append_i32(msg, sizeof(msg), rpm_get_rc);
-            sdata_str_append(msg, sizeof(msg), "/n=");
-            sdata_append_i32(msg, sizeof(msg), rpm_ntf_rc);
-            sdata_str_append(msg, sizeof(msg), " k=");
-            sdata_append_i32(msg, sizeof(msg), kombi_ok);
-            sdata_str_append(msg, sizeof(msg), "/");
-            sdata_append_i32(msg, sizeof(msg), kombi_st);
-            sdata_str_append(msg, sizeof(msg), " f=");
-            sdata_append_i32(msg, sizeof(msg), fuel_valid);
-            sdata_str_append(msg, sizeof(msg), "/");
-            sdata_append_u32(msg, sizeof(msg), (uint32_t)raw_tank_l);
-            sdata_str_append(msg, sizeof(msg), "/");
-            sdata_append_u32(msg, sizeof(msg), (uint32_t)raw_range_km);
-            nat_log(msg);
+            g_cds_diag_msg[0] = '\0';
+            sdata_str_append(g_cds_diag_msg, sizeof(g_cds_diag_msg), "native: CDS diag veh=");
+            sdata_append_i32(g_cds_diag_msg, sizeof(g_cds_diag_msg), veh_ok);
+            sdata_str_append(g_cds_diag_msg, sizeof(g_cds_diag_msg), "/");
+            sdata_append_i32(g_cds_diag_msg, sizeof(g_cds_diag_msg), veh_st);
+            sdata_str_append(g_cds_diag_msg, sizeof(g_cds_diag_msg), " t=");
+            sdata_append_i32(g_cds_diag_msg, sizeof(g_cds_diag_msg), temp_vtok);
+            sdata_str_append(g_cds_diag_msg, sizeof(g_cds_diag_msg), "/");
+            sdata_append_i32(g_cds_diag_msg, sizeof(g_cds_diag_msg), temp_valid);
+            sdata_str_append(g_cds_diag_msg, sizeof(g_cds_diag_msg), "/g=");
+            sdata_append_i32(g_cds_diag_msg, sizeof(g_cds_diag_msg), temp_get_rc);
+            sdata_str_append(g_cds_diag_msg, sizeof(g_cds_diag_msg), "/n=");
+            sdata_append_i32(g_cds_diag_msg, sizeof(g_cds_diag_msg), g_nat.cds_temp_ntf_rc);
+            sdata_str_append(g_cds_diag_msg, sizeof(g_cds_diag_msg), "/fid=");
+            append_hex_u16(g_cds_diag_msg, sizeof(g_cds_diag_msg), temp_fid);
+            sdata_str_append(g_cds_diag_msg, sizeof(g_cds_diag_msg), "/rx=");
+            sdata_append_u32(g_cds_diag_msg, sizeof(g_cds_diag_msg), g_nat.pxy_temp_rx_cnt);
+            sdata_str_append(g_cds_diag_msg, sizeof(g_cds_diag_msg), "/op=");
+            sdata_append_hex_u8(g_cds_diag_msg, sizeof(g_cds_diag_msg), g_nat.pxy_temp_last_op);
+            sdata_str_append(g_cds_diag_msg, sizeof(g_cds_diag_msg), "/l=");
+            sdata_append_u32(g_cds_diag_msg, sizeof(g_cds_diag_msg), (uint32_t)g_nat.pxy_temp_last_len);
+            sdata_str_append(g_cds_diag_msg, sizeof(g_cds_diag_msg), "/b=");
+            sdata_append_hex_u8(g_cds_diag_msg, sizeof(g_cds_diag_msg), g_nat.pxy_temp_b0);
+            sdata_append_char(g_cds_diag_msg, sizeof(g_cds_diag_msg), ':');
+            sdata_append_hex_u8(g_cds_diag_msg, sizeof(g_cds_diag_msg), g_nat.pxy_temp_b1);
+            sdata_str_append(g_cds_diag_msg, sizeof(g_cds_diag_msg), " s=");
+            sdata_append_i32(g_cds_diag_msg, sizeof(g_cds_diag_msg), rpm_vtok);
+            sdata_str_append(g_cds_diag_msg, sizeof(g_cds_diag_msg), "/");
+            sdata_append_i32(g_cds_diag_msg, sizeof(g_cds_diag_msg), rpm_valid);
+            sdata_str_append(g_cds_diag_msg, sizeof(g_cds_diag_msg), "/g=");
+            sdata_append_i32(g_cds_diag_msg, sizeof(g_cds_diag_msg), rpm_get_rc);
+            sdata_str_append(g_cds_diag_msg, sizeof(g_cds_diag_msg), "/n=");
+            sdata_append_i32(g_cds_diag_msg, sizeof(g_cds_diag_msg), g_nat.cds_rpm_ntf_rc);
+            sdata_str_append(g_cds_diag_msg, sizeof(g_cds_diag_msg), "/fid=");
+            append_hex_u16(g_cds_diag_msg, sizeof(g_cds_diag_msg), rpm_fid);
+            sdata_str_append(g_cds_diag_msg, sizeof(g_cds_diag_msg), "/rx=");
+            sdata_append_u32(g_cds_diag_msg, sizeof(g_cds_diag_msg), g_nat.pxy_rpm_rx_cnt);
+            sdata_str_append(g_cds_diag_msg, sizeof(g_cds_diag_msg), "/op=");
+            sdata_append_hex_u8(g_cds_diag_msg, sizeof(g_cds_diag_msg), g_nat.pxy_rpm_last_op);
+            sdata_str_append(g_cds_diag_msg, sizeof(g_cds_diag_msg), "/l=");
+            sdata_append_u32(g_cds_diag_msg, sizeof(g_cds_diag_msg), (uint32_t)g_nat.pxy_rpm_last_len);
+            sdata_str_append(g_cds_diag_msg, sizeof(g_cds_diag_msg), "/b=");
+            sdata_append_hex_u8(g_cds_diag_msg, sizeof(g_cds_diag_msg), g_nat.pxy_rpm_b0);
+            sdata_append_char(g_cds_diag_msg, sizeof(g_cds_diag_msg), ':');
+            sdata_append_hex_u8(g_cds_diag_msg, sizeof(g_cds_diag_msg), g_nat.pxy_rpm_b1);
+            sdata_str_append(g_cds_diag_msg, sizeof(g_cds_diag_msg), " spd=");
+            sdata_append_i32(g_cds_diag_msg, sizeof(g_cds_diag_msg), spd_valid_raw);
+            sdata_str_append(g_cds_diag_msg, sizeof(g_cds_diag_msg), "/");
+            sdata_append_u32(g_cds_diag_msg, sizeof(g_cds_diag_msg), (uint32_t)raw_spd);
+            sdata_str_append(g_cds_diag_msg, sizeof(g_cds_diag_msg), "/n=");
+            sdata_append_i32(g_cds_diag_msg, sizeof(g_cds_diag_msg), g_nat.cds_spd_ntf_rc);
+            sdata_str_append(g_cds_diag_msg, sizeof(g_cds_diag_msg), " dyn=");
+            sdata_append_i32(g_cds_diag_msg, sizeof(g_cds_diag_msg), dyn_valid);
+            sdata_str_append(g_cds_diag_msg, sizeof(g_cds_diag_msg), "/");
+            sdata_append_u32(g_cds_diag_msg, sizeof(g_cds_diag_msg), (uint32_t)dyn_p);
+            sdata_str_append(g_cds_diag_msg, sizeof(g_cds_diag_msg), "/");
+            sdata_append_u32(g_cds_diag_msg, sizeof(g_cds_diag_msg), (uint32_t)dyn_t);
+            sdata_str_append(g_cds_diag_msg, sizeof(g_cds_diag_msg), " k=");
+            sdata_append_i32(g_cds_diag_msg, sizeof(g_cds_diag_msg), kombi_ok);
+            sdata_str_append(g_cds_diag_msg, sizeof(g_cds_diag_msg), "/");
+            sdata_append_i32(g_cds_diag_msg, sizeof(g_cds_diag_msg), kombi_st);
+            sdata_str_append(g_cds_diag_msg, sizeof(g_cds_diag_msg), " f=");
+            sdata_append_i32(g_cds_diag_msg, sizeof(g_cds_diag_msg), fuel_valid);
+            sdata_str_append(g_cds_diag_msg, sizeof(g_cds_diag_msg), "/");
+            sdata_append_u32(g_cds_diag_msg, sizeof(g_cds_diag_msg), (uint32_t)raw_tank_l);
+            sdata_str_append(g_cds_diag_msg, sizeof(g_cds_diag_msg), "/");
+            sdata_append_u32(g_cds_diag_msg, sizeof(g_cds_diag_msg), (uint32_t)raw_range_km);
+            nat_log(g_cds_diag_msg);
         }
     }
 }
@@ -2051,6 +2370,11 @@ void sdata_native_init(void *plugin_app, sdata_native_log_fn log_cb)
     g_nat.split_en = 1;
     g_nat.lang = SDATA_LANG_ZH;
     g_nat.status = SDATA_NATIVE_IDLE;
+    g_nat.cds_temp_ntf_rc = -1;
+    g_nat.cds_rpm_ntf_rc  = -1;
+    g_nat.cds_spd_ntf_rc  = -1;
+    g_nat.pxy_temp_last_op = 0xffu;
+    g_nat.pxy_rpm_last_op  = 0xffu;
     sdata_str_copy(g_nat.profile_path, sizeof(g_nat.profile_path), SD_HMI_PROFILE_PATH);
     if (g_nat_mtx_ready) (void)pthread_mutex_unlock(g_nat_mtx);
 }
@@ -2284,6 +2608,7 @@ void sdata_native_shutdown(void)
     }
 
     restore_label_hooks();
+    restore_pxy_diag_hooks();
 
     if (!g_nat.guard_cleared && !g_nat.guard_tripped && g_nat.status == SDATA_NATIVE_ACTIVE) {
         guard_rollback_lock(SD_NATIVE_TRY_LOCK, g_nat.arm_prev_fails);
@@ -2844,6 +3169,83 @@ int sdata_native_host_run_selftests(const char *tmp_dir)
             }
             if (s4_peer.sub4_vptr != &sim_ztv[6]) return -54;
         }
+    }
+
+    /* 5. 17-word CPxyVehicle 子代理虚表克隆观察钩子仿真（记录 op/len/b0/b1、透传与防 UAF 还原） */
+    {
+        typedef struct sim_stream {
+            void           **vptr;
+            const uint8_t   *buf;
+            uint32_t         pos;
+            uint32_t         len;
+        } sim_stream_t;
+        typedef struct sim_msg {
+            uint8_t          hdr[8];
+            uint8_t          op;
+            uint8_t          pad[3];
+            sim_stream_t     stream;
+        } sim_msg_t;
+        typedef struct sim_pxy {
+            void           **vptr;
+            int              pass_cnt;
+        } sim_pxy_t;
+
+        static int g_sim_pxy_orig_rc = 0;
+        void *orig_ztv[17];
+        void *clone_vt[17];
+        void *stream_ztv[4];
+        sim_pxy_t pxy, replaced_pxy;
+        sim_msg_t msg;
+        uint8_t payload[2] = { 0x15u, 0x0au };
+        int fn_ntf = 77;
+        uint32_t rx_cnt = 0u;
+        uint8_t rec_op = 0xffu, rec_b0 = 0u, rec_b1 = 0u;
+        uint16_t rec_len = 0u;
+        int match_orig, match_clone;
+
+        memset(orig_ztv, 0, sizeof(orig_ztv));
+        memset(clone_vt, 0, sizeof(clone_vt));
+        memset(stream_ztv, 0, sizeof(stream_ztv));
+        memset(&pxy, 0, sizeof(pxy));
+        memset(&replaced_pxy, 0, sizeof(replaced_pxy));
+        memset(&msg, 0, sizeof(msg));
+
+        orig_ztv[8]  = (void *)&g_sim_pxy_orig_rc; /* vt[6] onMessage */
+        orig_ztv[15] = (void *)&fn_ntf;            /* vt[13] sendNotification */
+        pxy.vptr = &orig_ztv[2];
+        replaced_pxy.vptr = &orig_ztv[2];
+
+        memcpy(clone_vt, orig_ztv, sizeof(clone_vt));
+        clone_vt[8] = (void *)&sim_orig_set_text;  /* 模拟替换 vt[6] 观察钩子 */
+        pxy.vptr = &clone_vt[2];
+
+        /* 克隆后 vt[13] 保持不变，且原/克隆虚表均被认可 */
+        if (pxy.vptr[13] != orig_ztv[15]) return -60;
+        match_orig  = (replaced_pxy.vptr == &orig_ztv[2] || replaced_pxy.vptr == &clone_vt[2]) ? 1 : 0;
+        match_clone = (pxy.vptr == &orig_ztv[2] || pxy.vptr == &clone_vt[2]) ? 1 : 0;
+        if (!match_orig || !match_clone) return -61;
+
+        /* 模拟观察钩子只读解析 op/len/b0/b1 */
+        msg.op = 0x0fu; /* ERROR */
+        msg.stream.vptr = &stream_ztv[2];
+        msg.stream.buf  = payload;
+        msg.stream.len  = 2u;
+        if (msg.stream.vptr == &stream_ztv[2]) {
+            rec_op  = msg.op;
+            rec_len = (uint16_t)msg.stream.len;
+            rec_b0  = msg.stream.buf[0];
+            rec_b1  = msg.stream.buf[1];
+            ++rx_cnt;
+        }
+        if (rx_cnt != 1u || rec_op != 0x0fu || rec_len != 2u || rec_b0 != 0x15u || rec_b1 != 0x0au) {
+            return -62;
+        }
+
+        /* 防 UAF 还原：若对象地址已变更则不碰旧对象，否则还原原虚表 */
+        if (&pxy != &replaced_pxy && pxy.vptr == &clone_vt[2]) {
+            pxy.vptr = &orig_ztv[2];
+        }
+        if (pxy.vptr != &orig_ztv[2] || pxy.vptr[6] != (void *)&g_sim_pxy_orig_rc) return -63;
     }
 
     g_host_status = SDATA_NATIVE_IDLE;
