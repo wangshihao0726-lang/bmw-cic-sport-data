@@ -1,5 +1,39 @@
 # Changelog / 更新日志
 
+## v1.1.0 (2026-12-23) — F-Series Native mtp03 UDS Telemetry, GMTP Control Channel Fix & Built-in B1009 (K10234C) / F 系原生 mtp03 UDS 引擎遥测、GMTP 控制通道修复与内置 B1009 (K10234C)
+
+### 中文说明
+- **根因修复：GMTP v1 (`mtp03`) 控制通道标志位 `b[11]=0x01`**：
+  - 经离线反汇编 F18 / F02 / B1009 固件 `CicHighAsnSecond` `CGEventDeserializer` 及官方 MTP 客户端机器码实证：`b[11]=0x00` 被映射为 `transType=0x10`（AsyncMost/MHP），导致远端 ZGW (`01 03`) 弹回 12B 空帧；设为 `b[11]=0x01` 后正确映射为 `transType=0x00`（标准 MOST Control Channel/AMS）。
+  - 仅对 `m->proto_gmtp` 生效，TCP `10200` MOIP 1.2 及 `sdata_moip_build_request()` 默认 `out[11]=0x00u` 保持不变。
+- **F 系原生 `mtp03` + 只读 UDS 引擎遥测体系（F02 MSV90 / F18 & F10 MEVD17.2 / MEVD17.2.4 / MSD87）**：
+  - 新增 F 系安全只读多 Tester 自动探路（解析并打印完整 `registry 06:` 设备列表，按 `F7 -> FA -> F4 -> 注册表动态地址` 轮试并锁定可达路由）。
+  - 支持 `22 F1 50` ECU 识别（含预防性修复：即使 `1A 80` 正响应带 vendor，在 F 系非默认 Tester 路由下仍补发 1 次只读 `22 F1 50` 激活专属模板）、`22 40 00` 通用帧长解析，以及只读白名单允许的 UDS RAM 动态块 `2C 03 F3 03 -> 2C 01 F3 03 44 02 01 02 -> 22 F3 03` 机油温度读取（单步 NRC 31 不踢断会话）。
+  - 增强一次性黑匣子诊断日志（`MOIP reg06 dev:`、`MOIP raw[...]`、`DME UDS F150`），零刷屏。
+- **内置 `B1009-500-1023AJ-Build100`（`K10234C`）原生顶栏时钟槽与右侧分屏 Profile**：
+  - 扩展 `tools/gen_hmi_profile.py` 与 `src/core/hmi_profile.c` / `hmi_native_b0909.c`，开箱内置 `B1009-500-1023AJ-Build100`（覆盖 F02 N52 与同固件 `3407-12FA` 等车型），并附带 `profiles/hmi_profiles/B1009-500-1023AJ-Build100.ini`。
+- **测试加固与验证状态（诚实说明）**：
+  - `tests/test_e2e_moip.py` 新增 `FakeMoipServer` 严格断言 `frame[11]==0x00`、`FakeGmtpB0909Server` / `FakeFSeriesServer` 严格断言 `b[11]==0x01`（否则回放 F02 实车 12B 空帧），以及 `F02-MSV90-1A80-OK-STILL-F150` 回归用例。
+  - **实车验证边界**：E 系 `B0909`（E92 330i N52）、`B1203 Build 72`（E89 Z4 28i N20 全功能 / E82 1M 主页+分屏）保持 100% 零退化；F02（N52/`B1009`）已实车验证主页面、右侧分屏、车速、油量与电压，F18（`B1203 Build 105`）已实车验证主页面、车速、油量与电压；两台 F 系车型的引擎水温/油温/转速（`b[11]=0x01` + F 系 UDS 遥测）已完成固件机器码实证与全量 Mock 回归，**待实车复验**。
+  - `SDPlugin.so` 体积精确保持 `14,096 B` 不变，严格只读白名单、65 秒防重启锁及 `bmw-cic-mmi` CarPlay/AA 共存保持不变。
+
+### English
+- **Root-cause fix: GMTP v1 (`mtp03`) control-channel flag `b[11]=0x01`**:
+  - Offline disassembly of `CicHighAsnSecond` `CGEventDeserializer` (identical across F18, F02, and B1009 firmware) and the stock QNX MTP client confirmed that `b[11]=0x00` maps to `transType=0x10` (AsyncMost/MHP), causing the remote ZGW (`01 03`) to bounce back a 12-byte empty frame. Setting `b[11]=0x01` maps to `transType=0x00` (standard MOST Control Channel/AMS).
+  - Applied strictly when `m->proto_gmtp` is set; TCP `10200` MOIP 1.2 and `sdata_moip_build_request()` default `out[11]=0x00u` remain unchanged.
+- **F-series native `mtp03` + read-only UDS engine telemetry (F02 MSV90 / F18 & F10 MEVD17.2 / MEVD17.2.4 / MSD87)**:
+  - Adds safe read-only multi-tester autoprobe (logs the full `registry 06:` device table, probes `F7 -> FA -> F4 -> registered addresses`, and locks onto the reachable route).
+  - Adds `22 F1 50` ECU identification (including a preventive fix that always issues one read-only `22 F1 50` on non-default F-series tester routes even when `1A 80` already reported a vendor), generalized `22 40 00` frame-length handling, and allowlisted read-only UDS dynamic RAM block `2C 03 F3 03 -> 2C 01 F3 03 44 02 01 02 -> 22 F3 03` oil-temp polling (single-step NRC 31 does not break the session).
+  - Adds one-shot black-box diagnostics (`MOIP reg06 dev:`, `MOIP raw[...]`, `DME UDS F150`) with zero log spam.
+- **Built-in `B1009-500-1023AJ-Build100` (`K10234C`) status-bar & splitscreen profile**:
+  - Extended `tools/gen_hmi_profile.py`, `src/core/hmi_profile.c`, and `src/core/hmi_native_b0909.c` to bundle `B1009-500-1023AJ-Build100` out of the box (covering F02 N52 and matching `K10234C` builds), with `profiles/hmi_profiles/B1009-500-1023AJ-Build100.ini` checked in.
+- **Test hardening & honest verification status**:
+  - `tests/test_e2e_moip.py` strictly asserts `frame[11]==0x00` on `FakeMoipServer`, `b[11]==0x01` on `FakeGmtpB0909Server` / `FakeFSeriesServer` (returning the real F02 12B empty frame otherwise), and adds `F02-MSV90-1A80-OK-STILL-F150`.
+  - **Verification boundaries**: E-series `B0909` (E92 330i N52) and `B1203 Build 72` (E89 Z4 28i N20 full / E82 1M main+split) preserve 100% zero regression. F02 (N52/`B1009`) has real-car verification for main page, right splitscreen, speed, fuel, and voltage; F18 (`B1203 Build 105`) has real-car verification for main page, speed, fuel, and voltage. Engine coolant/oil/RPM on both F-series vehicles via `b[11]=0x01` + native UDS telemetry are verified by firmware disassembly and full Mock E2E regression, **pending real-car re-test**.
+  - `SDPlugin.so` stays at `14,096 B`; strict read-only allowlist, 65s boot-guard lock, and `bmw-cic-mmi` CarPlay/AA coexistence are unchanged.
+
+---
+
 ## v1.0.5 (2026-12-23) — F-Series B1203/CDS, Warmup & Peaks, Auto-Reboot Installer & Traditional Chinese / F 系 B1203/CDS、热车峰值、自动重启安装与繁體中文
 
 ### 中文说明

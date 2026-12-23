@@ -196,6 +196,70 @@ extern "C" {
 #define SDATA_B1203_B105_FN_FUEL_GET           0x08bf0038u
 #define SDATA_B1203_B105_FN_FKTIDS_GET         0x08d18600u
 
+/*
+ * CIC K10234C (B1009-500-1023AJ Build 100) 离线 SH-4 反汇编实证符号、内部函数、偏移与 Proxy 遥测表。
+ * 属于 B1203 架构族，但 CHmiControllerBase 比 B1203 小 4B 且适配器/定时器偏移不同，
+ * 运行时通过 11+1 导出符号指纹精确匹配后才会启用。
+ */
+#define SDATA_B1009_BUILD_STR "CIC_L6_1009_Release B1009-500-1023AJ Build 100 - Rev:42919(+LC)  2010/06/09 13:30:37"
+
+/* 11+1 导出符号虚拟地址（全部 4 字节对齐） */
+#define SDATA_B1009_ZTV_STATUSBAR_CTRL    0x08f1c0ccu
+#define SDATA_B1009_ZTV_STATUSBAR_NORMAL  0x08f296a4u
+#define SDATA_B1009_ZTV_STATUSBAR_MAP     0x08f2989cu
+#define SDATA_B1009_SYM_CTRL_DIR          0x08ffc450u
+#define SDATA_B1009_ZTV_CGFXLABEL         0x08f34a14u
+#define SDATA_B1009_ZTV_CHMILIST          0x08ef7ca0u /* 508B, 127 words; 前 75 槽与 B1203 一致 */
+#define SDATA_B1009_ZTV_BC2_CTRL          0x08ed42bcu
+#define SDATA_B1009_ZTV_SPLITSCREEN_CTRL  0x08f1bb30u
+#define SDATA_B1009_ZTV_LOCAL_CONN        0x08f64d38u
+#define SDATA_B1009_ZTV_GEN_MSGR          0x08f6d298u
+#define SDATA_B1009_ZTV_CHMITIMER         0x08f62f9cu
+#define SDATA_B1009_ZTV_COMM_ADAPTER      0x08f64ea8u
+
+/* 16 个内部未导出函数 + 2 虚表交叉校验（全部经 SH-4 objdump 反汇编确认） */
+#define SDATA_B1009_FN_HMISTR_CTOR        0x081b8b40u
+#define SDATA_B1009_FN_HMISTR_DTOR        0x081b871cu
+#define SDATA_B1009_FN_HMISTR_ISEMPTY     0x0823a208u
+#define SDATA_B1009_FN_HMISTR_ASSIGN_U16  0x081bdab0u
+#define SDATA_B1009_FN_ASTR_CTOR          0x081b3700u
+#define SDATA_B1009_FN_ASTR_DTOR          0x081b86c4u
+#define SDATA_B1009_FN_CTRLDIR_FIND       0x0889fdc0u
+#define SDATA_B1009_FN_TIMER_SET          0x08202c40u
+#define SDATA_B1009_FN_TIMER_KILL         0x08202c10u
+#define SDATA_B1009_FN_BAR_NORMAL_UPD     0x089896f0u
+#define SDATA_B1009_FN_BAR_MAP_UPD        0x0898d3f4u
+#define SDATA_B1009_FN_BAR_TRIGGER_UPD    0x089df764u
+#define SDATA_B1009_FN_LISTLOCK_CTOR      0x081e424cu
+#define SDATA_B1009_FN_LISTLOCK_DTOR      0x081b3ab4u
+#define SDATA_B1009_FN_LISTCELL_CTOR      0x088432fcu
+#define SDATA_B1009_FN_LISTCELL_DTOR      0x08843618u
+#define SDATA_B1009_FN_LIST_SET_TEXT      0x08837794u
+#define SDATA_B1009_FN_LIST_FIND_CMD      0x0883892cu
+
+/* 与 B1203 不同的 7 个实证对象结构偏移（其余偏移与虚表槽位与 B1203 完全一致） */
+#define SDATA_B1009_OFF_ADAPTER_MSGR      156u
+#define SDATA_B1009_OFF_PU_TIMER          548u
+#define SDATA_B1009_OFF_SBCTRL_NORM       52u
+#define SDATA_B1009_OFF_SBCTRL_MAP        56u
+#define SDATA_B1009_OFF_SBCTRL_ACTIVE     68u
+#define SDATA_B1009_OFF_SC_OPTLIST        56u
+#define SDATA_B1009_OFF_BC2_LIST          72u
+
+/* B1009 原生 CPxyVehicle / CPxyKombiInterface 遥测函数与成员偏移 */
+#define SDATA_B1009_FN_PXY_VEH_GET        0x08bd38e8u
+#define SDATA_B1009_FN_PXY_KOMBI_GET      0x08af3cacu
+#define SDATA_B1009_FN_ENGTEMP_GET        0x08c0e4f8u /* 基类无关 0-arg sendGet (同 CFktIDs::sendGet) */
+#define SDATA_B1009_FN_ENGSPEED_GET       0x08c0e4f8u
+#define SDATA_B1009_FN_FUEL_GET           0x00000000u /* B1009 未编译 1-arg CRangeTankStatus::sendGet，走 vptr[13] 订阅 */
+#define SDATA_B1009_FN_FKTIDS_GET         0x08c0e4f8u
+#define SDATA_B1009_OFF_PXY_ENGTEMP       0x4374u
+#define SDATA_B1009_OFF_PXY_ENGSPEED      0x4680u
+#define SDATA_B1009_OFF_PXY_CARSPEED      0x1c70u
+#define SDATA_B1009_OFF_PXY_FUEL          0x10e0u
+#define SDATA_B1009_OFF_PXY_FKTIDS        0x0068u
+#define SDATA_B1009_OFF_PXY_DYNENG        0x3890u
+
 /* 界面语言 */
 enum {
     SDATA_LANG_ZH    = 0, /* 简体中文 */

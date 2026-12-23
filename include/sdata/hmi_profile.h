@@ -119,6 +119,7 @@ void sdata_hmi_profile_init_b1203_defaults(sdata_hmi_profile_t *p);
 void sdata_hmi_profile_load_builtin_b0909(sdata_hmi_profile_t *p);
 void sdata_hmi_profile_load_builtin_b1203(sdata_hmi_profile_t *p);
 void sdata_hmi_profile_load_builtin_b1203_b105(sdata_hmi_profile_t *p);
+void sdata_hmi_profile_load_builtin_b1009(sdata_hmi_profile_t *p);
 int  sdata_hmi_profile_validate(const sdata_hmi_profile_t *p);
 int  sdata_hmi_profile_matches_syms(const sdata_hmi_profile_t *p, const uint32_t syms11[SDATA_HMI_SYM_COUNT]);
 int  sdata_hmi_profile_parse_and_match(const char *text, size_t len,

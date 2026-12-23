@@ -16,7 +16,7 @@ Look at your dashboard:
 - **Wide screen** with a vertical grey menu on the left side when booted.
 - **7 buttons** around the iDrive knob: `MENU`, `CD`, `RADIO`, `TEL`, `NAV`, `BACK`, `OPTION`.
 - Usually **2009–2014** models (e.g., late E90/E92/E93, late E60, E70/E71, early F01/F10/F25).
-- **Currently tested vehicles**: **E92 330i (N52)**, **E82 1M (N54, `M11432B`)**, **E89 Z4 28i (N20 — all 5 gauges & splitscreen real-car verified)**, **E84 X1 (N20)**, and **E9x LCI / upgraded `M11432B` CIC**; other E-series & F-series CIC head units are supported out of the box (main page safe mode).
+- **Currently tested vehicles**: **E92 330i (N52)**, **E82 1M (N54, `M11432B`)**, **E89 Z4 28i (N20 — all 5 gauges & splitscreen real-car verified)**, **E84 X1 (N20)**, **E9x LCI / upgraded `M11432B` CIC**, **F02 (N52 / `B1009` — main page, splitscreen, speed, fuel & voltage verified)**, and **F18 (`B1203 Build 105` — main page, speed, fuel & voltage verified; `v1.1.0` engine telemetry fix pending real-car re-test)**; other E-series & F-series CIC head units are supported out of the box (main page safe mode).
 
 ### ② Will this break or brick my car?
 
@@ -120,7 +120,7 @@ All 5 live numbers are ready to go!
 ## 5. Missing the Status Bar / Splitscreen on Your Firmware?
 
 Don't worry — **that's the safety guard protecting you!**  
-Right now, **B0909 (`CIC.C0D`)** and **late `CIC.C1A` (`B1203 Build 72 / Build 105`)** have status-bar and splitscreen profiles built in. On other firmware builds (e.g., C08 / C0A / C10 / C13 / C16), the **main page still works 100%**, and the two extra UI hooks stay safely off until you generate a matching profile:
+Right now, **B0909 (`CIC.C0D`)**, **B1009 (`K10234C`)**, and **late `CIC.C1A` (`B1203 Build 72 / Build 105`)** have status-bar and splitscreen profiles built in. On other firmware builds (e.g., C08 / C0A / C13 / C16), the **main page still works 100%**, and the two extra UI hooks stay safely off until you generate a matching profile:
 
 1. Download **`BMW-CIC-Dump-HmiMain-USB.zip`** from Releases and unzip it to a FAT32 USB drive with **at least 200 MB free**.
 2. Plug it into the **glovebox USB port** and wait until the LED stops blinking:

@@ -81,6 +81,13 @@ B1203_REF = {
     "ztv_cgfxlabel_words":    23,
     "ztv_bar_normal_words":   32,
     "ztv_bar_map_words":      31,
+    "off_adapter_msgr":       180,
+    "off_pu_timer":           564,
+    "off_sbctrl_norm":        56,
+    "off_sbctrl_map":         60,
+    "off_sbctrl_active":      72,
+    "off_sc_optlist":         60,
+    "off_bc2_list":           76,
 }
 
 # Strict default vtable sizes verified on CIC.C0D / B0909 (fail-closed if layout changes)
@@ -108,7 +115,7 @@ B1203_REQUIRED_SYMS = [
 
 EXPECTED_B1203_VTABLE_WORDS = {
     "_ZTV9CGfxLabel":                   23,
-    "_ZTV8CHmiList":                    120,
+    "_ZTV8CHmiList":                    (120, 127),  # B1203=120w, B1009=127w (first 75 slots identical)
     "_ZTV28CVehBoardComputer2Controller": 20,
     "_ZTV22CSplitscreenController":     26,
     "_ZTV23CHmiStatusbarController":    20,
@@ -1139,6 +1146,171 @@ def _b1203_find_case4_call(elf: HmiElf, slot28_va: int):
     return None
 
 
+def _extract_b1203_layout_offsets(elf: HmiElf, bc2_va: int, bc2_len: int) -> dict:
+    """Dynamically extract generation-dependent B1203/B1009 struct offsets via disassembly."""
+    # 1) off_bc2_list from BC2::onBoardcomputerTravelData (add #64, rReg; mov.l @(disp, rReg), rY)
+    bc2_offs = set()
+    for pc in range(bc2_va, bc2_va + bc2_len - 4, 2):
+        w0 = elf.ru16(pc)
+        if (w0 & 0xf0ff) == 0x7040:
+            reg = (w0 >> 8) & 0xf
+            for k in (2, 4, 6):
+                if pc + k >= bc2_va + bc2_len:
+                    break
+                w1 = elf.ru16(pc + k)
+                if (w1 & 0xf0f0) == (0x5000 | (reg << 4)):
+                    bc2_offs.add(64 + (w1 & 0xf) * 4)
+                    break
+    if len(bc2_offs) != 1:
+        raise SystemExit(f"ERROR: B1203 expected 1 unique off_bc2_list, got {sorted(bc2_offs)}")
+    off_bc2_list = next(iter(bc2_offs))
+    if off_bc2_list not in (72, 76):
+        raise SystemExit(f"ERROR: B1203 unexpected off_bc2_list={off_bc2_list} (expected 72 or 76)")
+
+    # 2) off_adapter_msgr from CLocalCommAdapter::~CLocalCommAdapter calling ~CHmiGenMessenger
+    ztv_ad = elf.sym_by_name["_ZTV17CLocalCommAdapter"][0]
+    ad_dtor = elf.ru32(ztv_ad + 8)
+    ztv_msgr = elf.sym_by_name["_ZTV16CHmiGenMessenger"][0]
+    msgr_dtors = {elf.ru32(ztv_msgr + 8), elf.ru32(ztv_msgr + 12)}
+    off_adapter_msgr = None
+    for cpc, ct, _ in elf.extract_calls(ad_dtor, 0x100):
+        if ct in msgr_dtors:
+            for back in range(-2, 16, 2):
+                p = cpc - back
+                w = elf.ru16(p)
+                if (w & 0xf000) == 0x9000:
+                    val = elf.ru16(p + 4 + (w & 0xff) * 2)
+                    if 64 <= val <= 512 and (val & 3) == 0:
+                        off_adapter_msgr = val
+                        break
+            if off_adapter_msgr is None:
+                acc = 0
+                for p in range(cpc - 16, cpc + 4, 2):
+                    w = elf.ru16(p)
+                    if (w & 0xff00) == 0x7400:
+                        imm = w & 0xff
+                        if imm & 0x80:
+                            imm -= 0x100
+                        acc += imm
+                if 64 <= acc <= 512 and (acc & 3) == 0:
+                    off_adapter_msgr = acc
+            break
+    if off_adapter_msgr is None or (off_adapter_msgr & 3) != 0:
+        raise SystemExit(f"ERROR: B1203 failed to extract off_adapter_msgr (got {off_adapter_msgr})")
+
+    # 3) off_pu_timer from callers of CHmiTimer::CHmiTimer (non-dtor referencing _ZTV9CHmiTimer)
+    ztv_tmr = elf.sym_by_name["_ZTV9CHmiTimer"][0]
+    tmr_dtors = {elf.ru32(ztv_tmr + 8), elf.ru32(ztv_tmr + 12)}
+    timer_ctors = {
+        fn for pc in elf.scan_got_refs("_ZTV9CHmiTimer")
+        for fn in (elf.find_func_start(pc, 0x80),)
+        if fn is not None
+    } - tmr_dtors
+    pu_timer_offs = set()
+    for tc in sorted(timer_ctors):
+        for cpc in elf.scan_direct_callers(tc):
+            for p in range(cpc - 16, cpc + 4, 2):
+                w = elf.ru16(p)
+                if (w & 0xf000) == 0x9000:
+                    val = elf.ru16(p + 4 + (w & 0xff) * 2)
+                    if 400 <= val <= 800 and (val & 3) == 0:
+                        pu_timer_offs.add(val)
+    if len(pu_timer_offs) != 1:
+        raise SystemExit(f"ERROR: B1203 expected 1 unique off_pu_timer, got {sorted(pu_timer_offs)}")
+    off_pu_timer = next(iter(pu_timer_offs))
+
+    # 4) off_sbctrl_active / off_sbctrl_norm / off_sbctrl_map from switchActiveBar + init cross-check
+    ztv_sb = elf.sym_by_name["_ZTV23CHmiStatusbarController"][0]
+    sb_vts = sorted({elf.ru32(ztv_sb + 8 + i * 4) for i in range(18) if elf.is_text(elf.ru32(ztv_sb + 8 + i * 4))})
+    mid = sb_vts[len(sb_vts) // 2]
+    lo = max(elf.text_va, mid - 0x4000)
+    hi = min(elf.text_va + len(elf.text), mid + 0x4000)
+    sb_hits = set()
+    for pc in range(lo, hi - 20, 2):
+        w0 = elf.ru16(pc)
+        if (w0 & 0xf0ff) == 0x4008:  # shll2 rX
+            rx = (w0 >> 8) & 0xf
+            w2 = elf.ru16(pc + 4)
+            if (w2 & 0xfff0) == (0x5400 | (rx << 4)) and (w2 & 0xf) in (12, 13, 14):
+                if elf.ru16(pc + 6) == 0x2448:  # tst r4, r4
+                    for k in (8, 10, 12, 14):
+                        st = elf.ru16(pc + k)
+                        if (st & 0xf0f0) == 0x1040:  # mov.l r4, @(disp, rBase)
+                            base_reg = (st >> 8) & 0xf
+                            disp = (st & 0xf) * 4
+                            for back in range(2, 24, 2):
+                                if elf.ru16(pc - back) == (0x7040 | (base_reg << 8)):  # add #64, rBase
+                                    arr_base = (w2 & 0xf) * 4
+                                    sb_hits.add((arr_base, 64 + disp))
+                                    break
+                            break
+    if len(sb_hits) != 1:
+        raise SystemExit(f"ERROR: B1203 expected 1 unique sbctrl active layout, got {sorted(sb_hits)}")
+    arr_base, off_sbctrl_active = next(iter(sb_hits))
+    if off_sbctrl_active - arr_base != 20:
+        raise SystemExit(f"ERROR: B1203 unexpected sbctrl array span: arr_base={arr_base}, active={off_sbctrl_active}")
+    off_sbctrl_norm = arr_base + 4
+    off_sbctrl_map  = arr_base + 8
+    # Cross-check against CHmiStatusbarController::init storing norm & map slots
+    sb_init_ok = False
+    for fn in sb_vts:
+        scan_end = min(elf.text_va + len(elf.text), fn + 0x160)
+        has_getcmp = any(elf.ru16(pc) == 0x0100 for pc in range(fn, scan_end - 2, 2))
+        if not has_getcmp:
+            continue
+        fend = elf.find_func_end(fn, 0x160)
+        stores = {
+            (elf.ru16(pc) & 0xf) * 4
+            for pc in range(fn, fend - 2, 2)
+            if (elf.ru16(pc) & 0xf0f0) == 0x1000  # mov.l r0, @(disp, rBase)
+        }
+        if {off_sbctrl_norm, off_sbctrl_map}.issubset(stores):
+            sb_init_ok = True
+            break
+    if not sb_init_ok:
+        raise SystemExit(
+            f"ERROR: B1203 sbctrl init cross-check failed for norm={off_sbctrl_norm}, map={off_sbctrl_map}"
+        )
+
+    # 5) off_sc_optlist from CSplitscreenController sub2 offset-to-top + vptr[4] verification
+    ztv_sc = elf.sym_by_name["_ZTV22CSplitscreenController"][0]
+    sub2_top = struct.unpack("<i", struct.pack("<I", elf.ru32(ztv_sc + 8 + 19 * 4)))[0]
+    if sub2_top >= 0 or ((-sub2_top) & 3) != 0:
+        raise SystemExit(f"ERROR: B1203 unexpected CSplitscreenController sub2 offset-to-top: {sub2_top}")
+    sub2_off = -sub2_top
+    off_sc_optlist = sub2_off + 16
+    sc_v4 = elf.ru32(ztv_sc + 8 + 4 * 4)
+    sc_v4_end = elf.find_func_end(sc_v4, 0x260)
+    sc_store_pat = 0x1000 | (off_sc_optlist // 4)
+    sc_add_pat = 0x7000 | (sub2_off & 0xff)
+    sc_ok = False
+    for pc in range(sc_v4, sc_v4_end - 2, 2):
+        if (elf.ru16(pc) & 0xf0ff) == sc_store_pat:
+            for k in range(2, 18, 2):
+                if pc + k >= sc_v4_end:
+                    break
+                if (elf.ru16(pc + k) & 0xf0ff) == sc_add_pat:
+                    sc_ok = True
+                    break
+            if sc_ok:
+                break
+    if not sc_ok:
+        raise SystemExit(
+            f"ERROR: B1203 CSplitscreenController::init failed verification for "
+            f"off_sc_optlist={off_sc_optlist} (sub2_off={sub2_off})"
+        )
+
+    return {
+        "off_adapter_msgr":  off_adapter_msgr,
+        "off_pu_timer":      off_pu_timer,
+        "off_sbctrl_norm":   off_sbctrl_norm,
+        "off_sbctrl_map":    off_sbctrl_map,
+        "off_sbctrl_active": off_sbctrl_active,
+        "off_sc_optlist":    off_sc_optlist,
+        "off_bc2_list":      off_bc2_list,
+    }
+
+
 def analyze_b1203_hmimain(elf: HmiElf):
     def need_sym(name):
         if name not in elf.sym_by_name:
@@ -1167,7 +1339,8 @@ def analyze_b1203_hmimain(elf: HmiElf):
     }
     for sym, exp_words in EXPECTED_B1203_VTABLE_WORDS.items():
         sz = actual_vt_sizes[sym]
-        if (sz & 3) != 0 or (sz // 4) != exp_words:
+        allowed = exp_words if isinstance(exp_words, tuple) else (exp_words,)
+        if (sz & 3) != 0 or (sz // 4) not in allowed:
             raise SystemExit(
                 f"ERROR: B1203 vtable layout mismatch for {sym}: got {sz} bytes ({sz // 4} words), "
                 f"expected strictly {exp_words} words."
@@ -1339,6 +1512,8 @@ def analyze_b1203_hmimain(elf: HmiElf):
     uniq_pairs = sorted(set(timer_pairs))
     fn_timer_kill, fn_timer_set = uniq_pairs[0]
 
+    layout_offs = _extract_b1203_layout_offsets(elf, bc2_va, bc2_len)
+
     result = {
         "arch":                   "b1203",
         "ztv_statusbar_ctrl":     ztv_sbctrl,
@@ -1375,18 +1550,154 @@ def analyze_b1203_hmimain(elf: HmiElf):
         "fn_list_set_text":       fn_list_set_text,
         "fn_list_find_cmd":       fn_list_find_cmd,
     }
-    # Optional: extract B1203 native CPxyVehicle / CPxyKombiInterface telemetry hooks
+    result.update(layout_offs)
+    # Optional: extract B1203/B1009 native CPxyVehicle / CPxyKombiInterface telemetry hooks
     cds = _extract_b1203_cds_hooks(elf)
     if cds:
         result.update(cds)
 
     for k, v in result.items():
         if k.startswith("fn_"):
+            if k == "fn_fuel_get" and v == 0:
+                continue
             _assert_b1203_func_text(elf, k, v)
         elif k.startswith(("ztv_", "sym_")) and not k.endswith("_words"):
             if v == 0 or (v & 3) != 0:
                 raise SystemExit(f"ERROR: B1203 symbol alignment guard failed for {k}=0x{v:08x}")
     return result, len(uniq_pairs)
+
+
+def _extract_b1203_cds_hooks_via_proxy_fallback(elf: HmiElf) -> dict:
+    """Fallback CDS/Proxy extractor for firmware without CCdsProperty* wrappers (e.g. K10234C / B1009)."""
+    required_fallback = (
+        "_ZTI11CPxyVehicle",
+        "_ZTI18CPxyKombiInterface",
+        "_ZTV11CPxyVehicle",
+        "_ZTV18CPxyKombiInterface",
+        "_ZTVN11CPxyVehicle18CEngineTemperatureE",
+        "_ZTVN11CPxyVehicle12CEngineSpeedE",
+        "_ZTVN18CPxyKombiInterface16CRangeTankStatusE",
+        "_ZTVN8CPxyBase7CFktIDsE",
+    )
+    if not all(s in elf.sym_by_name for s in required_fallback):
+        return {}
+
+    def v2f(va: int):
+        for pva, poff, pfsz, _, _ in elf.loads:
+            if pva <= va < pva + pfsz:
+                return poff + (va - pva)
+        return None
+
+    out = {}
+    # 1) fn_pxy_veh_get / fn_pxy_kombi_get via _ZTI* GOT references across full .text
+    for key, zti in (("fn_pxy_veh_get", "_ZTI11CPxyVehicle"), ("fn_pxy_kombi_get", "_ZTI18CPxyKombiInterface")):
+        cands = set()
+        for pc in elf.scan_got_refs(zti):
+            fn = elf.find_func_start(pc, 0x70)
+            if fn is None:
+                continue
+            fend = elf.find_func_end(fn, 0xa0)
+            if 0x30 <= (fend - fn) <= 0x90:
+                fo = v2f(fn)
+                if fo is not None and b"\xc6\x2f\xe6\x2f\x22\x4f" in elf.data[fo:fo + 16]:
+                    cands.add(fn)
+        if len(cands) != 1:
+            return {}
+        out[key] = next(iter(cands))
+
+    # 2) Base-independent 0-arg sendGet from CFktIDs vptr[6] - 0x74 (verified SH-4 prologue)
+    fkt_vt6 = elf.ru32(elf.sym_by_name["_ZTVN8CPxyBase7CFktIDsE"][0] + 8 + 6 * 4)
+    cand_get = fkt_vt6 - 0x74
+    cand_off = v2f(cand_get)
+    prologue = bytes.fromhex("862fc62fe62fcbff224f")
+    if cand_off is None or elf.data[cand_off:cand_off + 10] != prologue:
+        return {}
+    out["fn_fktids_get"] = cand_get
+    out["off_pxy_fktids"] = 0x68
+    out["fn_engtemp_get"] = cand_get
+    out["fn_engspeed_get"] = cand_get
+    out["fn_fuel_get"] = 0
+
+    # 3) Sub-proxy member offsets via parent constructor inline refs or sub-ctor caller mov.w literals
+    parent_ctors = {}
+    for p_ztv in ("_ZTV11CPxyVehicle", "_ZTV18CPxyKombiInterface"):
+        p_va = elf.sym_by_name[p_ztv][0]
+        p_dtors = {elf.ru32(p_va + 8), elf.ru32(p_va + 12)}
+        parent_ctors[p_ztv] = sorted({
+            fn for pc in elf.scan_got_refs(p_ztv)
+            for fn in (elf.find_func_start(pc, 0x200),)
+            if fn is not None and fn not in p_dtors
+        })
+
+    sub_specs = (
+        ("off_pxy_engtemp",  "_ZTVN11CPxyVehicle18CEngineTemperatureE",     "_ZTV11CPxyVehicle"),
+        ("off_pxy_engspeed", "_ZTVN11CPxyVehicle12CEngineSpeedE",           "_ZTV11CPxyVehicle"),
+        ("off_pxy_carspeed", "_ZTVN11CPxyVehicle10CCarSpeed2E",             "_ZTV11CPxyVehicle"),
+        ("off_pxy_dyneng",   "_ZTVN11CPxyVehicle21CVehicleDynamicEngineE",  "_ZTV11CPxyVehicle"),
+        ("off_pxy_fuel",     "_ZTVN18CPxyKombiInterface16CRangeTankStatusE", "_ZTV18CPxyKombiInterface"),
+    )
+    for key, sub_ztv, par_ztv in sub_specs:
+        if sub_ztv not in elf.sym_by_name:
+            continue
+        s_va = elf.sym_by_name[sub_ztv][0]
+        s_dtors = {elf.ru32(s_va + 8), elf.ru32(s_va + 12)}
+        s_refs = elf.scan_got_refs(sub_ztv)
+        sub_ctors = {
+            fn for pc in s_refs
+            for fn in (elf.find_func_start(pc, 0x100),)
+            if fn is not None and fn not in s_dtors
+        }
+        found_offs = set()
+        for pfn in parent_ctors[par_ztv]:
+            pend = elf.find_func_end(pfn, 0x6000)
+            for pc in s_refs:
+                if pfn <= pc < pend:
+                    for back in range(2, 0x30, 2):
+                        w = elf.ru16(pc - back)
+                        if (w & 0xf000) == 0x9000:
+                            val = elf.ru16((pc - back) + 4 + (w & 0xff) * 2)
+                            if 0x100 <= val <= 0x8000 and (val & 3) == 0:
+                                found_offs.add(val)
+                                break
+            for cpc, ct, _ in elf.extract_calls(pfn, pend - pfn):
+                if ct in sub_ctors:
+                    for back in range(2, 0x20, 2):
+                        w = elf.ru16(cpc - back)
+                        if (w & 0xf000) == 0x9000:
+                            val = elf.ru16((cpc - back) + 4 + (w & 0xff) * 2)
+                            if 0x100 <= val <= 0x8000 and (val & 3) == 0:
+                                found_offs.add(val)
+                                break
+        if not found_offs:
+            all_sub_fns = {
+                fn for pc in s_refs
+                for fn in (elf.find_func_start(pc, 0x100),)
+                if fn is not None
+            }
+            for sc in all_sub_fns:
+                for cpc in elf.scan_direct_callers(sc):
+                    for back in range(2, 0x20, 2):
+                        w = elf.ru16(cpc - back)
+                        if (w & 0xf000) == 0x9000:
+                            val = elf.ru16((cpc - back) + 4 + (w & 0xff) * 2)
+                            if 0x100 <= val <= 0x8000 and (val & 3) == 0:
+                                found_offs.add(val)
+                                break
+        if len(found_offs) == 1:
+            out[key] = next(iter(found_offs))
+
+    core_required = (
+        "fn_pxy_veh_get",
+        "fn_pxy_kombi_get",
+        "fn_engtemp_get",
+        "fn_engspeed_get",
+        "off_pxy_engtemp",
+        "off_pxy_engspeed",
+        "off_pxy_fuel",
+    )
+    if not all(k in out for k in core_required):
+        return {}
+    return out
 
 
 def _extract_b1203_cds_hooks(elf: HmiElf) -> dict:
@@ -1406,7 +1717,7 @@ def _extract_b1203_cds_hooks(elf: HmiElf) -> dict:
         "_ZTI18CPxyKombiInterface",
     )
     if not all(s in elf.sym_by_name for s in required):
-        return {}
+        return _extract_b1203_cds_hooks_via_proxy_fallback(elf)
 
     def v2f(va: int):
         for pva, poff, pfsz, _, _ in elf.loads:
@@ -1620,19 +1931,19 @@ def format_ini_b1203(name: str, build_str: str, sha256: str, res: dict, timer_pa
         "vt_list_findcmd=74",
         "off_app_conn=68",
         "off_conn_adapter=4",
-        "off_adapter_msgr=180",
+        f"off_adapter_msgr={res['off_adapter_msgr']}",
         "off_msgr_pu=24",
         "off_msgr_pu_alt=20",
-        "off_pu_timer=564",
-        "off_sbctrl_norm=56",
-        "off_sbctrl_map=60",
-        "off_sbctrl_active=72",
+        f"off_pu_timer={res['off_pu_timer']}",
+        f"off_sbctrl_norm={res['off_sbctrl_norm']}",
+        f"off_sbctrl_map={res['off_sbctrl_map']}",
+        f"off_sbctrl_active={res['off_sbctrl_active']}",
         "off_bar_timedata=0x278",
         "off_bar_norm_ampm=0xb38",
         "off_bar_map_ampm=0xc60",
         "off_map_ampm_cache=0x14f0",
-        "off_sc_optlist=60",
-        "off_bc2_list=76",
+        f"off_sc_optlist={res['off_sc_optlist']}",
+        f"off_bc2_list={res['off_bc2_list']}",
         "split_cmd_id=12",
     ]
     cds_keys = (
@@ -1640,7 +1951,6 @@ def format_ini_b1203(name: str, build_str: str, sha256: str, res: dict, timer_pa
         "fn_pxy_kombi_get",
         "fn_engtemp_get",
         "fn_engspeed_get",
-        "fn_fuel_get",
         "off_pxy_engtemp",
         "off_pxy_engspeed",
         "off_pxy_fuel",
@@ -1653,7 +1963,7 @@ def format_ini_b1203(name: str, build_str: str, sha256: str, res: dict, timer_pa
             f"fn_pxy_kombi_get=0x{res['fn_pxy_kombi_get']:08x}",
             f"fn_engtemp_get=0x{res['fn_engtemp_get']:08x}",
             f"fn_engspeed_get=0x{res['fn_engspeed_get']:08x}",
-            f"fn_fuel_get=0x{res['fn_fuel_get']:08x}",
+            f"fn_fuel_get=0x{res.get('fn_fuel_get', 0):08x}",
             f"off_pxy_engtemp=0x{res['off_pxy_engtemp']:x}",
             f"off_pxy_engspeed=0x{res['off_pxy_engspeed']:x}",
             f"off_pxy_fuel=0x{res['off_pxy_fuel']:x}",

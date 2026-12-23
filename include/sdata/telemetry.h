@@ -154,6 +154,29 @@ int sdata_pid_decode_and_apply(const sdata_pid_rule_t *rule,
 /* 从 0x12 1A 80 应答中提取 DME 供应商标识 (ID_LIEF_NR: 0x04=Siemens, 0x08=Bosch, 0=未知) */
 uint8_t sdata_extract_1a80_vendor(const uint8_t *rsp, size_t len);
 
+/* F 系 0x12 22 F1 50 (24-bit 诊断索引) 精细引擎配置类型 */
+#define SDATA_F150_PROF_NONE         0u
+#define SDATA_F150_PROF_SIEMENS_GAS  1u /* MSV90 (0F13E0) / MSD87 (0F1370/0F1380) */
+#define SDATA_F150_PROF_BOSCH_GAS    2u /* MEVD172 (0F13F0) / MEVD1724 (0F1810) / MEVD1725 / MEVD172Y / N55_ALP / DME_BX8 */
+#define SDATA_F150_PROF_BOSCH_DIESEL 3u /* DDE7 (0F10A0 / 0F17B0..BC / 0F1EF0) */
+
+/* 从 0x12 22 F1 50 应答 (62 F1 50 <b3 b4 b5>) 提取 DME 供应商、24-bit 诊断索引与引擎配置类型 */
+uint8_t sdata_extract_f150_dme_info(const uint8_t *rsp, size_t len,
+                                    uint32_t *out_index24, uint8_t *out_prof);
+
+/* F 系汽油机 22 40 00 水温/转速只读解码（兼容任意软件版本帧长，避免 E 系 47B 硬锁漏判）
+ * 返回 1 表示至少解出 WT 或 RPM 之一，0 表示帧格式不匹配。 */
+int sdata_decode_f_series_4000(const uint8_t *rsp, size_t len, uint8_t f150_prof,
+                               int *out_wt_valid, int32_t *out_wt_c,
+                               int *out_rpm_valid, int32_t *out_rpm);
+
+/* F 系汽油机 UDS 动态块 22 F3 03 (44 02 pos=1 len=2) 机油温度只读解码：
+ *   - SIEMENS_GAS (MSV90/MSD87): s16be / 10 (°C)
+ *   - BOSCH_GAS (MEVD172/MEVD1724): u16be * 3 / 4 - 48 (°C)
+ * 返回 1 合法并写入 *out_oil_c (-40..180°C)，否则返回 0。 */
+int sdata_decode_f303_oil_temp(const uint8_t *rsp, size_t len, uint8_t f150_prof,
+                               int32_t *out_oil_c);
+
 /* 判断规则是否与已探测到的 DME 供应商匹配（非 DME 或任一方未知均返回 1） */
 int sdata_pid_rule_vendor_matches(const sdata_pid_rule_t *rule, uint8_t detected_dme_vendor);
 

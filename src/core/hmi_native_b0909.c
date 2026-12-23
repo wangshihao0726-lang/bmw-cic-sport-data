@@ -437,6 +437,7 @@ typedef struct sdata_native_state {
     int                 cds_temp_notif_sent;
     int                 cds_rpm_notif_sent;
     int                 cds_spd_notif_sent;
+    int                 cds_fuel_notif_sent;
     int                 cds_temp_ntf_rc;
     int                 cds_rpm_ntf_rc;
     int                 cds_spd_ntf_rc;
@@ -725,7 +726,7 @@ static int resolve_and_match_profile(void)
         cand.ztv_comm_adapter == (uint32_t)g_nat.ztv_comm_adapter) {
         matched = 1;
     } else {
-        /* 2) 依次回退匹配内置 CIC.C1A / F 系 B1203 Profile (Build 72 -> Build 105) */
+        /* 2) 依次回退匹配内置 CIC.C1A / F 系 / K10234C B1203 族 Profile (Build 72 -> Build 105 -> B1009) */
         sdata_hmi_profile_load_builtin_b1203(&cand);
         if (sdata_hmi_profile_validate(&cand) &&
             sdata_hmi_profile_matches_syms(&cand, syms11) &&
@@ -737,6 +738,13 @@ static int resolve_and_match_profile(void)
                 sdata_hmi_profile_matches_syms(&cand, syms11) &&
                 cand.ztv_comm_adapter == (uint32_t)g_nat.ztv_comm_adapter) {
                 matched = 1;
+            } else {
+                sdata_hmi_profile_load_builtin_b1009(&cand);
+                if (sdata_hmi_profile_validate(&cand) &&
+                    sdata_hmi_profile_matches_syms(&cand, syms11) &&
+                    cand.ztv_comm_adapter == (uint32_t)g_nat.ztv_comm_adapter) {
+                    matched = 1;
+                }
             }
         }
     }
@@ -818,7 +826,6 @@ static int resolve_and_match_profile(void)
                            g_nat.ztv_pxy_temp != 0u &&
                            g_nat.ztv_pxy_speed != 0u) ? 1 : 0;
     g_nat.cds_kombi_ready = (g_nat.prof.fn_pxy_kombi_get != 0u &&
-                             g_nat.prof.fn_fuel_get != 0u &&
                              g_nat.prof.off_pxy_fuel != 0u &&
                              g_nat.ztv_pxy_kombi != 0u &&
                              g_nat.ztv_pxy_fuel != 0u) ? 1 : 0;
@@ -1873,8 +1880,13 @@ static void poll_b1203_native_cds(void)
                 }
                 if (st == 2) {
                     any_svc_connected = 1;
-                    if (do_req) {
-                        (void)((pxy_send_get_1_fn)(uintptr_t)g_nat.prof.fn_fuel_get)(fuel, 0);
+                    if (g_nat.prof.fn_fuel_get != 0u) {
+                        if (do_req) {
+                            (void)((pxy_send_get_1_fn)(uintptr_t)g_nat.prof.fn_fuel_get)(fuel, 0);
+                        }
+                    } else if (!fuel_valid && (!g_nat.cds_fuel_notif_sent || do_notif_retry)) {
+                        (void)b1203_try_send_notification(fuel);
+                        g_nat.cds_fuel_notif_sent = 1;
                     }
                 }
             }

@@ -220,6 +220,67 @@ void sdata_hmi_profile_load_builtin_b1203_b105(sdata_hmi_profile_t *p)
     p->fn_fktids_get          = SDATA_B1203_B105_FN_FKTIDS_GET;
 }
 
+void sdata_hmi_profile_load_builtin_b1009(sdata_hmi_profile_t *p)
+{
+    if (!p) return;
+    sdata_hmi_profile_init_b1203_defaults(p);
+    sdata_str_copy(p->name, sizeof(p->name), "B1009-500-1023AJ-Build100");
+
+    p->sym_active_statusbar   = SDATA_B1009_ZTV_STATUSBAR_CTRL;
+    p->sym_time_ampm_lbl      = SDATA_B1009_ZTV_STATUSBAR_NORMAL;
+    p->sym_navi_ampm_lbl      = SDATA_B1009_ZTV_STATUSBAR_MAP;
+    p->sym_ctrl_dir           = SDATA_B1009_SYM_CTRL_DIR;
+    p->ztv_cgfxlabel          = SDATA_B1009_ZTV_CGFXLABEL;
+    p->ztv_chmilist           = SDATA_B1009_ZTV_CHMILIST;
+    p->ztv_bc2_ctrl           = SDATA_B1009_ZTV_BC2_CTRL;
+    p->ztv_splitscreen_ctrl   = SDATA_B1009_ZTV_SPLITSCREEN_CTRL;
+    p->ztv_local_conn         = SDATA_B1009_ZTV_LOCAL_CONN;
+    p->ztv_local_msgr         = SDATA_B1009_ZTV_GEN_MSGR;
+    p->ztv_chmitimer          = SDATA_B1009_ZTV_CHMITIMER;
+    p->ztv_comm_adapter       = SDATA_B1009_ZTV_COMM_ADAPTER;
+
+    p->fn_hmistr_ctor         = SDATA_B1009_FN_HMISTR_CTOR;
+    p->fn_hmistr_isempty      = SDATA_B1009_FN_HMISTR_ISEMPTY;
+    p->fn_hmistr_dtor         = SDATA_B1009_FN_HMISTR_DTOR;
+    p->fn_hmistr_assign_utf16 = SDATA_B1009_FN_HMISTR_ASSIGN_U16;
+    p->fn_bar_repos_time      = SDATA_B1009_FN_BAR_NORMAL_UPD;
+    p->fn_bar_map_upd_time    = SDATA_B1009_FN_BAR_MAP_UPD;
+    p->fn_bar_trigger_upd     = SDATA_B1009_FN_BAR_TRIGGER_UPD;
+    p->fn_timer_set           = SDATA_B1009_FN_TIMER_SET;
+    p->fn_timer_kill          = SDATA_B1009_FN_TIMER_KILL;
+    p->fn_astr_ctor           = SDATA_B1009_FN_ASTR_CTOR;
+    p->fn_astr_dtor           = SDATA_B1009_FN_ASTR_DTOR;
+    p->fn_ctrldir_find        = SDATA_B1009_FN_CTRLDIR_FIND;
+    p->fn_listcell_ctor       = SDATA_B1009_FN_LISTCELL_CTOR;
+    p->fn_listcell_dtor       = SDATA_B1009_FN_LISTCELL_DTOR;
+
+    p->fn_list_find_cmd       = SDATA_B1009_FN_LIST_FIND_CMD;
+    p->fn_list_set_text       = SDATA_B1009_FN_LIST_SET_TEXT;
+    p->fn_listlock_ctor       = SDATA_B1009_FN_LISTLOCK_CTOR;
+    p->fn_listlock_dtor       = SDATA_B1009_FN_LISTLOCK_DTOR;
+
+    p->off_conn_msgr          = SDATA_B1009_OFF_ADAPTER_MSGR;
+    p->off_pu_timer           = SDATA_B1009_OFF_PU_TIMER;
+    p->off_sbctrl_norm        = SDATA_B1009_OFF_SBCTRL_NORM;
+    p->off_sbctrl_map         = SDATA_B1009_OFF_SBCTRL_MAP;
+    p->off_sbctrl_active      = SDATA_B1009_OFF_SBCTRL_ACTIVE;
+    p->off_sc_optlist         = SDATA_B1009_OFF_SC_OPTLIST;
+    p->off_bc2_list           = SDATA_B1009_OFF_BC2_LIST;
+
+    p->fn_pxy_veh_get         = SDATA_B1009_FN_PXY_VEH_GET;
+    p->fn_pxy_kombi_get       = SDATA_B1009_FN_PXY_KOMBI_GET;
+    p->fn_engtemp_get         = SDATA_B1009_FN_ENGTEMP_GET;
+    p->fn_engspeed_get        = SDATA_B1009_FN_ENGSPEED_GET;
+    p->fn_fuel_get            = SDATA_B1009_FN_FUEL_GET;
+    p->fn_fktids_get          = SDATA_B1009_FN_FKTIDS_GET;
+    p->off_pxy_engtemp        = SDATA_B1009_OFF_PXY_ENGTEMP;
+    p->off_pxy_engspeed       = SDATA_B1009_OFF_PXY_ENGSPEED;
+    p->off_pxy_carspeed       = SDATA_B1009_OFF_PXY_CARSPEED;
+    p->off_pxy_fuel           = SDATA_B1009_OFF_PXY_FUEL;
+    p->off_pxy_fktids         = SDATA_B1009_OFF_PXY_FKTIDS;
+    p->off_pxy_dyneng         = SDATA_B1009_OFF_PXY_DYNENG;
+}
+
 static int valid_sym_addr(uint32_t addr)
 {
     /* SH-4 全局符号与虚表对象必须非零且 4 字节对齐 */

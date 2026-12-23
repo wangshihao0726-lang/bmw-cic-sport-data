@@ -55,6 +55,7 @@ typedef struct sdata_moip_cfg {
     int         use_qnx_channel;/* 1 使用原生 QNX Channel 直连 (mtp03-out / mtp03-in) */
     const char *qnx_rx_name;    /* NULL 表示默认 "mtp03-out" */
     const char *qnx_tx_name;    /* NULL 表示默认 "mtp03-in" */
+    int         auto_pick_preferred; /* 1: 若快照未含 cfg->tester，同会话内按优先级自动选中首选 06/xx */
 } sdata_moip_cfg_t;
 
 enum {
@@ -87,6 +88,7 @@ typedef struct sdata_moip {
     int                    proto_gmtp;      /* 1 表示检测到 B0909 GMTP v1 协议 */
     uint16_t               device_id;       /* MT_DEVICE_ID (04 DB) */
     uint16_t               real_device_id;  /* MT_REAL_DEVICE_ID (0B DB) */
+    uint16_t               tx_dev_id;       /* 非 0 时覆写请求帧头 b[4..5] 目标 DeviceID */
     uint32_t               hb_replied;      /* 已自动应答的 GMTP 心跳计数 */
     int                    network;         /* -1 未知, 0 关闭, 1 开启 */
     int                    snapshot_seen;   /* 是否收到完整注册表快照 */
@@ -123,6 +125,8 @@ int sdata_moip_parse(const uint8_t *buf, size_t len,
 /* 从 MOIP 注册表快照/变更帧提取所有 06/XX 诊断实例（去重），返回数量 */
 size_t sdata_moip_extract_testers(const uint8_t *buf, size_t len,
                                   uint8_t *out, size_t cap);
+/* 在已记录的注册表条目中查找 06/<tester> 对应的 DeviceID（优先返回非 0，未找到返回 0） */
+uint16_t sdata_moip_find_tester_dev_id(const sdata_moip_t *m, uint8_t tester);
 
 /* 会话管理：0 成功, -1 I/O/协议错误, -2 网络未就绪/关闭, -3 未找到 06/<tester> */
 void sdata_moip_init(sdata_moip_t *m);

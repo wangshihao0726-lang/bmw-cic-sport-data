@@ -18,7 +18,7 @@
 - **Strictly Read-Only Bus Access**: Hard-enforced diagnostic allowlist (`1A / 21 / 22 / 2C10 / 2C01|03(F2xx/F3xx) / 3E` only). **`0x14` (Clear DTC), coding, flashing, and all write services are permanently rejected** in code and for every `pid_map.ini` entry.
 - **Zero-Brick Universal Firmware Design**:
   - **Main Page (`Vehicle Information -> Sport Data`)**: Works safely across **all CIC firmware versions (C08–C1A)** using exported `libAppFramework.A.so` / `libCoreFramework.A.so` APIs.
-  - **Status Bar Clock Slot & Right Splitscreen**: Dynamically resolved via `dlsym` and strictly fingerprint-matched against `hmi_profile.ini` (built-in: **B0909 / CIC.C0D** and **B1203 Build 72 / Build 105 (CIC.C1A)**). On unknown firmware, these two hooks automatically downgrade safely (**zero crash, zero bootloop**).
+  - **Status Bar Clock Slot & Right Splitscreen**: Dynamically resolved via `dlsym` and strictly fingerprint-matched against `hmi_profile.ini` (built-in: **B0909 / CIC.C0D**, **B1009 / K10234C**, and **B1203 Build 72 / Build 105 (CIC.C1A)**). On unknown firmware, these two hooks automatically downgrade safely (**zero crash, zero bootloop**).
   - **65-Second Post-Update Boot-Guard Fuse** (`native_try.lock`): Clears only after at least one native update has run and remained stable for 65s (130 ticks, crossing a minute rollover); if an experimental profile ever crashes during boot, the next boot automatically reverts to safe mode.
 - **Live Telemetry (5 Focused Metrics) + Warmup / Live Speed / Peaks**: Coolant Temp (`°C`), Oil Temp (`°C`), Engine RPM, Battery Voltage (`V`), Remaining Fuel (`L`) + OEM `vehicle.tankrange` (`km`), plus pure-software warmup state (`Cold` / `Warming` / `Warm`), E/F-series live vehicle speed (`22 F4 0D` / `CCarSpeed2`), session peak tracking (preserved across transient drops), and dynamic right-splitscreen title.
 - **Flicker-Free Status Bar Slot**: Per-instance cloned `CGfxLabel` vtable hook prevents BMW's stock `setTime` from clearing the slot every minute (configurable 6-in-1 selector: Off / Coolant / Oil / RPM / Voltage / Fuel).
@@ -55,15 +55,17 @@ HmiMain (SH-4 QNX 6.3.2)
 | Firmware | Main Page + Live Bus | Status Bar + Splitscreen | Status |
 |---|---|---|---|
 | **CIC.C0D (`B0909-500-0920E Build 84`)** | Yes | Yes (built-in profile) | **Real-car verified (E92 330i N52 — full features)** |
+| **CIC.C10 / K10234C (`B1009-500-1023AJ Build 100`, F02 etc.)** | Yes | Yes (built-in B1009 profile) | **F02 N52 main page / right splitscreen / speed / fuel / voltage real-car verified; engine coolant/oil/RPM `v1.1.0` includes GMTP `b[11]=0x01` & F-series UDS fix (Mock-verified, pending real-car re-test)** |
 | **CIC.C1A (`B1203-490-1143A Build 72` / `M11432B`)** | Yes | Yes (built-in B1203 profile, `sub1`/`sub4` MI hooks included) | **Real-car verified: E89 Z4 28i N20 (all 5 telemetry items + right splitscreen working perfectly); E82 1M N54 (main + split verified); E84 X1 N20 / E9x LCI `M11432B` (main verified); `v1.0.4` `sub4` bar fix included** |
-| **CIC.C1A (`B1203-490-1215A Build 105`, F-series)** | Yes | Yes (built-in Build 105 profile + 65s boot-guarded native CDS source) | **F18 speed / fuel / battery voltage real-car verified; engine coolant/oil/RPM instrumented with read-only `CFktIDs` + `onMessage` observer for ongoing adaptation** |
-| **Other CIC (C08 / C0A / C10 / C13 / C16)** | Yes | Safe downgrade until `hmi_profile.ini` is added | Supported via `tools/gen_hmi_profile.py` |
+| **CIC.C1A (`B1203-490-1215A Build 105`, F-series)** | Yes | Yes (built-in Build 105 profile + 65s boot-guarded native CDS source) | **F18 main page / speed / fuel / battery voltage real-car verified; engine coolant/oil/RPM `v1.1.0` includes native `mtp03` + GMTP `b[11]=0x01` fix & multi-tester autoprobe UDS polling (Mock-verified, pending real-car re-test)** |
+| **Other CIC (C08 / C0A / C13 / C16)** | Yes | Safe downgrade until `hmi_profile.ini` is added | Supported via `tools/gen_hmi_profile.py` |
 
 ### Vehicle & Engine PID Templates (`profiles/pid_maps/`)
 
 | Engine / DME / DDE | Chassis Examples | Template | Verification |
 |---|---|---|---|
 | **N52 / N53 / N54 (`MSV80` / `MSD80` / `MSD81`)** | **E92 330i (N52)**, **E82 1M (N54)**, E90/E93, E60, E70 | `e9x_e60_e70_n52_n53_n54_msv80_msd80.ini` | **E92 N52 full verified**; **E82 1M (`M11432B`) main+split verified** |
+| **F-series N52 / N55 / N20 (`MSV90` / `MEVD17.2` / `MEVD17.2.4` / `MSD87`)** | **F02 (N52 / `MSV90`)**, **F18 / F10 (`MEVD17.2` / `MEVD17.2.4`)** | `universal_autoprobe.ini` (built-in auto-detect) | **`v1.1.0` adds GMTP `b[11]=0x01` fix, multi-tester autoprobe, `22 F1 50` ID & `22 40 00` / `2C F3 03` read-only polling (Mock-verified, pending real-car re-test)** |
 | **N55 / N20 / late N46 (`MEVD17.2` / `MEVD17.2.4` / `MEV17N46`)** | **E89 Z4 28i (N20)**, **E84 X1 (N20)**, E82/E9x LCI, F10, F25 | `e8x_e9x_f10_n55_n20_mevd172.ini` | **E89 Z4 28i (N20 / `MEVD17.2.4`) real-car verified (all 5 telemetry items + right splitscreen working perfectly)**; **E84 X1 load & `mtp03` verified**; Bosch vendor auto-detect & DIDs built in |
 | **S65 / S85 (`MSS60` / `MSS65`)** | E9x M3, E60 M5, E63 M6 | `e9x_m3_e60_m5_s65_s85.ini` | Candidate (community verify) |
 | **N63 / S63 V8 (`MSD85` / `MEVD17.2.8`)** | E70/E71, F01, F10/F12 | `e70_f01_f10_n63_s63_v8.ini` | Candidate (community verify) |
@@ -71,7 +73,7 @@ HmiMain (SH-4 QNX 6.3.2)
 | **Generic OBD-II / UDS (`22 F4xx` + `21 0A`)** | Most BMW engines | `obd_uds_generic_fallback.ini` | Built-in fallback |
 | **Universal Autoprobe (Default Template)** | All E-series & F-series CIC | `universal_autoprobe.ini` | Default commented template |
 
-By default, leaving `pid_map.ini` commented out (as in `universal_autoprobe.ini`) runs the **built-in universal autoprobe table**: auto-detects DME vendor via `0x12 1A 80` (`rsp[18]`: `0x04`=Siemens, `0x08`=Bosch) so **E92 N52 (`MSV80 22 40 00`, `len=47`)** and **E89 N20 / N55 / late N46 (`MEVD17`/`MEV17` `22 40 00` `len=43..47`, `22 58 05`, `22 43 00`, `22 58 22`, `22 44 08`, `22 44 02`, `22 48 07`, `22 58 19`, `22 58 0C`)** never collide, alongside verified `KOMBI 21 0A` fuel, `KOMBI 21 21` 4B mV voltage, OBD-UDS `22 F4xx`, `22 D10D`, and CIC `22 17 0C` fallback, with automatic 15s cooldown channel revival.
+By default, leaving `pid_map.ini` commented out (as in `universal_autoprobe.ini`) runs the **built-in universal autoprobe table**: auto-detects DME vendor via `0x12 1A 80` (`rsp[18]`: `0x04`=Siemens, `0x08`=Bosch) and F-series multi-tester `22 F1 50` identification so **E92 N52 (`MSV80 22 40 00`, `len=47`)**, **E89 N20 / N55 / late N46 (`MEVD17`/`MEV17` `22 40 00` `len=43..47`, `22 58 05`, `22 43 00`, `22 58 22`, `22 44 08`, `22 44 02`, `22 48 07`, `22 58 19`, `22 58 0C`)**, and **F-series `MSV90` / `MEVD17.2` / `MEVD17.2.4` / `MSD87` (`22 F1 50`, `22 40 00`, and allowlisted read-only `2C F3 03` dynamic blocks)** never collide, alongside verified `KOMBI 21 0A` fuel, `KOMBI 21 21` 4B mV voltage, OBD-UDS `22 F4xx`, `22 D10D`, and CIC `22 17 0C` fallback, with automatic 15s cooldown channel revival.
 
 ---
 
@@ -85,7 +87,7 @@ By default, leaving `pid_map.ini` commented out (as in `universal_autoprobe.ini`
 
 1. Build or download `BMW-CIC-SportData-Install.zip` and extract its contents to the **root** of a FAT32 USB drive.
 2. *(Optional)* Copy an engine template from `profiles/pid_maps/` to `SDATA/pid_map.ini`, and/or your firmware's profile to `SDATA/hmi_profile.ini`.
-   - `OPTIONAL_HMI_PROFILES/` in the package holds reference profiles (B0909 and B1203 Build 72 / Build 105 are already built in, so no manual copy is needed for those builds).
+   - `OPTIONAL_HMI_PROFILES/` in the package holds reference profiles (B0909, B1009, and B1203 Build 72 / Build 105 are already built in, so no manual copy is needed for those builds).
    - On upgrade, an existing customized `/mnt/hbdebug/sdata/pid_map.ini` is preserved (run the uninstaller first to switch templates), while an explicitly placed `SDATA/hmi_profile.ini` overwrites and updates the installed profile (the previous copy is backed up to `SDATA_EXPORT/`).
 3. With ignition ON and CIC fully booted, insert the USB drive into the **glovebox USB port**.
 4. Wait ~15–20 seconds — CIC **automatically reboots** once installed (same as CarPlay; no need to hold the volume knob). Unplug the USB drive anytime after it restarts.

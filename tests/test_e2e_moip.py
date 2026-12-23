@@ -43,6 +43,7 @@ class FakeMoipServer:
         self.forbidden_seen = []
         self.broadcast_seen = []
         self.requests_seen = []
+        self.bad_ctrl_seen = []
         self.accept_count = 0
         self.pending_sent_once = False
         self.inc_reg_sent_once = False
@@ -102,10 +103,14 @@ class FakeMoipServer:
                 elif frame[2] == 0x01 and frame[3] == 0x09:
                     conn.sendall(bytes.fromhex("00040304"))
                     if self.only_fa:
-                        pairs = [0x06, 0xFA]
+                        entries = [0x01, 0x00, 0x06, 0xFA]
                     else:
-                        pairs = [0x06, 0xF4, 0x06, 0xF7, 0x06, 0xFA]
-                    reg_body = bytes([0x02, 0xDB, 0x00, 0x00, 0x02, 0x00, 0x0A, 0x01, 0x0C, 0x00] + pairs)
+                        entries = [
+                            0x01, 0x00, 0x06, 0xF4,
+                            0x01, 0x00, 0x06, 0xF7,
+                            0x01, 0x00, 0x06, 0xFA,
+                        ]
+                    reg_body = bytes([0x02, 0xDB, 0x00, 0x00, 0x02, 0x00, 0x0A, 0x01, 0x0C, 0x00] + entries)
                     conn.sendall(struct.pack(">H", len(reg_body) + 2) + reg_body)
                 # REG_MODEL
                 elif frame[2] == 0x01 and frame[3] == 0x00:
@@ -116,6 +121,10 @@ class FakeMoipServer:
                     ecu = frame[13]
                     req = frame[14:]
                     sid = req[0]
+                    if frame[11] != 0x00:
+                        with self.lock:
+                            self.bad_ctrl_seen.append((ecu, frame[11], req.hex().upper()))
+                        continue
                     with self.lock:
                         self.requests_seen.append((ecu, req.hex().upper()))
                         if ecu in (0xDF, 0xFF):
@@ -125,7 +134,7 @@ class FakeMoipServer:
                     # P1-3 回归：插入不含 06/<tester> 的 MOIP 1.2 增量注册表变更帧 (0A 00)，客户端不可误判注销断连
                     if self.inject_inc_reg and not self.inc_reg_sent_once:
                         self.inc_reg_sent_once = True
-                        inc_body = bytes([0x02, 0xDB, 0x00, 0x00, 0x02, 0x00, 0x0A, 0x00, 0x0C, 0x00, 0x32, 0x01])
+                        inc_body = bytes([0x02, 0xDB, 0x00, 0x00, 0x02, 0x00, 0x0A, 0x00, 0x0C, 0x00, 0x03, 0x01, 0x00, 0x32, 0x01])
                         conn.sendall(struct.pack(">H", len(inc_body) + 2) + inc_body)
                     # P1-2 回归：在 22 F4 05 应答前注入一条同 ECU 同 SID 但错 DID (62 99 99) 的迟到包，验证客户端丢弃
                     if self.inject_stale_did and ecu == 0x12 and req == b"\x22\xF4\x05" and not self.stale_did_sent_once:
@@ -259,6 +268,7 @@ class FakeGmtpB0909Server:
         self.stop_ev = threading.Event()
         self.thread = threading.Thread(target=self._serve, daemon=True)
         self.forbidden_seen = []
+        self.bad_ctrl_seen = []
         self.hb_resps = 0
         self.reg_models = []
         self.accept_count = 0
@@ -349,6 +359,12 @@ class FakeGmtpB0909Server:
                     ecu = frame[13]
                     req = frame[14:]
                     sid = req[0]
+                    # GMTP v1 必须使用 b[11]=0x01 (MOST Control Channel)，否则复现 F02 实车 12B 空帧故障
+                    if frame[11] != 0x01:
+                        with self.lock:
+                            self.bad_ctrl_seen.append((ecu, frame[11], req.hex().upper()))
+                        conn.sendall(bytes([0x00, 0x0C, 0x02, 0x00, 0x01, 0x03, 0x06, tester, 0x00, 0x50, 0x00, 0x01]))
+                        continue
                     with self.lock:
                         if sid in (0x14, 0x2E, 0x27, 0x31, 0x10, 0x11, 0x34, 0x36, 0x37):
                             self.forbidden_seen.append((ecu, req.hex().upper()))
@@ -524,6 +540,8 @@ def main():
                 raise SystemExit(f"test_module_host failed ({r3.returncode}):\n{r3.stderr}\n{r3.stdout}")
             if srv.forbidden_seen:
                 raise SystemExit(f"SERVER RECEIVED FORBIDDEN REQUESTS FROM MODULE: {srv.forbidden_seen}")
+            if srv.bad_ctrl_seen:
+                raise SystemExit(f"MOIP 1.2 SERVER RECEIVED BAD b[11] CONTROL BYTE: {srv.bad_ctrl_seen}")
 
         print("ALL E2E MOIP 1.2 TESTS PASSED.")
     finally:
@@ -593,6 +611,8 @@ def main():
                         raise SystemExit(f"test_sd_plugin_host (GMTP) failed ({rsd.returncode}):\n{rsd.stderr}\n{rsd.stdout}")
                     if gsrv.forbidden_seen:
                         raise SystemExit(f"GMTP SERVER RECEIVED FORBIDDEN REQUESTS FROM SD_CORE: {gsrv.forbidden_seen}")
+            if gsrv.bad_ctrl_seen:
+                raise SystemExit(f"GMTP SERVER RECEIVED BAD b[11] CONTROL BYTE: {gsrv.bad_ctrl_seen}")
     finally:
         gsrv.stop()
 
@@ -616,6 +636,8 @@ def main():
             expected_fa_reg = bytes.fromhex("000801000506FADB")
             if expected_fa_reg not in gsrv_fa.reg_models:
                 raise SystemExit(f"expected GMTP FA REG_MODEL {expected_fa_reg.hex().upper()}, got {[r.hex().upper() for r in gsrv_fa.reg_models]}")
+            if gsrv_fa.bad_ctrl_seen:
+                raise SystemExit(f"GMTP only-FA SERVER RECEIVED BAD b[11] CONTROL BYTE: {gsrv_fa.bad_ctrl_seen}")
     finally:
         gsrv_fa.stop()
 
@@ -641,6 +663,8 @@ def main():
                 hits_txt = (Path(sd_td) / "probe_hits.txt").read_text()
                 if "MERR ecu=0x63 req=22170C err=0x07 info=0x02" not in hits_txt:
                     raise SystemExit(f"missing MERR log for 0x63 22 17 0C in probe_hits.txt:\n{hits_txt}")
+                if gsrv_msv80.bad_ctrl_seen:
+                    raise SystemExit(f"MSV80-real-only SERVER RECEIVED BAD b[11] CONTROL BYTE: {gsrv_msv80.bad_ctrl_seen}")
         finally:
             gsrv_msv80.stop()
 
@@ -660,11 +684,13 @@ def main():
                 print(rmt.stdout)
                 if rmt.returncode != 0:
                     raise SystemExit(f"test_sd_plugin_host (MT + only-FA + non-MSV80) failed ({rmt.returncode}):\n{rmt.stderr}\n{rmt.stdout}")
-                # 仅允许初始尝试 06/F7 被拒 (-3) + 06/FA 建连成功 = 共 2 次 accept，0x18 超时不得引发任何重连！
-                if srv_mt.accept_count != 2:
-                    raise SystemExit(f"expected exactly 2 accepts (F7->FA, zero timeout reconnect storm), got {srv_mt.accept_count}")
+                # 启用 auto_pick_preferred 后，快照缺失 06/F7 直接在首会话切至 06/FA = 仅 1 次 accept，0x18 超时不得引发任何重连！
+                if srv_mt.accept_count != 1:
+                    raise SystemExit(f"expected exactly 1 accept (single-session auto_pick FA, zero timeout reconnect storm), got {srv_mt.accept_count}")
                 if srv_mt.forbidden_seen or srv_mt.broadcast_seen:
                     raise SystemExit(f"forbidden/broadcast requests seen: {srv_mt.forbidden_seen} {srv_mt.broadcast_seen}")
+                if srv_mt.bad_ctrl_seen:
+                    raise SystemExit(f"MT MOIP 1.2 SERVER RECEIVED BAD b[11] CONTROL BYTE: {srv_mt.bad_ctrl_seen}")
         finally:
             srv_mt.stop()
 
@@ -691,6 +717,8 @@ def main():
                         raise SystemExit(f"expected single stable connection for bosch={bprof}, got {gsrv_b.accept_count}")
                     if gsrv_b.forbidden_seen:
                         raise SystemExit(f"forbidden requests seen for bosch={bprof}: {gsrv_b.forbidden_seen}")
+                    if gsrv_b.bad_ctrl_seen:
+                        raise SystemExit(f"bosch={bprof} SERVER RECEIVED BAD b[11] CONTROL BYTE: {gsrv_b.bad_ctrl_seen}")
             finally:
                 gsrv_b.stop()
 
@@ -793,7 +821,7 @@ def main():
                             c.sendall(bytes.fromhex("000806DB00010002"))
                         elif fr[2] == 0x01 and fr[3] == 0x09:
                             c.sendall(bytes.fromhex("00040304"))
-                            reg_body = bytes([0x02, 0xDB, 0x00, 0x00, 0x02, 0x00, 0x0A, 0x01, 0x0C, 0x00, 0x06, 0xF7])
+                            reg_body = bytes([0x02, 0xDB, 0x00, 0x00, 0x02, 0x00, 0x0A, 0x01, 0x0C, 0x00, 0x01, 0x00, 0x06, 0xF7])
                             c.sendall(struct.pack(">H", len(reg_body) + 2) + reg_body)
                         # 所有诊断请求一律静默不回包，模拟 F18 mtp03 全超时
                 except OSError:
@@ -829,6 +857,266 @@ def main():
             except OSError:
                 pass
             tth.join(timeout=2.0)
+
+    # 12. F02 MSV90 (GMTP v1, 注册表含静音 0xF7 + 正常 0xFA, 22 F1 50=0F13E0, 2C F303=88C)
+    # 13. F18 N20 MEVD1724 (MOIP 1.2, 无 0xF7 仅 10 36 60 63 F0 F2 FA, 22 40 00 49B, 2C F303=88C)
+    # 14. F18 N20 单步 2C 01 F3 03 返回 NRC 0x31 不踢断健康会话 (WT=92, RPM=961, OIL=--)
+    if sd_bin:
+        class FakeFSeriesServer:
+            def __init__(self, proto: str, engine: str, silent_f7: bool = False,
+                         nrc31_2c01: bool = False, custom_entries=None,
+                         all_silent: bool = False, require_dev_id: int = 0,
+                         msv90_1a80_ok: bool = False):
+                self.proto = proto          # "gmtp" or "moip"
+                self.engine = engine        # "msv90" or "mevd1724"
+                self.silent_f7 = silent_f7
+                self.nrc31_2c01 = nrc31_2c01
+                self.custom_entries = custom_entries
+                self.all_silent = all_silent
+                self.require_dev_id = require_dev_id
+                self.msv90_1a80_ok = msv90_1a80_ok
+                self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                self.sock.bind(("127.0.0.1", 0))
+                self.sock.listen(8)
+                self.port = self.sock.getsockname()[1]
+                self.stop_ev = threading.Event()
+                self.thread = threading.Thread(target=self._serve, daemon=True)
+                self.accept_count = 0
+                self.forbidden_seen = []
+                self.bad_ctrl_seen = []
+                self.stale_6c_sent = False
+                self.lock = threading.Lock()
+
+            def start(self):
+                self.thread.start()
+
+            def stop(self):
+                self.stop_ev.set()
+                try:
+                    self.sock.close()
+                except OSError:
+                    pass
+                self.thread.join(timeout=2.0)
+
+            def _serve(self):
+                while not self.stop_ev.is_set():
+                    try:
+                        conn, _ = self.sock.accept()
+                    except OSError:
+                        break
+                    with self.lock:
+                        self.accept_count += 1
+                    threading.Thread(target=self._handle_client, args=(conn,), daemon=True).start()
+
+            def _read_frame(self, conn: socket.socket):
+                hdr = b""
+                while len(hdr) < 2:
+                    chunk = conn.recv(2 - len(hdr))
+                    if not chunk:
+                        return None
+                    hdr += chunk
+                flen = struct.unpack(">H", hdr)[0]
+                if flen < 4:
+                    return None
+                rest = b""
+                while len(rest) < flen - 2:
+                    chunk = conn.recv(flen - 2 - len(rest))
+                    if not chunk:
+                        return None
+                    rest += chunk
+                return hdr + rest
+
+            def _send_reply(self, conn: socket.socket, tester: int, ecu: int, payload: bytes):
+                if self.proto == "gmtp":
+                    conn.sendall(make_gmtp_diag_reply(0x0100, tester, ecu, payload))
+                else:
+                    conn.sendall(make_fblock_diag_reply(tester, ecu, payload))
+
+            def _handle_client(self, conn: socket.socket):
+                try:
+                    conn.settimeout(5.0)
+                    while not self.stop_ev.is_set():
+                        fr = self._read_frame(conn)
+                        if fr is None:
+                            break
+                        mt, ms = fr[2], fr[3]
+                        if mt == 0x06:
+                            if self.proto == "moip":
+                                conn.sendall(bytes.fromhex("000806DB00010002"))
+                        elif mt == 0x01 and ms == 0x09:
+                            if self.proto == "gmtp":
+                                conn.sendall(bytes.fromhex("000604DB0000"))
+                                conn.sendall(bytes.fromhex("00060BDB0100"))
+                                if self.custom_entries is not None:
+                                    entries = list(self.custom_entries)
+                                else:
+                                    entries = [(0x0100, 0x06, x) for x in (0x10, 0x36, 0x60, 0x63, 0xF0, 0xF2, 0xF7, 0xFA)]
+                                conn.sendall(make_gmtp_reg_frame(entries))
+                                conn.sendall(bytes.fromhex("00040500"))
+                            else:
+                                conn.sendall(bytes.fromhex("00040304"))
+                                raw = []
+                                for x in (0x10, 0x36, 0x60, 0x63, 0xF0, 0xF2, 0xFA):
+                                    raw.extend([0x01, 0x00, 0x06, x])
+                                reg_body = bytes([0x02, 0xDB, 0x00, 0x00, 0x02, 0x00, 0x0A, 0x01, 0x0C, 0x00] + raw)
+                                conn.sendall(struct.pack(">H", len(reg_body) + 2) + reg_body)
+                        elif mt == 0x05 and ms == 0x01:
+                            pass
+                        elif mt == 0x01 and ms == 0x00:
+                            pass
+                        elif mt == 0x02 and ms == 0xDB and len(fr) >= 15 and fr[6] == 0x06 and fr[8:10] == b"\x00\x50":
+                            hdr_dev = (fr[4] << 8) | fr[5]
+                            tester, ecu, req = fr[12], fr[13], fr[14:]
+                            if req[0] in (0x14, 0x2E, 0x27, 0x31, 0x10, 0x11, 0x34, 0x36, 0x37):
+                                with self.lock:
+                                    self.forbidden_seen.append((ecu, req.hex().upper()))
+                            if self.proto == "gmtp" and fr[11] != 0x01:
+                                with self.lock:
+                                    self.bad_ctrl_seen.append((ecu, fr[11], req.hex().upper()))
+                                conn.sendall(bytes([0x00, 0x0C, 0x02, 0x00, 0x01, 0x03, 0x06, tester, 0x00, 0x50, 0x00, 0x01]))
+                                continue
+                            if self.proto == "moip" and fr[11] != 0x00:
+                                with self.lock:
+                                    self.bad_ctrl_seen.append((ecu, fr[11], req.hex().upper()))
+                                continue
+                            if self.all_silent:
+                                continue
+                            # 模拟 F 系 0xF7 路由全静音
+                            if self.silent_f7 and tester == 0xF7:
+                                continue
+                            # 模拟 GMTP 远端节点要求帧头 b[4..5] 填真实 DeviceID
+                            if self.require_dev_id and hdr_dev != self.require_dev_id:
+                                continue
+                            # 只有 0xFA 通道正常工作
+                            if tester != 0xFA:
+                                continue
+                            if ecu == 0x12:
+                                if req == b"\x1A\x80":
+                                    if self.msv90_1a80_ok:
+                                        rsp = bytearray(60)
+                                        rsp[0:2] = b"\x5A\x80"
+                                        rsp[18] = 0x04  # Siemens vendor
+                                        self._send_reply(conn, tester, ecu, bytes(rsp))
+                                    else:
+                                        self._send_reply(conn, tester, ecu, bytes([0x7F, 0x1A, 0x11]))
+                                elif req == b"\x22\xF1\x50":
+                                    idx = b"\x0F\x13\xE0" if self.engine == "msv90" else b"\x0F\x18\x10"
+                                    self._send_reply(conn, tester, ecu, b"\x62\xF1\x50" + idx)
+                                elif req == b"\x22\x40\x00":
+                                    if self.engine == "msv90":
+                                        rsp = bytearray(47)
+                                        rsp[0:3] = b"\x62\x40\x00"
+                                        rsp[10:12] = struct.pack(">H", 961)
+                                        rsp[19] = 187   # 92C
+                                        rsp[30] = 0x20  # 干扰字节：若误锁 MSV80 会算出 -24C
+                                    else:
+                                        rsp = bytearray(49)  # 非 43..47B
+                                        rsp[0:3] = b"\x62\x40\x00"
+                                        rsp[13:15] = struct.pack(">H", 961 * 4)
+                                        rsp[22] = 187   # 92C
+                                    self._send_reply(conn, tester, ecu, bytes(rsp))
+                                elif req == b"\x2C\x03\xF3\x03":
+                                    if self.engine == "msv90":
+                                        self._send_reply(conn, tester, ecu, bytes([0x7F, 0x2C, 0x31]))
+                                    else:
+                                        self._send_reply(conn, tester, ecu, bytes([0x6C, 0x03, 0xF3, 0x03]))
+                                elif req == b"\x2C\x01\xF3\x03\x44\x02\x01\x02":
+                                    if self.nrc31_2c01:
+                                        self._send_reply(conn, tester, ecu, bytes([0x7F, 0x2C, 0x31]))
+                                    else:
+                                        if self.engine == "msv90" and not self.stale_6c_sent:
+                                            self.stale_6c_sent = True
+                                            self._send_reply(conn, tester, ecu, bytes([0x6C, 0x01, 0xF3, 0x01]))
+                                        self._send_reply(conn, tester, ecu, bytes([0x6C, 0x01, 0xF3, 0x03]))
+                                elif req == b"\x22\xF3\x03":
+                                    if self.engine == "msv90":
+                                        self._send_reply(conn, tester, ecu, bytes([0x62, 0xF3, 0x03, 0x03, 0x70]))  # 88C
+                                    else:
+                                        self._send_reply(conn, tester, ecu, bytes([0x62, 0xF3, 0x03, 0x00, 0xB6]))  # 88C
+                                elif req == b"\x22\xF4\x42":
+                                    self._send_reply(conn, tester, ecu, bytes([0x62, 0xF4, 0x42]) + struct.pack(">H", 14200))
+                                else:
+                                    self._send_reply(conn, tester, ecu, bytes([0x7F, req[0], 0x31]))
+                            elif ecu == 0x60 and req == b"\x21\x0A":
+                                self._send_reply(conn, tester, ecu, bytes([0x61, 0x0A, 0x08, 0xC0, 0x00, 0x00, 0x08, 0xC0, 0x07, 0x6E, 0x01]))
+                            else:
+                                self._send_reply(conn, tester, ecu, bytes([0x7F, req[0], 0x31]))
+                except OSError:
+                    pass
+                finally:
+                    try:
+                        conn.close()
+                    except OSError:
+                        pass
+
+        f_cases = [
+            ("F02-MSV90-GMTP", "gmtp", "msv90", True, False, "1", ("MOIP registry 06:", "tester=0xFA", "0F13E0"), 2, None, 0, False),
+            ("F02-MSV90-1A80-OK-STILL-F150", "gmtp", "msv90", True, False, "1", ("MOIP registry 06:", "tester=0xFA", "0F13E0"), 2, None, 0, True),
+            ("F18-N20-MOIP", "moip", "mevd1724", False, False, "1", ("MOIP registry 06: 10 36 60 63 F0 F2 FA", "tester=0xFA", "0F1810"), 1, None, 0, False),
+            ("F18-N20-2C01-NRC31", "moip", "mevd1724", False, True, "0", ("MOIP registry 06:", "tester=0xFA", "0F1810"), 1, None, 0, False),
+            ("F02-REMOTE-DEVID-0110", "gmtp", "msv90", False, False, "1",
+             ("MOIP registry 06: 10 60 63 F0 F2 FA", "FA@0110", "tester=0xFA", "dev=0x0110", "0F13E0"),
+             1,
+             [(0x0110, 0x06, 0x10), (0x0160, 0x06, 0x60), (0x0200, 0x06, 0x63),
+              (0x0110, 0x06, 0xF0), (0x0110, 0x06, 0xF2), (0x0110, 0x06, 0xFA)],
+             0x0110, False),
+        ]
+        for label, proto, engine, silent_f7, nrc31_2c01, exp_oil, log_markers, exp_acc, custom_entries, req_dev, msv90_1a80_ok in f_cases:
+            fsrv = FakeFSeriesServer(proto, engine, silent_f7=silent_f7, nrc31_2c01=nrc31_2c01,
+                                     custom_entries=custom_entries, require_dev_id=req_dev,
+                                     msv90_1a80_ok=msv90_1a80_ok)
+            fsrv.start()
+            try:
+                with tempfile.TemporaryDirectory() as ftd:
+                    rf = subprocess.run(
+                        [sd_bin, "--fseries", str(fsrv.port), ftd, exp_oil],
+                        capture_output=True, text=True, timeout=25
+                    )
+                    print(rf.stdout)
+                    if rf.returncode != 0:
+                        raise SystemExit(f"test_sd_plugin_host --fseries ({label}) failed ({rf.returncode}):\n{rf.stderr}\n{rf.stdout}")
+                    if fsrv.forbidden_seen:
+                        raise SystemExit(f"forbidden requests seen in {label}: {fsrv.forbidden_seen}")
+                    if fsrv.bad_ctrl_seen:
+                        raise SystemExit(f"bad b[11] control byte seen in {label}: {fsrv.bad_ctrl_seen}")
+                    if fsrv.accept_count != exp_acc:
+                        raise SystemExit(f"{label}: expected accept_count=={exp_acc}, got {fsrv.accept_count}")
+                    slog = (Path(ftd) / "sdata.log").read_text()
+                    for mk in log_markers:
+                        if mk not in slog:
+                            raise SystemExit(f"{label}: missing '{mk}' in sdata.log:\n{slog}")
+                    if engine == "msv90" and not fsrv.stale_6c_sent:
+                        raise SystemExit(f"{label}: expected stale 6C 01 F3 01 injection to run")
+            finally:
+                fsrv.stop()
+
+        # 场景 A: GMTP 全静音兜底停留 0xFA（绝不误停 0xF2）
+        f02_entries = [
+            (0x0110, 0x06, 0x10), (0x0160, 0x06, 0x60), (0x0200, 0x06, 0x63),
+            (0x0110, 0x06, 0xF0), (0x0110, 0x06, 0xF2), (0x0110, 0x06, 0xFA),
+        ]
+        fsrv_sil = FakeFSeriesServer("gmtp", "msv90", custom_entries=f02_entries, all_silent=True)
+        fsrv_sil.start()
+        try:
+            with tempfile.TemporaryDirectory() as ftd:
+                rf = subprocess.run(
+                    [sd_bin, "--fseries-silent", str(fsrv_sil.port), ftd],
+                    capture_output=True, text=True, timeout=25
+                )
+                print(rf.stdout)
+                if rf.returncode != 0:
+                    raise SystemExit(f"test_sd_plugin_host --fseries-silent failed ({rf.returncode}):\n{rf.stderr}\n{rf.stdout}")
+                slog = (Path(ftd) / "sdata.log").read_text()
+                for mk in ("MOIP registry 06: 10 60 63 F0 F2 FA", "MOIP reg06 dev:", "FA@0110", "tester=0xFA"):
+                    if mk not in slog:
+                        raise SystemExit(f"F02-ALL-SILENT-STAYS-FA: missing '{mk}' in sdata.log:\n{slog}")
+                if "tester=0xF2" in slog:
+                    raise SystemExit(f"F02-ALL-SILENT-STAYS-FA: wrongly settled on 0xF2:\n{slog}")
+                if fsrv_sil.bad_ctrl_seen:
+                    raise SystemExit(f"F02-ALL-SILENT-STAYS-FA: bad b[11] control byte seen: {fsrv_sil.bad_ctrl_seen}")
+        finally:
+            fsrv_sil.stop()
 
     print("ALL E2E MOIP 1.2 + B0909 GMTP V1 TESTS PASSED.")
 

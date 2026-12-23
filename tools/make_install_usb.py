@@ -722,11 +722,11 @@ README_INSTALL = """BMW CIC Sport Data - Universal Installer / 通用内建安�
 - Prerequisite: CIC coding must have REMOTE_HMI = aktiv (same as bmw-cic-mmi CarPlay).
 - Universal across CIC firmware versions (C08..C1A):
   * Main Sport Data page works safely on ALL CIC firmware versions.
-  * Status-bar clock slot & Splitscreen auto-match hmi_profile.ini (built-in: B0909/CIC.C0D).
+  * Status-bar clock slot & Splitscreen auto-match hmi_profile.ini (built-in: B0909/CIC.C0D, B1009/K10234C, B1203 Build 72 & Build 105).
     On unknown firmware, they automatically downgrade safely (zero crash / zero bootloop).
   * To enable status-bar & splitscreen on another firmware, dump HmiMain using the
     read-only dumper USB and run tools/gen_hmi_profile.py -> place hmi_profile.ini in SDATA/.
-  * OPTIONAL_HMI_PROFILES/ contains reference firmware profiles (B0909 is already built in).
+  * OPTIONAL_HMI_PROFILES/ contains reference firmware profiles (B0909, B1009, B1203 Build 72 & Build 105 are already built in).
 - Upgrade behavior:
   * Existing customized pid_map.ini on CIC is preserved on upgrade (uninstall first to switch templates).
   * Placing SDATA/hmi_profile.ini on the USB overwrites the existing profile (previous copy backed up to SDATA_EXPORT/).
@@ -748,11 +748,11 @@ Install steps:
 - 前置条件：CIC 编码需为 REMOTE_HMI = aktiv（与 bmw-cic-mmi CarPlay 相同）。
 - 全系 CIC 通用（C08~C1A）：
   * 主页面「车辆信息 -> Sport Data」在所有 CIC 固件版本安全通用。
-  * 顶部时间旁框与右侧分屏通过 11 符号指纹动态匹配 hmi_profile.ini（内置实车已验 B0909 / CIC.C0D）。
+  * 顶部时间旁框与右侧分屏通过 11 符号指纹动态匹配 hmi_profile.ini（内置实车已验 B0909/CIC.C0D、B1009/K10234C、B1203 Build 72 与 Build 105）。
     未知固件自动静默降级关闭顶栏/分屏，保证主页面 100% 零崩溃可用。
   * 如需在其它固件开启顶栏与分屏，用只读提取盘导出 HmiMain（或 fs0.img）并运行 tools/gen_hmi_profile.py，
     将生成的 hmi_profile.ini 放入 SDATA/ 目录即可。
-  * OPTIONAL_HMI_PROFILES/ 存放参考固件 Profile（B0909 已内置，一般无需手动复制）。
+  * OPTIONAL_HMI_PROFILES/ 存放参考固件 Profile（B0909、B1009、B1203 Build 72 与 Build 105 已内置，一般无需手动复制）。
 - 升级说明：
   * 升级时默认保留车机上已自定义的 pid_map.ini（如需更换模板请先用卸载盘清理）。
   * 手动放入 SDATA/hmi_profile.ini 会直接覆盖更新车机配置（旧版自动备份至 SDATA_EXPORT/）。

@@ -181,20 +181,48 @@ int sdata_moip_parse(const uint8_t *b, size_t len,
         return 0;
     }
 
-    /* MOIP 1.2 注册表快照/变更: FBlock=02, Fkt=0A01(snapshot)/0A00(change), OpType=0C, PayloadLen=00, Pairs... */
+    /* MOIP 1.2 注册表快照/变更: FBlock=02, Fkt=0A01(snapshot)/0A00(change), OpType=0C, PayloadLen=00,
+     * 快照: [DevID_hi, DevID_lo, FBlock, Inst]*N (偏移 12 开始, 4B/条)
+     * 变更: <change> [DevID_hi, DevID_lo, FBlock, Inst]*N (偏移 12 为 change, 偏移 13 开始, 4B/条; change=2 为删除) */
     if (b[6] == 0x02u && b[7] == 0x00u && b[8] == 0x0au &&
         (b[9] == 0x01u || b[9] == 0x00u) && b[10] == 0x0cu && b[11] == 0x00u) {
-        int found = 0;
-        for (i = 12u; i + 1u < len; i += 2u) {
-            if (b[i] == 0x06u && b[i + 1u] == tester) {
-                found = 1;
-                break;
+        if (b[9] == 0x01u) {
+            int found = 0;
+            if (len < 12u || (((len - 12u) & 3u) != 0u)) {
+                return -1;
             }
+            for (i = 12u; i + 3u < len; i += 4u) {
+                if (b[i + 2u] == 0x06u && b[i + 3u] == tester) {
+                    found = 1;
+                    break;
+                }
+            }
+            ev->type = SDATA_MOIP_EV_REGISTRY;
+            ev->a = 0; /* 0=完整快照 */
+            ev->b = found;
+            return 0;
+        } else {
+            uint8_t change;
+            int found = 0;
+            if (len < 13u || (((len - 13u) & 3u) != 0u)) {
+                return -1;
+            }
+            change = b[12];
+            for (i = 13u; i + 3u < len; i += 4u) {
+                if (b[i + 2u] == 0x06u && b[i + 3u] == tester) {
+                    found = 1;
+                    break;
+                }
+            }
+            ev->type = SDATA_MOIP_EV_REGISTRY;
+            ev->a = 1; /* 1=增量变更 */
+            if (found) {
+                ev->b = (change == 0x02u) ? -1 : 1;
+            } else {
+                ev->b = 0;
+            }
+            return 0;
         }
-        ev->type = SDATA_MOIP_EV_REGISTRY;
-        ev->a = (b[9] == 0x00u) ? 1 : 0; /* 1=变更, 0=完整快照 */
-        ev->b = found;
-        return 0;
     }
 
     /* 诊断应答/状态/错误: FBlock=06, Inst=tester, Fkt=0050 */
@@ -280,17 +308,36 @@ size_t sdata_moip_extract_testers(const uint8_t *b, size_t len,
         (b[9] != 0x01u && b[9] != 0x00u) || b[10] != 0x0cu || b[11] != 0x00u) {
         return 0u;
     }
-    for (i = 12u; i + 1u < len && count < cap; i += 2u) {
-        if (b[i] == 0x06u) {
-            uint8_t inst = b[i + 1u];
-            int dup = 0;
-            for (j = 0u; j < count; ++j) {
-                if (out[j] == inst) {
-                    dup = 1;
-                    break;
+    if (b[9] == 0x01u) {
+        if (len < 12u || (((len - 12u) & 3u) != 0u)) return 0u;
+        for (i = 12u; i + 3u < len && count < cap; i += 4u) {
+            if (b[i + 2u] == 0x06u) {
+                uint8_t inst = b[i + 3u];
+                int dup = 0;
+                for (j = 0u; j < count; ++j) {
+                    if (out[j] == inst) {
+                        dup = 1;
+                        break;
+                    }
                 }
+                if (!dup) out[count++] = inst;
             }
-            if (!dup) out[count++] = inst;
+        }
+    } else {
+        if (len < 13u || (((len - 13u) & 3u) != 0u)) return 0u;
+        if (b[12] == 0x02u) return 0u; /* 删除通知不含新增项 */
+        for (i = 13u; i + 3u < len && count < cap; i += 4u) {
+            if (b[i + 2u] == 0x06u) {
+                uint8_t inst = b[i + 3u];
+                int dup = 0;
+                for (j = 0u; j < count; ++j) {
+                    if (out[j] == inst) {
+                        dup = 1;
+                        break;
+                    }
+                }
+                if (!dup) out[count++] = inst;
+            }
         }
     }
     return count;
@@ -322,10 +369,77 @@ static void remove_reg_tester(sdata_moip_t *m, uint8_t inst)
     }
 }
 
+static void upsert_reg_entry(sdata_moip_t *m, uint16_t dev_id, uint8_t fblk, uint8_t inst)
+{
+    uint16_t idx;
+    for (idx = 0u; idx < m->reg_entry_count; ++idx) {
+        if (m->reg_entries[idx].device_id == dev_id &&
+            m->reg_entries[idx].fblock == fblk &&
+            m->reg_entries[idx].inst == inst) {
+            return;
+        }
+    }
+    if (m->reg_entry_count < SDATA_MOIP_MAX_REG_ENTRIES) {
+        m->reg_entries[m->reg_entry_count].device_id = dev_id;
+        m->reg_entries[m->reg_entry_count].fblock    = fblk;
+        m->reg_entries[m->reg_entry_count].inst      = inst;
+        ++m->reg_entry_count;
+    }
+}
+
+static void remove_reg_entry(sdata_moip_t *m, uint8_t fblk, uint8_t inst)
+{
+    uint16_t idx, w;
+    for (idx = 0u; idx < m->reg_entry_count; ++idx) {
+        if (m->reg_entries[idx].fblock == fblk && m->reg_entries[idx].inst == inst) {
+            for (w = idx; (uint32_t)w + 1u < (uint32_t)m->reg_entry_count; ++w) {
+                m->reg_entries[w] = m->reg_entries[w + 1u];
+            }
+            --m->reg_entry_count;
+            break;
+        }
+    }
+}
+
 static void record_testers(sdata_moip_t *m, const uint8_t *b, size_t len, int is_snapshot)
 {
     uint8_t found[32];
     size_t n, i;
+    if (b && b[2] == 0x02u && len >= 13u && b[8] == 0x0au && b[9] == 0x00u &&
+        (((len - 13u) & 3u) == 0u)) {
+        uint8_t change = b[12];
+        if (change == 0x02u) {
+            for (i = 13u; i + 3u < len; i += 4u) {
+                if (b[i + 2u] == 0x06u) {
+                    remove_reg_tester(m, b[i + 3u]);
+                    remove_reg_entry(m, 0x06u, b[i + 3u]);
+                }
+            }
+            return;
+        }
+        if (change == 0x00u || change == 0x01u) {
+            m->reg_tester_count = 0u;
+            memset(m->reg_testers, 0, sizeof(m->reg_testers));
+            m->reg_entry_count = 0u;
+        }
+        for (i = 13u; i + 3u < len; i += 4u) {
+            if (b[i + 2u] == 0x06u) {
+                uint16_t dev_id = (uint16_t)(((uint16_t)b[i] << 8) | (uint16_t)b[i + 1u]);
+                upsert_reg_entry(m, dev_id, 0x06u, b[i + 3u]);
+            }
+        }
+    } else if (b && b[2] == 0x02u && len >= 12u && b[8] == 0x0au && b[9] == 0x01u &&
+               (((len - 12u) & 3u) == 0u)) {
+        if (is_snapshot) {
+            m->reg_entry_count = 0u;
+        }
+        for (i = 12u; i + 3u < len; i += 4u) {
+            if (b[i + 2u] == 0x06u) {
+                uint16_t dev_id = (uint16_t)(((uint16_t)b[i] << 8) | (uint16_t)b[i + 1u]);
+                upsert_reg_entry(m, dev_id, 0x06u, b[i + 3u]);
+            }
+        }
+    }
     n = sdata_moip_extract_testers(b, len, found, sizeof(found));
     if (is_snapshot) {
         m->reg_tester_count = 0u;
@@ -334,6 +448,37 @@ static void record_testers(sdata_moip_t *m, const uint8_t *b, size_t len, int is
     for (i = 0u; i < n; ++i) {
         add_reg_tester(m, found[i]);
     }
+}
+
+uint16_t sdata_moip_find_tester_dev_id(const sdata_moip_t *m, uint8_t tester)
+{
+    uint16_t idx;
+    if (!m) return 0u;
+    for (idx = 0u; idx < m->reg_entry_count; ++idx) {
+        if (m->reg_entries[idx].fblock == 0x06u &&
+            m->reg_entries[idx].inst == tester &&
+            m->reg_entries[idx].device_id != 0u) {
+            return m->reg_entries[idx].device_id;
+        }
+    }
+    return 0u;
+}
+
+static uint8_t pick_preferred_tester_from_reg(const uint8_t *reg, uint8_t cnt)
+{
+    static const uint8_t k_pref[5] = { 0xf7u, 0xfau, 0xf4u, 0xf0u, 0xf2u };
+    unsigned k;
+    uint8_t j;
+    if (!reg || cnt == 0u) return 0u;
+    for (k = 0u; k < 5u; ++k) {
+        for (j = 0u; j < cnt; ++j) {
+            if (reg[j] == k_pref[k]) return reg[j];
+        }
+    }
+    for (j = 0u; j < cnt; ++j) {
+        if (reg[j] >= 0xe0u && reg[j] <= 0xfeu) return reg[j];
+    }
+    return 0u;
 }
 
 static void record_gmtp_entries(sdata_moip_t *m, const uint8_t *b, size_t len, int is_snapshot)
@@ -587,6 +732,7 @@ int sdata_moip_open(sdata_moip_t *m, const sdata_moip_cfg_t *cfg, uint32_t deadl
     m->proto_gmtp = 0;
     m->device_id = 0u;
     m->real_device_id = 0u;
+    m->tx_dev_id = 0u;
     m->hb_replied = 0u;
     m->reg_tester_count = 0u;
     memset(m->reg_testers, 0, sizeof(m->reg_testers));
@@ -679,9 +825,10 @@ int sdata_moip_open(sdata_moip_t *m, const sdata_moip_cfg_t *cfg, uint32_t deadl
                 record_testers(m, m->frame_buf, flen, 1);
                 m->listed = ev->b;
             } else {
-                /* MOIP 1.2 增量注册表变更 (0A 00)：其他 FBlock 通知不含本机，不可清零 listed */
+                /* MOIP 1.2 增量注册表变更 (0A 00)：仅当显式删除本机 (ev->b == -1) 才清零 listed */
                 record_testers(m, m->frame_buf, flen, 0);
-                if (ev->b) m->listed = 1;
+                if (ev->b == 1) m->listed = 1;
+                else if (ev->b == -1) m->listed = 0;
             }
         } else if (ev->type == SDATA_MOIP_EV_OTHER) {
             record_raw_trace(m, m->frame_buf, flen);
@@ -703,6 +850,13 @@ int sdata_moip_open(sdata_moip_t *m, const sdata_moip_cfg_t *cfg, uint32_t deadl
     if (!m->snapshot_seen) {
         sdata_moip_close(m);
         return -1;
+    }
+    if (!m->listed && cfg && cfg->auto_pick_preferred && m->reg_tester_count > 0u) {
+        uint8_t picked = pick_preferred_tester_from_reg(m->reg_testers, m->reg_tester_count);
+        if (picked != 0u) {
+            m->tester = picked;
+            m->listed = 1;
+        }
     }
     if (!m->listed && !allow_unlisted) {
         sdata_moip_close(m);
@@ -757,14 +911,16 @@ int sdata_moip_open(sdata_moip_t *m, const sdata_moip_cfg_t *cfg, uint32_t deadl
                 return -2;
             }
             if (ev->type == SDATA_MOIP_EV_REGISTRY) {
+                uint16_t keep_dev = m->registered ? sdata_moip_find_tester_dev_id(m, m->tester) : 0u;
                 if (ev->a == 2) {
                     record_gmtp_entries(m, m->frame_buf, flen, 0);
+                    /* 对齐 cic-plugin-framework 093e7a7：增量注销可能是上一会话关闭的延迟通知，仅更新 listed 不断链 */
                     if (ev->b == -1) {
                         m->listed = 0;
-                        sdata_moip_close(m);
-                        return -1;
+                        if (keep_dev != 0u) upsert_reg_entry(m, keep_dev, 0x06u, m->tester);
+                    } else if (ev->b == 1) {
+                        m->listed = 1;
                     }
-                    if (ev->b == 1) m->listed = 1;
                 } else if (ev->a == 0) {
                     record_testers(m, m->frame_buf, flen, 1);
                     if (ev->b == 0 && !allow_unlisted) {
@@ -774,9 +930,14 @@ int sdata_moip_open(sdata_moip_t *m, const sdata_moip_cfg_t *cfg, uint32_t deadl
                     }
                     if (ev->b) m->listed = 1;
                 } else {
-                    /* MOIP 1.2 增量变更帧不可仅因不含本机即断开 */
+                    /* MOIP 1.2 增量注销同样仅更新 listed，避免延迟注销误杀新建会话 */
                     record_testers(m, m->frame_buf, flen, 0);
-                    if (ev->b) m->listed = 1;
+                    if (ev->b == -1) {
+                        m->listed = 0;
+                        if (keep_dev != 0u) upsert_reg_entry(m, keep_dev, 0x06u, m->tester);
+                    } else if (ev->b == 1) {
+                        m->listed = 1;
+                    }
                 }
                 continue;
             }
@@ -810,6 +971,16 @@ int sdata_moip_send(sdata_moip_t *m, uint8_t target,
     if (!sdata_diag_allowed(req, size)) return -1;
     n = sdata_moip_build_request(pkt, sizeof(pkt), m->tester, target, req, size);
     if (n <= 0) return -1;
+    if (m->tx_dev_id != 0u) {
+        pkt[4] = (uint8_t)((m->tx_dev_id >> 8) & 0xffu);
+        pkt[5] = (uint8_t)(m->tx_dev_id & 0xffu);
+    }
+    if (m->proto_gmtp) {
+        /* GMTP v1 (mtp03 / CSA): b[11]=0x01 -> transType=0x00 (MOST Control Channel);
+         * b[11]=0x00 会被 CGEventDeserializer 误映射为 transType=0x10 (MHP/AsyncMost)，
+         * 导致远端 ZGW (06/FA 00 50) 弹回 12B 空帧。MOIP 1.2 (TCP 10200) 保持 0x00。 */
+        pkt[11] = 0x01u;
+    }
     return (moip_write_frame(m, pkt, (size_t)n, deadline_ms) > 0) ? 0 : -1;
 }
 
@@ -844,13 +1015,16 @@ int sdata_moip_recv(sdata_moip_t *m, sdata_diag_frame_t *frame, uint32_t deadlin
             return -1;
         }
         if (ev->type == SDATA_MOIP_EV_REGISTRY) {
+            uint16_t keep_dev = m->registered ? sdata_moip_find_tester_dev_id(m, m->tester) : 0u;
             if (ev->a == 2) {
                 record_gmtp_entries(m, m->frame_buf, flen, 0);
+                /* 忽略延迟增量注销通知，防止重连期间误杀健康会话 */
                 if (ev->b == -1) {
                     m->listed = 0;
-                    return -1;
+                    if (keep_dev != 0u) upsert_reg_entry(m, keep_dev, 0x06u, m->tester);
+                } else if (ev->b == 1) {
+                    m->listed = 1;
                 }
-                if (ev->b == 1) m->listed = 1;
                 continue;
             }
             if (ev->a == 0) {
@@ -862,9 +1036,14 @@ int sdata_moip_recv(sdata_moip_t *m, sdata_diag_frame_t *frame, uint32_t deadlin
                 }
                 m->listed = 1;
             } else {
-                /* MOIP 1.2 增量注册表通知 (ev->a == 1) 不含本机时不可误判注销 */
+                /* MOIP 1.2 增量注销仅更新 listed，不断开健康会话 */
                 record_testers(m, m->frame_buf, flen, 0);
-                if (ev->b) m->listed = 1;
+                if (ev->b == -1) {
+                    m->listed = 0;
+                    if (keep_dev != 0u) upsert_reg_entry(m, keep_dev, 0x06u, m->tester);
+                } else if (ev->b == 1) {
+                    m->listed = 1;
+                }
             }
             continue;
         }
@@ -895,6 +1074,17 @@ static int diag_pos_rsp_matches(const uint8_t *req, size_t req_size,
     } else if ((req[0] == 0x21u || req[0] == 0x1au) && req_size >= 2u) {
         if (reply->size < 2u || reply->bytes[1] != req[1]) {
             return 0;
+        }
+    } else if (req[0] == 0x2cu && req_size >= 2u) {
+        if (req[1] == 0x10u) {
+            if (reply->size < 2u || reply->bytes[1] != 0x10u) return 0;
+        } else if ((req[1] == 0x01u || req[1] == 0x03u) && req_size >= 4u) {
+            if (reply->size < 4u ||
+                reply->bytes[1] != req[1] ||
+                reply->bytes[2] != req[2] ||
+                reply->bytes[3] != req[3]) {
+                return 0;
+            }
         }
     }
     return 1;

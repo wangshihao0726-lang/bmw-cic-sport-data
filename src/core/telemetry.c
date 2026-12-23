@@ -329,6 +329,126 @@ uint8_t sdata_extract_1a80_vendor(const uint8_t *rsp, size_t len)
     return v;
 }
 
+uint8_t sdata_extract_f150_dme_info(const uint8_t *rsp, size_t len,
+                                    uint32_t *out_index24, uint8_t *out_prof)
+{
+    uint32_t idx24;
+    uint8_t prof = SDATA_F150_PROF_NONE;
+    uint8_t vendor = SDATA_DME_VENDOR_ANY;
+
+    if (out_index24) *out_index24 = 0u;
+    if (out_prof) *out_prof = SDATA_F150_PROF_NONE;
+    if (!rsp || len < 6u) return SDATA_DME_VENDOR_ANY;
+    if (rsp[0] != 0x62u || rsp[1] != 0xf1u || rsp[2] != 0x50u) {
+        return SDATA_DME_VENDOR_ANY;
+    }
+
+    idx24 = ((uint32_t)rsp[3] << 16) | ((uint32_t)rsp[4] << 8) | (uint32_t)rsp[5];
+    if (out_index24) *out_index24 = idx24;
+
+    switch (idx24) {
+    case 0x0f13e0u: /* MSV90 (F01/F02 N52 TU) */
+    case 0x0f1370u: /* MSD87 (N54) */
+    case 0x0f1380u: /* MSD87_R0 (N74) */
+        prof = SDATA_F150_PROF_SIEMENS_GAS;
+        vendor = SDATA_DME_VENDOR_SIEMENS;
+        break;
+    case 0x0f13f0u: /* MEVD172 (N55) */
+    case 0x0f1810u: /* MEVD1724 (N20) */
+    case 0x0f17f0u: /* MEVD1725 (N13) */
+    case 0x0f1910u: /* MEVD172Y (Hybrid) */
+    case 0x0f2220u: /* N55_ALP */
+    case 0x0f1d22u: /* DME_BX8 */
+        prof = SDATA_F150_PROF_BOSCH_GAS;
+        vendor = SDATA_DME_VENDOR_BOSCH;
+        break;
+    case 0x0f10a0u: /* DDE7 */
+    case 0x0f17b0u:
+    case 0x0f17b4u:
+    case 0x0f17b8u:
+    case 0x0f17bcu:
+    case 0x0f1ef0u:
+        prof = SDATA_F150_PROF_BOSCH_DIESEL;
+        vendor = SDATA_DME_VENDOR_BOSCH;
+        break;
+    default:
+        prof = SDATA_F150_PROF_NONE;
+        vendor = SDATA_DME_VENDOR_ANY;
+        break;
+    }
+
+    if (out_prof) *out_prof = prof;
+    return vendor;
+}
+
+int sdata_decode_f_series_4000(const uint8_t *rsp, size_t len, uint8_t f150_prof,
+                               int *out_wt_valid, int32_t *out_wt_c,
+                               int *out_rpm_valid, int32_t *out_rpm)
+{
+    int wt_ok = 0;
+    int rpm_ok = 0;
+    int32_t wt_c = 0;
+    int32_t rpm_v = 0;
+
+    if (out_wt_valid) *out_wt_valid = 0;
+    if (out_wt_c) *out_wt_c = 0;
+    if (out_rpm_valid) *out_rpm_valid = 0;
+    if (out_rpm) *out_rpm = 0;
+
+    if (!rsp || len < 27u) return 0;
+    if (rsp[0] != 0x62u || rsp[1] != 0x40u || rsp[2] != 0x00u) return 0;
+
+    if (f150_prof == SDATA_F150_PROF_SIEMENS_GAS) {
+        if (len < 27u) return 0;
+        rpm_v = (int32_t)(((uint32_t)rsp[10] << 8) | (uint32_t)rsp[11]);
+        if (rpm_v >= 0 && rpm_v <= 9000) rpm_ok = 1;
+        wt_c = sdata_sdiv32((int32_t)rsp[19] * 3, 4) - 48;
+        if (wt_c >= -40 && wt_c <= 150) wt_ok = 1;
+    } else if (f150_prof == SDATA_F150_PROF_BOSCH_GAS) {
+        uint32_t raw_rpm;
+        if (len < 31u) return 0;
+        raw_rpm = ((uint32_t)rsp[13] << 8) | (uint32_t)rsp[14];
+        rpm_v = sdata_sdiv32((int32_t)raw_rpm, 4);
+        if (rpm_v >= 0 && rpm_v <= 9000) rpm_ok = 1;
+        wt_c = sdata_sdiv32((int32_t)rsp[22] * 3, 4) - 48;
+        if (wt_c >= -40 && wt_c <= 150) wt_ok = 1;
+    } else {
+        return 0;
+    }
+
+    if (wt_ok) {
+        if (out_wt_valid) *out_wt_valid = 1;
+        if (out_wt_c) *out_wt_c = wt_c;
+    }
+    if (rpm_ok) {
+        if (out_rpm_valid) *out_rpm_valid = 1;
+        if (out_rpm) *out_rpm = rpm_v;
+    }
+    return (wt_ok || rpm_ok) ? 1 : 0;
+}
+
+int sdata_decode_f303_oil_temp(const uint8_t *rsp, size_t len, uint8_t f150_prof,
+                               int32_t *out_oil_c)
+{
+    int32_t val;
+    if (!rsp || !out_oil_c || len != 5u) return 0;
+    if (rsp[0] != 0x62u || rsp[1] != 0xf3u || rsp[2] != 0x03u) return 0;
+
+    if (f150_prof == SDATA_F150_PROF_SIEMENS_GAS) {
+        int32_t raw_s = (int32_t)(int16_t)(uint16_t)(((uint16_t)rsp[3] << 8) | (uint16_t)rsp[4]);
+        val = sdata_sdiv32(raw_s, 10);
+    } else if (f150_prof == SDATA_F150_PROF_BOSCH_GAS) {
+        uint32_t raw_u = ((uint32_t)rsp[3] << 8) | (uint32_t)rsp[4];
+        val = sdata_sdiv32((int32_t)raw_u * 3, 4) - 48;
+    } else {
+        return 0;
+    }
+
+    if (val < -40 || val > 180) return 0;
+    *out_oil_c = val;
+    return 1;
+}
+
 int sdata_pid_rule_vendor_matches(const sdata_pid_rule_t *rule, uint8_t detected_dme_vendor)
 {
     if (!rule) return 0;

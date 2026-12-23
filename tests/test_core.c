@@ -8,7 +8,11 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-#include "sdata/hmi_native_b0909.h"
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <pthread.h>
+#include <sys/socket.h>
+#include <unistd.h>
 #include "sdata/hmi_native_b0909.h"
 #include "sdata/hmi_profile.h"
 #include "sdata/math_u32.h"
@@ -178,8 +182,12 @@ static void test_moip_parse(void)
     static const uint8_t ver[] = { 0x00, 0x08, 0x06, 0xdb, 0x00, 0x01, 0x00, 0x02 };
     static const uint8_t on[]  = { 0x00, 0x04, 0x03, 0x04 };
     static const uint8_t off[] = { 0x00, 0x04, 0x03, 0x05 };
-    static const uint8_t reg[] = { 0x00, 0x12, 0x02, 0xdb, 0x00, 0x00, 0x02, 0x00, 0x0a, 0x01, 0x0c, 0x00,
-                                   0x06, 0xf4, 0x06, 0xf7, 0x06, 0xfa };
+    static const uint8_t reg[] = {
+        0x00, 0x18, 0x02, 0xdb, 0x00, 0x00, 0x02, 0x00, 0x0a, 0x01, 0x0c, 0x00,
+        0x01, 0x00, 0x06, 0xf4,
+        0x01, 0x00, 0x06, 0xf7,
+        0x01, 0x00, 0x06, 0xfa
+    };
     static const uint8_t rsp[] = { 0x00, 0x11, 0x02, 0xdb, 0x00, 0x00, 0x06, 0xf7, 0x00, 0x50, 0x0c, 0x00,
                                    0x12, 0xf7, 0x5a, 0x80, 0x01 };
     static const uint8_t prc[] = { 0x00, 0x0c, 0x02, 0xdb, 0x00, 0x00, 0x06, 0xf7, 0x00, 0x50, 0x0b, 0x00 };
@@ -211,14 +219,73 @@ static void test_moip_parse(void)
     assert(ev.type == SDATA_MOIP_EV_ERROR && ev.a == 0x07 && ev.b == 0x02);
 
     {
-        uint8_t testers[8];
+        uint8_t testers[16];
         static const uint8_t reg_dup[] = {
-            0x00, 0x16, 0x02, 0xdb, 0x00, 0x00, 0x02, 0x00, 0x0a, 0x01, 0x0c, 0x00,
-            0x06, 0xf4, 0x06, 0xf7, 0x06, 0xf7, 0x05, 0x12, 0x06, 0xfa
+            0x00, 0x20, 0x02, 0xdb, 0x00, 0x00, 0x02, 0x00, 0x0a, 0x01, 0x0c, 0x00,
+            0x01, 0x00, 0x06, 0xf4,
+            0x01, 0x00, 0x06, 0xf7,
+            0x01, 0x00, 0x06, 0xf7,
+            0x01, 0x00, 0x05, 0x12,
+            0x01, 0x00, 0x06, 0xfa
+        };
+        /* DevID 恰为 0x06F7 但 FBlock 为 0x32，绝不能误认作 06/F7 */
+        static const uint8_t reg_devid_trap[] = {
+            0x00, 0x10, 0x02, 0xdb, 0x00, 0x00, 0x02, 0x00, 0x0a, 0x01, 0x0c, 0x00,
+            0x06, 0xf7, 0x32, 0x01
+        };
+        /* MOIP 1.2 0A 00 增量变更帧（偏移 12 为 change 字节，偏移 13 起 4B/条） */
+        static const uint8_t reg_chg_add[] = {
+            0x00, 0x11, 0x02, 0xdb, 0x00, 0x00, 0x02, 0x00, 0x0a, 0x00, 0x0c, 0x00,
+            0x03, 0x01, 0x00, 0x06, 0xfa
+        };
+        static const uint8_t reg_chg_del[] = {
+            0x00, 0x11, 0x02, 0xdb, 0x00, 0x00, 0x02, 0x00, 0x0a, 0x00, 0x0c, 0x00,
+            0x02, 0x01, 0x00, 0x06, 0xf7
+        };
+        static const uint8_t reg_chg_other[] = {
+            0x00, 0x11, 0x02, 0xdb, 0x00, 0x00, 0x02, 0x00, 0x0a, 0x00, 0x0c, 0x00,
+            0x03, 0x01, 0x00, 0x32, 0x01
+        };
+        static const uint8_t reg_chg_badlen[] = {
+            0x00, 0x0f, 0x02, 0xdb, 0x00, 0x00, 0x02, 0x00, 0x0a, 0x00, 0x0c, 0x00,
+            0x03, 0x06, 0xfa
+        };
+        /* F10/F18 风格完整注册表: 10 36 60 63 F0 F2 FA */
+        static const uint8_t reg_f10[] = {
+            0x00, 0x28, 0x02, 0xdb, 0x00, 0x00, 0x02, 0x00, 0x0a, 0x01, 0x0c, 0x00,
+            0x01, 0x00, 0x06, 0x10,
+            0x01, 0x00, 0x06, 0x36,
+            0x01, 0x00, 0x06, 0x60,
+            0x01, 0x00, 0x06, 0x63,
+            0x01, 0x00, 0x06, 0xf0,
+            0x01, 0x00, 0x06, 0xf2,
+            0x01, 0x00, 0x06, 0xfa
         };
         size_t nt = sdata_moip_extract_testers(reg_dup, sizeof(reg_dup), testers, sizeof(testers));
         assert(nt == 3u);
         assert(testers[0] == 0xf4u && testers[1] == 0xf7u && testers[2] == 0xfau);
+
+        assert(sdata_moip_parse(reg_devid_trap, sizeof(reg_devid_trap), 0xf7u, &ev) == 0);
+        assert(ev.type == SDATA_MOIP_EV_REGISTRY && ev.a == 0 && ev.b == 0);
+        assert(sdata_moip_extract_testers(reg_devid_trap, sizeof(reg_devid_trap), testers, sizeof(testers)) == 0u);
+
+        assert(sdata_moip_parse(reg_chg_add, sizeof(reg_chg_add), 0xfau, &ev) == 0);
+        assert(ev.type == SDATA_MOIP_EV_REGISTRY && ev.a == 1 && ev.b == 1);
+        assert(sdata_moip_extract_testers(reg_chg_add, sizeof(reg_chg_add), testers, sizeof(testers)) == 1u && testers[0] == 0xfau);
+
+        assert(sdata_moip_parse(reg_chg_del, sizeof(reg_chg_del), 0xf7u, &ev) == 0);
+        assert(ev.type == SDATA_MOIP_EV_REGISTRY && ev.a == 1 && ev.b == -1);
+        assert(sdata_moip_extract_testers(reg_chg_del, sizeof(reg_chg_del), testers, sizeof(testers)) == 0u);
+
+        assert(sdata_moip_parse(reg_chg_other, sizeof(reg_chg_other), 0xf7u, &ev) == 0);
+        assert(ev.type == SDATA_MOIP_EV_REGISTRY && ev.a == 1 && ev.b == 0);
+
+        assert(sdata_moip_parse(reg_chg_badlen, sizeof(reg_chg_badlen), 0xfau, &ev) != 0);
+
+        nt = sdata_moip_extract_testers(reg_f10, sizeof(reg_f10), testers, sizeof(testers));
+        assert(nt == 7u);
+        assert(testers[0] == 0x10u && testers[1] == 0x36u && testers[2] == 0x60u &&
+               testers[3] == 0x63u && testers[4] == 0xf0u && testers[5] == 0xf2u && testers[6] == 0xfau);
     }
 
     /* B0909 GMTP v1 帧型解析测试 */
@@ -1211,6 +1278,82 @@ static void test_b1203_b105_and_cds_decode(void)
         assert(sdata_hmi_profile_validate(&compat) == 0);
     }
 
+    /* 6. K10234C (B1009-500-1023AJ Build 100) 内置 Profile、7 个差异偏移与外部 INI 一致性校验 */
+    {
+        sdata_hmi_profile_t b1009;
+        uint32_t syms_b1009[SDATA_HMI_SYM_COUNT];
+
+        sdata_hmi_profile_load_builtin_b1009(&b1009);
+        assert(sdata_hmi_profile_validate(&b1009) == 1);
+        assert(b1009.hmi_arch == SDATA_HMI_ARCH_B1203);
+        assert(sdata_str_eq(b1009.name, "B1009-500-1023AJ-Build100"));
+        assert(b1009.off_conn_msgr == 156u);
+        assert(b1009.off_pu_timer == 548u);
+        assert(b1009.off_sbctrl_norm == 52u);
+        assert(b1009.off_sbctrl_map == 56u);
+        assert(b1009.off_sbctrl_active == 68u);
+        assert(b1009.off_sc_optlist == 56u);
+        assert(b1009.off_bc2_list == 72u);
+        assert(b1009.fn_pxy_veh_get == 0x08bd38e8u);
+        assert(b1009.fn_pxy_kombi_get == 0x08af3cacu);
+        assert(b1009.fn_engtemp_get == 0x08c0e4f8u);
+        assert(b1009.fn_engspeed_get == 0x08c0e4f8u);
+        assert(b1009.fn_fuel_get == 0u);
+        assert(b1009.fn_fktids_get == 0x08c0e4f8u);
+        assert(b1009.off_pxy_engtemp == 0x4374u);
+        assert(b1009.off_pxy_engspeed == 0x4680u);
+        assert(b1009.off_pxy_carspeed == 0x1c70u);
+        assert(b1009.off_pxy_fuel == 0x10e0u);
+        assert(b1009.off_pxy_fktids == 0x0068u);
+        assert(b1009.off_pxy_dyneng == 0x3890u);
+
+        syms_b1009[0]  = b1009.sym_active_statusbar;
+        syms_b1009[1]  = b1009.sym_time_ampm_lbl;
+        syms_b1009[2]  = b1009.sym_navi_ampm_lbl;
+        syms_b1009[3]  = b1009.sym_ctrl_dir;
+        syms_b1009[4]  = b1009.ztv_cgfxlabel;
+        syms_b1009[5]  = b1009.ztv_chmilist;
+        syms_b1009[6]  = b1009.ztv_bc2_ctrl;
+        syms_b1009[7]  = b1009.ztv_splitscreen_ctrl;
+        syms_b1009[8]  = b1009.ztv_local_conn;
+        syms_b1009[9]  = b1009.ztv_local_msgr;
+        syms_b1009[10] = b1009.ztv_chmitimer;
+
+        /* 指纹严格互斥 */
+        assert(sdata_hmi_profile_matches_syms(&b1009, syms_b1009) == 1);
+        assert(sdata_hmi_profile_matches_syms(&b1009, syms_b72) == 0);
+        assert(sdata_hmi_profile_matches_syms(&b1009, syms_b105) == 0);
+        assert(sdata_hmi_profile_matches_syms(&b72, syms_b1009) == 0);
+        assert(sdata_hmi_profile_matches_syms(&b105, syms_b1009) == 0);
+
+        /* 外部 B1009-500-1023AJ-Build100.ini 解析与内置完全一致 */
+        assert(sdata_hmi_profile_load_matching_file(
+            "profiles/hmi_profiles/B1009-500-1023AJ-Build100.ini", syms_b1009, &parsed) == 0);
+        assert(sdata_str_eq(parsed.name, "B1009-500-1023AJ-Build100"));
+        assert(parsed.ztv_comm_adapter == b1009.ztv_comm_adapter);
+        assert(parsed.off_conn_msgr == 156u);
+        assert(parsed.off_pu_timer == 548u);
+        assert(parsed.off_sbctrl_norm == 52u);
+        assert(parsed.off_sbctrl_map == 56u);
+        assert(parsed.off_sbctrl_active == 68u);
+        assert(parsed.off_sc_optlist == 56u);
+        assert(parsed.off_bc2_list == 72u);
+        assert(parsed.fn_pxy_veh_get == 0x08bd38e8u);
+        assert(parsed.fn_pxy_kombi_get == 0x08af3cacu);
+        assert(parsed.fn_engtemp_get == 0x08c0e4f8u);
+        assert(parsed.fn_engspeed_get == 0x08c0e4f8u);
+        assert(parsed.fn_fuel_get == 0u);
+        assert(parsed.fn_fktids_get == 0x08c0e4f8u);
+        assert(parsed.off_pxy_engtemp == 0x4374u);
+        assert(parsed.off_pxy_engspeed == 0x4680u);
+        assert(parsed.off_pxy_carspeed == 0x1c70u);
+        assert(parsed.off_pxy_fuel == 0x10e0u);
+        assert(parsed.off_pxy_fktids == 0x0068u);
+        assert(parsed.off_pxy_dyneng == 0x3890u);
+        assert(sdata_hmi_profile_load_matching_file(
+            "profiles/hmi_profiles/B1009-500-1023AJ-Build100.ini", syms_b105, &parsed) != 0);
+    }
+
     /* 6. 旧版不含 fn_fktids_get/off_pxy_fktids/off_pxy_dyneng 的 .ini 应正常加载 */
     assert(sdata_hmi_profile_load_matching_file(
         "profiles/hmi_profiles/B1203-490-1215A-Build105.ini", syms_b105, &parsed) == 0);
@@ -1409,6 +1552,287 @@ static void test_thermal_peaks_speed_and_split_title(void)
     printf("[PASS] test_thermal_peaks_speed_and_split_title\n");
 }
 
+static void test_f_series_uds_and_f303(void)
+{
+    uint32_t idx = 0u;
+    uint8_t prof = 0u;
+    int wt_ok = 0, rpm_ok = 0;
+    int32_t wt_c = 0, rpm_v = 0, oil_c = 0;
+
+    /* 1. 22 F1 50 24-bit 诊断索引精确识别 */
+    static const uint8_t r_msv90[]    = { 0x62u, 0xf1u, 0x50u, 0x0fu, 0x13u, 0xe0u };
+    static const uint8_t r_msd87[]    = { 0x62u, 0xf1u, 0x50u, 0x0fu, 0x13u, 0x70u };
+    static const uint8_t r_msd87_r0[] = { 0x62u, 0xf1u, 0x50u, 0x0fu, 0x13u, 0x80u };
+    static const uint8_t r_mevd172[]  = { 0x62u, 0xf1u, 0x50u, 0x0fu, 0x13u, 0xf0u };
+    static const uint8_t r_mevd1724[] = { 0x62u, 0xf1u, 0x50u, 0x0fu, 0x18u, 0x10u };
+    static const uint8_t r_dde7[]     = { 0x62u, 0xf1u, 0x50u, 0x0fu, 0x10u, 0xa0u };
+    static const uint8_t r_unk[]      = { 0x62u, 0xf1u, 0x50u, 0x12u, 0x34u, 0x56u };
+    static const uint8_t r_short[]    = { 0x62u, 0xf1u, 0x50u, 0x0fu, 0x13u };
+    static const uint8_t r_baddid[]   = { 0x62u, 0xf1u, 0x90u, 0x0fu, 0x13u, 0xe0u };
+
+    assert(sdata_extract_f150_dme_info(r_msv90, sizeof(r_msv90), &idx, &prof) == SDATA_DME_VENDOR_SIEMENS);
+    assert(idx == 0x0f13e0u && prof == SDATA_F150_PROF_SIEMENS_GAS);
+
+    assert(sdata_extract_f150_dme_info(r_msd87, sizeof(r_msd87), &idx, &prof) == SDATA_DME_VENDOR_SIEMENS);
+    assert(idx == 0x0f1370u && prof == SDATA_F150_PROF_SIEMENS_GAS);
+
+    assert(sdata_extract_f150_dme_info(r_msd87_r0, sizeof(r_msd87_r0), &idx, &prof) == SDATA_DME_VENDOR_SIEMENS);
+    assert(idx == 0x0f1380u && prof == SDATA_F150_PROF_SIEMENS_GAS);
+
+    assert(sdata_extract_f150_dme_info(r_mevd172, sizeof(r_mevd172), &idx, &prof) == SDATA_DME_VENDOR_BOSCH);
+    assert(idx == 0x0f13f0u && prof == SDATA_F150_PROF_BOSCH_GAS);
+
+    assert(sdata_extract_f150_dme_info(r_mevd1724, sizeof(r_mevd1724), &idx, &prof) == SDATA_DME_VENDOR_BOSCH);
+    assert(idx == 0x0f1810u && prof == SDATA_F150_PROF_BOSCH_GAS);
+
+    assert(sdata_extract_f150_dme_info(r_dde7, sizeof(r_dde7), &idx, &prof) == SDATA_DME_VENDOR_BOSCH);
+    assert(idx == 0x0f10a0u && prof == SDATA_F150_PROF_BOSCH_DIESEL);
+
+    assert(sdata_extract_f150_dme_info(r_unk, sizeof(r_unk), &idx, &prof) == SDATA_DME_VENDOR_ANY);
+    assert(idx == 0x123456u && prof == SDATA_F150_PROF_NONE);
+
+    assert(sdata_extract_f150_dme_info(r_short, sizeof(r_short), &idx, &prof) == SDATA_DME_VENDOR_ANY);
+    assert(idx == 0u && prof == SDATA_F150_PROF_NONE);
+
+    assert(sdata_extract_f150_dme_info(r_baddid, sizeof(r_baddid), &idx, &prof) == SDATA_DME_VENDOR_ANY);
+    assert(idx == 0u && prof == SDATA_F150_PROF_NONE);
+
+    /* 2. F 系 22 40 00 通用帧长解码（MSV90 35B / MEVD1724 49B / 短帧拒收） */
+    {
+        uint8_t msv90_35[35];
+        uint8_t mevd_49[49];
+        uint8_t short_26[26];
+        uint8_t short_30[30];
+
+        memset(msv90_35, 0, sizeof(msv90_35));
+        msv90_35[0] = 0x62u; msv90_35[1] = 0x40u; msv90_35[2] = 0x00u;
+        msv90_35[10] = 0x03u; msv90_35[11] = 0xc1u; /* 961 rpm */
+        msv90_35[19] = 187u;                        /* 187*3/4 - 48 = 92C */
+        assert(sdata_decode_f_series_4000(msv90_35, sizeof(msv90_35), SDATA_F150_PROF_SIEMENS_GAS,
+                                          &wt_ok, &wt_c, &rpm_ok, &rpm_v) == 1);
+        assert(wt_ok && wt_c == 92 && rpm_ok && rpm_v == 961);
+
+        memset(mevd_49, 0, sizeof(mevd_49));
+        mevd_49[0] = 0x62u; mevd_49[1] = 0x40u; mevd_49[2] = 0x00u;
+        mevd_49[13] = 0x0fu; mevd_49[14] = 0x04u; /* 3844 / 4 = 961 rpm */
+        mevd_49[22] = 187u;                       /* 92C */
+        assert(sdata_decode_f_series_4000(mevd_49, sizeof(mevd_49), SDATA_F150_PROF_BOSCH_GAS,
+                                          &wt_ok, &wt_c, &rpm_ok, &rpm_v) == 1);
+        assert(wt_ok && wt_c == 92 && rpm_ok && rpm_v == 961);
+
+        memset(short_26, 0, sizeof(short_26));
+        short_26[0] = 0x62u; short_26[1] = 0x40u; short_26[2] = 0x00u;
+        assert(sdata_decode_f_series_4000(short_26, sizeof(short_26), SDATA_F150_PROF_SIEMENS_GAS,
+                                          &wt_ok, &wt_c, &rpm_ok, &rpm_v) == 0);
+
+        memset(short_30, 0, sizeof(short_30));
+        short_30[0] = 0x62u; short_30[1] = 0x40u; short_30[2] = 0x00u;
+        assert(sdata_decode_f_series_4000(short_30, sizeof(short_30), SDATA_F150_PROF_BOSCH_GAS,
+                                          &wt_ok, &wt_c, &rpm_ok, &rpm_v) == 0);
+    }
+
+    /* 3. F 系 22 F3 03 动态块机油温度双编码解码 */
+    {
+        static const uint8_t sie_pos[5] = { 0x62u, 0xf3u, 0x03u, 0x03u, 0x70u }; /* 880 / 10 = 88C */
+        static const uint8_t sie_neg[5] = { 0x62u, 0xf3u, 0x03u, 0xffu, 0x9cu }; /* -100 / 10 = -10C */
+        static const uint8_t sie_oor[5] = { 0x62u, 0xf3u, 0x03u, 0xf8u, 0x30u }; /* -2000 / 10 = -200C */
+        static const uint8_t bos_pos[5] = { 0x62u, 0xf3u, 0x03u, 0x00u, 0xb6u }; /* 182*3/4 - 48 = 88C */
+        static const uint8_t bad_len[4] = { 0x62u, 0xf3u, 0x03u, 0xb6u };
+
+        assert(sdata_decode_f303_oil_temp(sie_pos, sizeof(sie_pos), SDATA_F150_PROF_SIEMENS_GAS, &oil_c) == 1 && oil_c == 88);
+        assert(sdata_decode_f303_oil_temp(sie_neg, sizeof(sie_neg), SDATA_F150_PROF_SIEMENS_GAS, &oil_c) == 1 && oil_c == -10);
+        assert(sdata_decode_f303_oil_temp(sie_oor, sizeof(sie_oor), SDATA_F150_PROF_SIEMENS_GAS, &oil_c) == 0);
+        assert(sdata_decode_f303_oil_temp(bos_pos, sizeof(bos_pos), SDATA_F150_PROF_BOSCH_GAS, &oil_c) == 1 && oil_c == 88);
+        assert(sdata_decode_f303_oil_temp(bad_len, sizeof(bad_len), SDATA_F150_PROF_BOSCH_GAS, &oil_c) == 0);
+        assert(sdata_decode_f303_oil_temp(bos_pos, sizeof(bos_pos), SDATA_F150_PROF_BOSCH_DIESEL, &oil_c) == 0);
+    }
+
+    printf("[PASS] test_f_series_uds_and_f303\n");
+}
+
+static int mock_read_exact(int fd, uint8_t *buf, size_t n)
+{
+    size_t got = 0u;
+    while (got < n) {
+        ssize_t r = recv(fd, buf + got, n - got, 0);
+        if (r <= 0) return -1;
+        got += (size_t)r;
+    }
+    return 0;
+}
+
+static int mock_read_frame(int fd, uint8_t *buf, size_t cap, size_t *out_len)
+{
+    uint16_t flen;
+    if (mock_read_exact(fd, buf, 2u) != 0) return -1;
+    flen = (uint16_t)(((uint16_t)buf[0] << 8) | (uint16_t)buf[1]);
+    if (flen < 4u || flen > cap) return -1;
+    if (mock_read_exact(fd, buf + 2u, (size_t)(flen - 2u)) != 0) return -1;
+    *out_len = flen;
+    return 0;
+}
+
+typedef struct mock_fseries_ctx {
+    int      listen_fd;
+    int      is_gmtp;
+    int      seen_reg_model;
+    uint8_t  reg_tester;
+    uint16_t seen_dev_ids[4];
+    int      seen_dev_count;
+} mock_fseries_ctx_t;
+
+static void *mock_fseries_srv(void *arg)
+{
+    mock_fseries_ctx_t *ctx = (mock_fseries_ctx_t *)arg;
+    int cfd = accept(ctx->listen_fd, NULL, NULL);
+    uint8_t buf[256];
+    size_t flen = 0u;
+    if (cfd < 0) return NULL;
+    while (mock_read_frame(cfd, buf, sizeof(buf), &flen) == 0) {
+        if (buf[2] == 0x06u) {
+            if (!ctx->is_gmtp) {
+                static const uint8_t ver_ok[] = { 0x00, 0x08, 0x06, 0xdb, 0x00, 0x01, 0x00, 0x02 };
+                (void)send(cfd, ver_ok, sizeof(ver_ok), 0);
+            }
+        } else if (buf[2] == 0x01u && buf[3] == 0x09u) {
+            if (ctx->is_gmtp) {
+                static const uint8_t g_dev[]  = { 0x00, 0x06, 0x04, 0xdb, 0x00, 0x00 };
+                static const uint8_t g_real[] = { 0x00, 0x06, 0x0b, 0xdb, 0x01, 0x00 };
+                static const uint8_t g_reg[]  = {
+                    0x00, 0x14, 0x07, 0x01, 0x00, 0x03, 0x00, 0x00,
+                    0x01, 0x10, 0x06, 0xf0,
+                    0x01, 0x10, 0x06, 0xf2,
+                    0x01, 0x10, 0x06, 0xfa
+                };
+                static const uint8_t g_on[]   = { 0x00, 0x04, 0x0a, 0x01 };
+                (void)send(cfd, g_dev, sizeof(g_dev), 0);
+                (void)send(cfd, g_real, sizeof(g_real), 0);
+                (void)send(cfd, g_reg, sizeof(g_reg), 0);
+                (void)send(cfd, g_on, sizeof(g_on), 0);
+            } else {
+                static const uint8_t m_on[]  = { 0x00, 0x04, 0x03, 0x04 };
+                static const uint8_t m_reg[] = {
+                    0x00, 0x18, 0x02, 0xdb, 0x00, 0x00, 0x02, 0x00, 0x0a, 0x01, 0x0c, 0x00,
+                    0x01, 0x10, 0x06, 0xf0,
+                    0x01, 0x10, 0x06, 0xf2,
+                    0x01, 0x10, 0x06, 0xfa
+                };
+                (void)send(cfd, m_on, sizeof(m_on), 0);
+                (void)send(cfd, m_reg, sizeof(m_reg), 0);
+            }
+        } else if (buf[2] == 0x01u && buf[3] == 0x00u && flen == 8u) {
+            ctx->seen_reg_model = 1;
+            ctx->reg_tester = buf[6];
+            /* 在 settle 窗口故意发送一条本 tester 的延迟注销通知，验证会话不被误杀 */
+            if (ctx->is_gmtp) {
+                static const uint8_t g_del[] = {
+                    0x00, 0x0c, 0x07, 0x01, 0x00, 0x00, 0x00, 0x01,
+                    0x01, 0x10, 0x06, 0xfa
+                };
+                (void)send(cfd, g_del, sizeof(g_del), 0);
+            } else {
+                static const uint8_t m_del[] = {
+                    0x00, 0x11, 0x02, 0xdb, 0x00, 0x00, 0x02, 0x00, 0x0a, 0x00, 0x0c, 0x00,
+                    0x02, 0x01, 0x10, 0x06, 0xfa
+                };
+                (void)send(cfd, m_del, sizeof(m_del), 0);
+            }
+        } else if (buf[2] == 0x02u && buf[3] == 0xdbu && flen >= 15u) {
+            uint16_t did = (uint16_t)(((uint16_t)buf[4] << 8) | (uint16_t)buf[5]);
+            if (ctx->seen_dev_count < 4) {
+                ctx->seen_dev_ids[ctx->seen_dev_count++] = did;
+            }
+            /* 在 recv 期间再发一条延迟注销通知，紧接着发送合法诊断回包 */
+            if (ctx->is_gmtp) {
+                static const uint8_t g_del[] = {
+                    0x00, 0x0c, 0x07, 0x01, 0x00, 0x00, 0x00, 0x01,
+                    0x01, 0x10, 0x06, 0xfa
+                };
+                static const uint8_t g_rsp[] = {
+                    0x00, 0x14, 0x02, 0x00, 0x01, 0x10, 0x06, 0xfa, 0x00, 0x50, 0x0c, 0x01,
+                    0x12, 0xfa, 0x62, 0xf1, 0x50, 0x0f, 0x13, 0xe0
+                };
+                (void)send(cfd, g_del, sizeof(g_del), 0);
+                (void)send(cfd, g_rsp, sizeof(g_rsp), 0);
+            } else {
+                static const uint8_t m_del[] = {
+                    0x00, 0x11, 0x02, 0xdb, 0x00, 0x00, 0x02, 0x00, 0x0a, 0x00, 0x0c, 0x00,
+                    0x02, 0x01, 0x10, 0x06, 0xfa
+                };
+                static const uint8_t m_rsp[] = {
+                    0x00, 0x14, 0x02, 0xdb, 0x00, 0x00, 0x06, 0xfa, 0x00, 0x50, 0x0c, 0x00,
+                    0x12, 0xfa, 0x62, 0xf1, 0x50, 0x0f, 0x18, 0x10
+                };
+                (void)send(cfd, m_del, sizeof(m_del), 0);
+                (void)send(cfd, m_rsp, sizeof(m_rsp), 0);
+            }
+        }
+    }
+    close(cfd);
+    return NULL;
+}
+
+static void test_moip_fseries_enhancements(void)
+{
+    int mode;
+    for (mode = 0; mode < 2; ++mode) {
+        struct sockaddr_in addr;
+        socklen_t alen = sizeof(addr);
+        mock_fseries_ctx_t ctx;
+        pthread_t th;
+        sdata_moip_t m;
+        sdata_moip_cfg_t cfg;
+        sdata_diag_frame_t rsp;
+        uint8_t nrc = 0u;
+        static const uint8_t req_f150[3] = { 0x22u, 0xf1u, 0x50u };
+
+        memset(&ctx, 0, sizeof(ctx));
+        ctx.is_gmtp = (mode == 0) ? 1 : 0;
+        ctx.listen_fd = socket(AF_INET, SOCK_STREAM, 0);
+        assert(ctx.listen_fd >= 0);
+        memset(&addr, 0, sizeof(addr));
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port = 0;
+        assert(bind(ctx.listen_fd, (struct sockaddr *)&addr, sizeof(addr)) == 0);
+        assert(listen(ctx.listen_fd, 1) == 0);
+        assert(getsockname(ctx.listen_fd, (struct sockaddr *)&addr, &alen) == 0);
+        assert(pthread_create(&th, NULL, mock_fseries_srv, &ctx) == 0);
+
+        sdata_moip_init(&m);
+        memset(&cfg, 0, sizeof(cfg));
+        cfg.port = ntohs(addr.sin_port);
+        cfg.tester = 0xf7u;
+        cfg.settle_ms = 120u;
+        cfg.auto_pick_preferred = 1;
+
+        /* 1. 快照无 0xF7 但含 F0/F2/FA，auto_pick_preferred 应在单次连接内选中 0xFA 且不因 settle 注销断链 */
+        assert(sdata_moip_open(&m, &cfg, sdata_clock_ms() + 3000u) == 0);
+        assert(m.tester == 0xfau);
+        assert(m.listed == 0);
+        assert(sdata_moip_find_tester_dev_id(&m, 0xfau) == 0x0110u);
+
+        /* 2. 默认 tx_dev_id == 0 时帧头 b[4..5] 必须为 00 00；recv 延迟注销不踢断会话 */
+        assert(sdata_diag_query(&m, NULL, 0x12u, req_f150, sizeof(req_f150), &rsp, &nrc, 1000u, 2000u) == 0);
+        assert(rsp.size == 6u && rsp.bytes[0] == 0x62u);
+
+        /* 3. 设置 tx_dev_id = 0x0110 后帧头 b[4..5] 必须覆写为 01 10 */
+        m.tx_dev_id = 0x0110u;
+        assert(sdata_diag_query(&m, NULL, 0x12u, req_f150, sizeof(req_f150), &rsp, &nrc, 1000u, 2000u) == 0);
+        assert(rsp.size == 6u && rsp.bytes[0] == 0x62u);
+
+        sdata_moip_close(&m);
+        pthread_join(th, NULL);
+        close(ctx.listen_fd);
+
+        assert(ctx.seen_reg_model == 1 && ctx.reg_tester == 0xfau);
+        assert(ctx.seen_dev_count == 2);
+        assert(ctx.seen_dev_ids[0] == 0x0000u);
+        assert(ctx.seen_dev_ids[1] == 0x0110u);
+    }
+    printf("[PASS] test_moip_fseries_enhancements\n");
+}
+
 int main(void)
 {
     test_math();
@@ -1421,6 +1845,8 @@ int main(void)
     test_bosch_mevd17_and_vendor_isolation();
     test_b1203_b105_and_cds_decode();
     test_thermal_peaks_speed_and_split_title();
+    test_f_series_uds_and_f303();
+    test_moip_fseries_enhancements();
     printf("ALL CORE UNIT TESTS PASSED.\n");
     return 0;
 }

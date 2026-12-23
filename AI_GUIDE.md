@@ -25,7 +25,7 @@ HmiMain (SH-4 QNX 6.3.2)
  │     ├── SDPlugin.manifest    (connector <id>0</id>, matches CPL/AAP coexistence on C0D..C1A)
  │     └── SDPlugin.xml         (pure ASCII RHMI UI tree)
  └── /mnt/hbdebug/sdata/                         (Internal HDD, core engine & persistent state)
-       ├── libsportdata_core.so (~107 KB; exports ONLY sd_core_bind; dlopen'd by shim)
+       ├── libsportdata_core.so (~117 KB; exports ONLY sd_core_bind; dlopen'd by shim)
        ├── pid_map.ini          (optional user ECU PID rules; commented => builtin autoprobe)
        ├── hmi_profile.ini      (optional firmware profile for status bar / splitscreen)
        ├── lang.cfg / top_bar.cfg / split_bar.cfg
@@ -48,13 +48,13 @@ HmiMain (SH-4 QNX 6.3.2)
 | `src/core/moip_ro.c` & `include/sdata/moip_ro.h` | **Strictly read-only** GMTP v1 (`mtp03`) & MOIP 1.2 (TCP `10200`) transport, frame builder/parser, heartbeat auto-reply, diagnostic allowlist gate (`sdata_diag_allowed`), broadcast address blocker (`sdata_ecu_addr_allowed`). |
 | `src/core/telemetry.c` & `include/sdata/telemetry.h` | Telemetry state, fixed-point decoder, `pid_map.ini` parser, built-in `sdata_pid_map_load_universal_autoprobe()`, lock/unlock + 15s cooldown channel revival (`sdata_autoprobe_maybe_revive()`). |
 | `src/core/hmi_native_b0909.c` & `include/sdata/hmi_native_b0909.h` | GUI main-thread `CHmiTimer` (500ms) bridge supporting **B0909** (14 symbols, `CGfxLabel` vtable hook, 3-level `vptr` chain) and **B1203 / CIC.C1A** (11+1 symbols, `CPeerL6StatusbarNormal/Map` `slot[22]/slot[28]` + `sub4[2]` vtable hook + `SStatusbarTimeData` swap, 4-level `vptr` chain, 12B `CListLock`, 24B `CHmiListCellData`), 65s `native_try.lock` boot-guard, zero-overlap `bmw-cic-mmi` coexistence. |
-| `src/core/hmi_profile.c` & `include/sdata/hmi_profile.h` | Streaming `hmi_profile.ini` parser (`arch=b0909|b1203`), alignment/bounds validator (`SDATA_HMI_MAX_OFF=8192`), built-in `B0909-500-0920E-Build84`, `B1203-490-1143A-Build72`, and `B1203-490-1215A-Build105` profiles (incl. optional `CFktIDs`/`CVehicleDynamicEngine` fields). |
-| `src/core/statusbar_b0909.c` & `include/sdata/statusbar_b0909.h` | B0909 & B1203 address constants & status-bar slot formatter/selection persistence. |
+| `src/core/hmi_profile.c` & `include/sdata/hmi_profile.h` | Streaming `hmi_profile.ini` parser (`arch=b0909|b1203`), alignment/bounds validator (`SDATA_HMI_MAX_OFF=8192`), built-in `B0909-500-0920E-Build84`, `B1009-500-1023AJ-Build100`, `B1203-490-1143A-Build72`, and `B1203-490-1215A-Build105` profiles (incl. optional `CFktIDs`/`CVehicleDynamicEngine` fields). |
+| `src/core/statusbar_b0909.c` & `include/sdata/statusbar_b0909.h` | B0909, B1009 & B1203 address constants & status-bar slot formatter/selection persistence. |
 | `src/core/ui_model.c` & `include/sdata/ui_model.h` | Trilingual (`ZH_CN`/`EN`/`ZH_TW`) text model formatting. |
 | `src/core/math_u32.c` & `include/sdata/math_u32.h` | Software integer division/modulo (`sdata_udiv32`, `sdata_sdiv32`, `sdata_umod32`) + safe string helpers (eliminates `__udivsi3` etc.). |
 | `src/plat/plat_posix.c` / `plat_qnx_sh4.c` & `include/sdata/plat.h` | OS abstraction (sockets, QNX `name_open`/`MsgSend_r`/`TimerTimeout`, clocks, threads, mutexes, FS). |
 | `include/sdata/sd_core_abi.h` | Stable ABI v2 contract + all RHMI IDs + all `/mnt/hbdebug/sdata/*` paths. |
-| `profiles/hmi_profiles/` | Verified firmware profiles (`B0909-500-0920E-Build84.ini`, `B1203-490-1143A-Build72.ini`, `B1203-490-1215A-Build105.ini`). |
+| `profiles/hmi_profiles/` | Verified firmware profiles (`B0909-500-0920E-Build84.ini`, `B1009-500-1023AJ-Build100.ini`, `B1203-490-1143A-Build72.ini`, `B1203-490-1215A-Build105.ini`). |
 | `profiles/pid_maps/` | Engine/chassis templates (`universal_autoprobe.ini`, N52/N53/N54, N55/N20, S65/S85, N63/S63, M57/N47/N57 diesel, OBD-UDS fallback). |
 | `tools/build.py` | Master build/test runner (`--host`, `--sh4`, `--all`, `--qnx-root` / `QNX_ROOT`). |
 | `tools/verify_sh4_elf.py` | Mandatory SH-4 ELF structure & symbol allowlist auditor (`cfw`, `exec`, `sd_shim`, `sd_core`, `helper`). |
@@ -113,6 +113,8 @@ HmiMain (SH-4 QNX 6.3.2)
 - **Pitfall 1 — Cold-boot race**: On real E92 B0909 hardware, `SDPlugin.so` starts at ~16.7s after power-on, whereas `CicHighAsnSecond` creates `mtp03-out` at ~34–42s. **Never permanently clear `qnx_allowed` on early open failure**; `sd_core_main.c` keeps `qnx_allowed` sticky and retries both modes each cycle (backoff capped at 3s before first connect).
 - **Pitfall 2 — Transient MOST `EV_ERROR` isolation**: A single MOST FBlock error (`OpType 0x0F/0x09`) returns `-2` from `sdata_moip_recv()` and `3` from `sdata_diag_query()`. **Do NOT tear down the session on `3`**; only `-1` (transport failure) triggers reconnect.
 - **Pitfall 3 — Late CIC C1A (`M11432B`) plugin loading**: C1A's plugin scanner truncates folder names to 4 bytes (3 chars + NUL) and expects connector `<id>0</id>` (shared cleanly with `CPL`/`AAP`). Always deploy to **`Plugins/SDP/`** (not 5-letter `Plugins/SDATA/`) with `<id>0</id>`, and keep the `dlopen("libecpp-ne.so.4")` fallback for `_Znwj` in `sd_plugin_shim.c`.
+- **Pitfall 4 — GMTP v1 (`mtp03`) control-channel flag `b[11]`**: Offline disassembly of `CicHighAsnSecond` `CGEventDeserializer` (identical across F18, F02, and B1009) proved that `b[11]=0x00` maps to `transType=0x10` (AsyncMost/MHP), causing remote F-series ZGW (`01 03`) to bounce back a 12-byte empty frame. `sdata_moip_send()` must set `pkt[11]=0x01u` (`transType=0x00`, standard MOST Control Channel/AMS) strictly when `m->proto_gmtp` is true, while keeping TCP `10200` MOIP 1.2 and `sdata_moip_build_request()` default `out[11]=0x00u` unchanged.
+- **F-series multi-tester UDS telemetry (`src/core/moip_ro.c`, `src/plugin/sd_core_main.c`)**: Parses and logs the full `registry 06:` table, probes `F7 -> FA -> F4 -> registered addresses`, locks onto the reachable route, always issues one read-only `22 F1 50` on non-default F-series tester routes (even when `1A 80` already returned a vendor) to activate the matching profile, supports generalized `22 40 00` lengths, and uses allowlisted read-only dynamic RAM block `2C 03 F3 03 -> 2C 01 F3 03 44 02 01 02 -> 22 F3 03` for oil temp (single-step NRC 31 does not break the session).
 
 ### Telemetry Autoprobe & 15s Self-Healing (`src/core/telemetry.c`)
 - **DME vendor auto-detection & real-car verified rules** in `sdata_pid_map_load_universal_autoprobe()` (`0x12 1A 80` `rsp[18]` / `ID_LIEF_NR`: `0x04`=Siemens/Continental, `0x08`=Bosch; `22 58 1D` permanently removed — it was exhaust cam target angle):
@@ -160,6 +162,9 @@ HmiMain (SH-4 QNX 6.3.2)
 | `native: GUARD_TRIPPED` | 2 consecutive boots failed to pass the 65s post-update stability window. Safe mode active; investigate crash before deleting `native_try.lock`. |
 | `native: boot-guard cleared (65s stable...)` | Healthy native boot completed and lock removed. |
 | `MERR` | Single transient MOST `EV_ERROR` (non-fatal; session kept alive). |
+| `MOIP reg06 dev:` | Registry 0x06 device addresses discovered during F-series multi-tester autoprobe. |
+| `MOIP raw[...]` | One-shot raw diagnostic frame dump for root-causing ZGW / GMTP protocol mismatches. |
+| `DME UDS F150` | F-series read-only `22 F1 50` ECU identification result used to select MSV90/MEVD17/MSD87 rules. |
 | `REVIVE` / `revive_count` | Autoprobe cleared dead candidates after 15s cooldown and resumed probing. |
 | `mtp03` open fails early then succeeds | Normal B0909 cold-boot timing (34–42s until `CicHighAsnSecond` publishes channel). |
 | `SDATA_INSTALL.log` missing `OK` / no `DONE` | Check FAT32 formatting, root folder nesting, glovebox USB port, or NOR space. |

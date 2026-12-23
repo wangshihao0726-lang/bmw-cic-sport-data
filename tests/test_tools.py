@@ -1267,7 +1267,11 @@ class TestHsFzAndF18Diag(unittest.TestCase):
             "off_pxy_engspeed=",
             "off_pxy_fuel=",
         )
-        for fname in ("B1203-490-1143A-Build72.ini", "B1203-490-1215A-Build105.ini"):
+        for fname in (
+            "B1203-490-1143A-Build72.ini",
+            "B1203-490-1215A-Build105.ini",
+            "B1009-500-1023AJ-Build100.ini",
+        ):
             p = ROOT / "profiles" / "hmi_profiles" / fname
             self.assertTrue(p.is_file(), f"Missing profile {p}")
             txt = p.read_text(encoding="utf-8")

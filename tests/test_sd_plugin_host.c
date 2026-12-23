@@ -412,6 +412,120 @@ static void test_to_cap_mode(uint16_t moip_port, const char *tmpdir)
     printf("[PASS] test_to_cap_mode\n");
 }
 
+static void test_fseries_mode(uint16_t moip_port, const char *tmpdir, int expect_oil)
+{
+    sd_core_test_cfg_t tcfg;
+    sd_host_ops_t host;
+    const sd_core_ops_t *ops;
+    char buf[128];
+    int i, ok = 0;
+
+    memset(&tcfg, 0, sizeof(tcfg));
+    tcfg.tcp_port = moip_port;
+    tcfg.hsfz_port = 0u;
+    tcfg.data_dir = tmpdir;
+    tcfg.use_qnx_channel = 0;
+    tcfg.poll_interval_ms = 80u;
+    tcfg.timeout_ms = 2000u;
+    sd_core_set_test_cfg(&tcfg);
+
+    memset(&host, 0, sizeof(host));
+    host.abi_version = SD_CORE_ABI_VERSION;
+    host.update_text_utf8 = &mock_update_utf8;
+    host.log_line = &mock_log_line;
+    host.trigger_event = &mock_trigger_event;
+
+    ops = sd_core_bind(&host);
+    assert(ops != NULL);
+
+    for (i = 0; i < 120; ++i) {
+        char wbuf[128], obuf[128], rbuf[128], vbuf[128], fbuf[128];
+        get_model(SD_MODEL_LINE_WT, wbuf, sizeof(wbuf));
+        get_model(SD_MODEL_LINE_OIL, obuf, sizeof(obuf));
+        get_model(SD_MODEL_LINE_RPM, rbuf, sizeof(rbuf));
+        get_model(SD_MODEL_LINE_VOLT, vbuf, sizeof(vbuf));
+        get_model(SD_MODEL_LINE_FUEL, fbuf, sizeof(fbuf));
+        if (strcmp(wbuf, "冷却水温      92 \xc2\xb0" "C  [就绪]") == 0 &&
+            strcmp(rbuf, "引擎转速      961 rpm") == 0 &&
+            strcmp(vbuf, "电瓶电压      14.2 V") == 0 &&
+            strcmp(fbuf, "剩余油量      14.8 L") == 0 &&
+            (!expect_oil || strcmp(obuf, "机油温度      88 \xc2\xb0" "C") == 0)) {
+            ok = 1;
+            break;
+        }
+        usleep(100000);
+    }
+    assert(ok == 1);
+
+    if (!expect_oil) {
+        /* 保持多轮运行，确保 NRC 0x31 拒绝 2C 01 F3 03 后健康会话绝不被踢断 */
+        usleep(500000);
+        get_model(SD_MODEL_LINE_WT, buf, sizeof(buf));
+        assert(strcmp(buf, "冷却水温      92 \xc2\xb0" "C  [就绪]") == 0);
+        get_model(SD_MODEL_LINE_OIL, buf, sizeof(buf));
+        assert(strcmp(buf, "机油温度      --") == 0);
+        get_model(SD_MODEL_LINE_RPM, buf, sizeof(buf));
+        assert(strcmp(buf, "引擎转速      961 rpm") == 0);
+        get_model(SD_MODEL_LINE_VOLT, buf, sizeof(buf));
+        assert(strcmp(buf, "电瓶电压      14.2 V") == 0);
+        get_model(SD_MODEL_LINE_FUEL, buf, sizeof(buf));
+        assert(strcmp(buf, "剩余油量      14.8 L") == 0);
+    } else {
+        get_model(SD_MODEL_LINE_OIL, buf, sizeof(buf));
+        assert(strcmp(buf, "机油温度      88 \xc2\xb0" "C") == 0);
+    }
+
+    ops->destroy();
+    printf("[PASS] test_fseries_mode (expect_oil=%d)\n", expect_oil);
+}
+
+static void test_fseries_silent_mode(uint16_t moip_port, const char *tmpdir)
+{
+    sd_core_test_cfg_t tcfg;
+    sd_host_ops_t host;
+    const sd_core_ops_t *ops;
+    char log_path[256];
+    int i, found_conn = 0;
+
+    memset(&tcfg, 0, sizeof(tcfg));
+    tcfg.tcp_port = moip_port;
+    tcfg.hsfz_port = 0u;
+    tcfg.data_dir = tmpdir;
+    tcfg.use_qnx_channel = 0;
+    tcfg.poll_interval_ms = 80u;
+    tcfg.timeout_ms = 2000u;
+    sd_core_set_test_cfg(&tcfg);
+
+    memset(&host, 0, sizeof(host));
+    host.abi_version = SD_CORE_ABI_VERSION;
+    host.update_text_utf8 = &mock_update_utf8;
+    host.log_line = &mock_log_line;
+    host.trigger_event = &mock_trigger_event;
+
+    ops = sd_core_bind(&host);
+    assert(ops != NULL);
+
+    snprintf(log_path, sizeof(log_path), "%s/sdata.log", tmpdir);
+    for (i = 0; i < 150; ++i) {
+        FILE *fp = fopen(log_path, "rb");
+        if (fp) {
+            char line[320];
+            while (fgets(line, sizeof(line), fp)) {
+                if (strstr(line, "Connected via") != NULL) {
+                    found_conn = 1;
+                    break;
+                }
+            }
+            fclose(fp);
+            if (found_conn) break;
+        }
+        usleep(100000);
+    }
+    ops->destroy();
+    assert(found_conn == 1);
+    printf("[PASS] test_fseries_silent_mode\n");
+}
+
 int main(int argc, char **argv)
 {
     sd_core_test_cfg_t tcfg;
@@ -428,6 +542,14 @@ int main(int argc, char **argv)
     }
     if (argc >= 4 && strcmp(argv[1], "--to-cap") == 0) {
         test_to_cap_mode((uint16_t)atoi(argv[2]), argv[3]);
+        return 0;
+    }
+    if (argc >= 5 && strcmp(argv[1], "--fseries") == 0) {
+        test_fseries_mode((uint16_t)atoi(argv[2]), argv[3], atoi(argv[4]));
+        return 0;
+    }
+    if (argc >= 4 && strcmp(argv[1], "--fseries-silent") == 0) {
+        test_fseries_silent_mode((uint16_t)atoi(argv[2]), argv[3]);
         return 0;
     }
 
@@ -654,6 +776,9 @@ int main(int argc, char **argv)
     {
         char lang_path[256];
         FILE *fp;
+        /* 隔离语言持久化测试，避免无谓连接上前面用例的 mock server 产生竞态 */
+        tcfg.tcp_port = 1u;
+        sd_core_set_test_cfg(&tcfg);
         snprintf(lang_path, sizeof(lang_path), "%s/lang.cfg", argv[2]);
         fp = fopen(lang_path, "wb");
         assert(fp != NULL);
