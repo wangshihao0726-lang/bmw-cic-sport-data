@@ -25,13 +25,14 @@ HmiMain (SH-4 QNX 6.3.2)
  │     ├── SDPlugin.manifest    (connector <id>0</id>, matches CPL/AAP coexistence on C0D..C1A)
  │     └── SDPlugin.xml         (pure ASCII RHMI UI tree)
  └── /mnt/hbdebug/sdata/                         (Internal HDD, core engine & persistent state)
-       ├── libsportdata_core.so (72,140 B; exports ONLY sd_core_bind; dlopen'd by shim)
+       ├── libsportdata_core.so (~107 KB; exports ONLY sd_core_bind; dlopen'd by shim)
        ├── pid_map.ini          (optional user ECU PID rules; commented => builtin autoprobe)
        ├── hmi_profile.ini      (optional firmware profile for status bar / splitscreen)
        ├── lang.cfg / top_bar.cfg / split_bar.cfg
        ├── native_try.lock      (65s boot-guard fuse; delete to reset after GUARD_TRIPPED)
        ├── nobar.off / nosplit.off (optional manual disable flags)
        └── sdata.log / shim.log / probe_hits.txt / snapshot.txt
+ (Transient installer helper: /tmp/sdata_helper, 2,860 B — byte-level verify + sysmgr_reboot, zero NOR/HDD footprint)
 ```
 
 > **Legacy target**: `package/sport-data/` (`libsportdata.so`, CFW module exporting `cicfw_module_query`) is kept **only** for historical compatibility. Never assume it is the production install path.
@@ -47,18 +48,18 @@ HmiMain (SH-4 QNX 6.3.2)
 | `src/core/moip_ro.c` & `include/sdata/moip_ro.h` | **Strictly read-only** GMTP v1 (`mtp03`) & MOIP 1.2 (TCP `10200`) transport, frame builder/parser, heartbeat auto-reply, diagnostic allowlist gate (`sdata_diag_allowed`), broadcast address blocker (`sdata_ecu_addr_allowed`). |
 | `src/core/telemetry.c` & `include/sdata/telemetry.h` | Telemetry state, fixed-point decoder, `pid_map.ini` parser, built-in `sdata_pid_map_load_universal_autoprobe()`, lock/unlock + 15s cooldown channel revival (`sdata_autoprobe_maybe_revive()`). |
 | `src/core/hmi_native_b0909.c` & `include/sdata/hmi_native_b0909.h` | GUI main-thread `CHmiTimer` (500ms) bridge supporting **B0909** (14 symbols, `CGfxLabel` vtable hook, 3-level `vptr` chain) and **B1203 / CIC.C1A** (11+1 symbols, `CPeerL6StatusbarNormal/Map` `slot[22]/slot[28]` + `sub4[2]` vtable hook + `SStatusbarTimeData` swap, 4-level `vptr` chain, 12B `CListLock`, 24B `CHmiListCellData`), 65s `native_try.lock` boot-guard, zero-overlap `bmw-cic-mmi` coexistence. |
-| `src/core/hmi_profile.c` & `include/sdata/hmi_profile.h` | Streaming `hmi_profile.ini` parser (`arch=b0909|b1203`), alignment/bounds validator (`SDATA_HMI_MAX_OFF=8192`), built-in `B0909-500-0920E-Build84` & `B1203-490-1143A-Build72` profiles. |
+| `src/core/hmi_profile.c` & `include/sdata/hmi_profile.h` | Streaming `hmi_profile.ini` parser (`arch=b0909|b1203`), alignment/bounds validator (`SDATA_HMI_MAX_OFF=8192`), built-in `B0909-500-0920E-Build84`, `B1203-490-1143A-Build72`, and `B1203-490-1215A-Build105` profiles (incl. optional `CFktIDs`/`CVehicleDynamicEngine` fields). |
 | `src/core/statusbar_b0909.c` & `include/sdata/statusbar_b0909.h` | B0909 & B1203 address constants & status-bar slot formatter/selection persistence. |
-| `src/core/ui_model.c` & `include/sdata/ui_model.h` | Bilingual (`ZH`/`EN`) text model formatting. |
+| `src/core/ui_model.c` & `include/sdata/ui_model.h` | Trilingual (`ZH_CN`/`EN`/`ZH_TW`) text model formatting. |
 | `src/core/math_u32.c` & `include/sdata/math_u32.h` | Software integer division/modulo (`sdata_udiv32`, `sdata_sdiv32`, `sdata_umod32`) + safe string helpers (eliminates `__udivsi3` etc.). |
 | `src/plat/plat_posix.c` / `plat_qnx_sh4.c` & `include/sdata/plat.h` | OS abstraction (sockets, QNX `name_open`/`MsgSend_r`/`TimerTimeout`, clocks, threads, mutexes, FS). |
 | `include/sdata/sd_core_abi.h` | Stable ABI v2 contract + all RHMI IDs + all `/mnt/hbdebug/sdata/*` paths. |
-| `profiles/hmi_profiles/` | Verified firmware profiles (`B0909-500-0920E-Build84.ini`, `B1203-490-1143A-Build72.ini`). |
+| `profiles/hmi_profiles/` | Verified firmware profiles (`B0909-500-0920E-Build84.ini`, `B1203-490-1143A-Build72.ini`, `B1203-490-1215A-Build105.ini`). |
 | `profiles/pid_maps/` | Engine/chassis templates (`universal_autoprobe.ini`, N52/N53/N54, N55/N20, S65/S85, N63/S63, M57/N47/N57 diesel, OBD-UDS fallback). |
 | `tools/build.py` | Master build/test runner (`--host`, `--sh4`, `--all`, `--qnx-root` / `QNX_ROOT`). |
-| `tools/verify_sh4_elf.py` | Mandatory SH-4 ELF structure & symbol allowlist auditor (`cfw`, `exec`, `sd_shim`, `sd_core`). |
+| `tools/verify_sh4_elf.py` | Mandatory SH-4 ELF structure & symbol allowlist auditor (`cfw`, `exec`, `sd_shim`, `sd_core`, `helper`). |
 | `tools/gen_hmi_profile.py` | Pure-Python offline `hmi_profile.ini` generator accepting either `HmiMain` or full 128 MB `fs0.img` (`--verify-b0909`, `--verify-b1203`). |
-| `tools/make_install_usb.py` | Generates `BMW-CIC-SportData-Install.zip` and `BMW-CIC-SportData-Uninstall.zip`. |
+| `tools/make_install_usb.py` | Generates one-plug auto-reboot `BMW-CIC-SportData-Install.zip` and `BMW-CIC-SportData-Uninstall.zip` using transient `/tmp/sdata_helper` (`tools/sdata_helper.c`). |
 | `tools/make_dump_hmimain_usb.py` | Generates strictly read-only `BMW-CIC-Dump-HmiMain-USB.zip` (auto-falls back to `fs0.img` on early IFS2 CIC). |
 | `tools/moip_probe.c` / `make_probe_usb.py` / `pack_win_qnx_kit.py` / `build_qnx630_win.cmd` / `encdec_sh.py` | Standalone bus probe, Windows QNX Momentics 6.3.x kit packer, and BMW `copie_scr.sh` encoder. |
 | `tools/win_remote_hmi_helper/` | Optional Windows C# 5.0 / .NET 4.x x86 helper (`BMW-CIC-RemoteHMI-Helper.exe`) for **E-series CIC + K+DCAN only** using local official NCS Expert + SP-Daten (4 hard locks + 1-line `.MAN` diff). |

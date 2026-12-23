@@ -109,8 +109,9 @@ All 5 live numbers are ready to go!
 | **Voltage** | Battery / alternator voltage | Running ~`13.8–14.8 V`, ignition ON ~`11.8–12.6 V` |
 | **Fuel** | Exact remaining fuel + stock range | To `0.1 L`, with OEM `km` range in parentheses |
 
+- **Warmup State, Live Speed & Session Peaks**: Pure-software warmup state (`Cold` / `Warming` / `Warm`), live vehicle speed, and session peak tracking (preserved across transient drops).
 - **Status Bar (Top Slot)**: Pick **1 of 6** options (Off / Coolant / Oil / RPM / Voltage / Fuel) to display right next to the clock, flicker-free.
-- **Right Splitscreen**: Turn it ON, then select **Splitscreen content → Sport Data** on the right side of the screen so you can watch temperatures while navigating.
+- **Right Splitscreen**: Turn it ON, then select **Splitscreen content → Sport Data** (dynamic title) on the right side of the screen so you can watch temperatures while navigating.
 - **Language / 界面语言 / 介面語言**: One-click cycle between **简体中文**, **English**, and **繁體中文** (saved automatically).
 - **CarPlay**: Fully compatible — when CarPlay is active, this plugin politely steps aside from the top bar.
 
@@ -119,7 +120,7 @@ All 5 live numbers are ready to go!
 ## 5. Missing the Status Bar / Splitscreen on Your Firmware?
 
 Don't worry — **that's the safety guard protecting you!**  
-Right now, **B0909 (`CIC.C0D`)** has the status-bar and splitscreen profile built in. On other firmware builds (e.g., C08 / C0A / C10 / C13 / C16 / C1A), the **main page still works 100%**, and the two extra UI hooks stay safely off until you generate a matching profile:
+Right now, **B0909 (`CIC.C0D`)** and **late `CIC.C1A` (`B1203 Build 72 / Build 105`)** have status-bar and splitscreen profiles built in. On other firmware builds (e.g., C08 / C0A / C10 / C13 / C16), the **main page still works 100%**, and the two extra UI hooks stay safely off until you generate a matching profile:
 
 1. Download **`BMW-CIC-Dump-HmiMain-USB.zip`** from Releases and unzip it to a FAT32 USB drive with **at least 200 MB free**.
 2. Plug it into the **glovebox USB port** and wait until the LED stops blinking:
@@ -140,8 +141,9 @@ Right now, **B0909 (`CIC.C0D`)** has the status-bar and splitscreen profile buil
 
 1. Download **`BMW-CIC-SportData-Uninstall.zip`** from Releases.
 2. Unzip it to the **root** of a FAT32 USB drive (you should see `copie_scr.sh` and `SDATA_UNINSTALL/`).
-3. With CIC booted, plug into the **glovebox USB port**, wait **15–20 seconds**, unplug.
-4. Hold the volume knob for **25 seconds** to reboot.
+3. With CIC booted, plug into the **glovebox USB port** and wait **15–20 seconds** — CIC will **automatically go black and reboot** (no need to hold the volume knob for 25 seconds). Unplug the USB drive anytime once the BMW logo comes back!
+   - Logs and configs are automatically backed up to `SDATA_EXPORT/`, and reboot is skipped if already clean (no reboot loop).
+   - *Optional manual reboot*: Place an empty file named `noreboot.off` inside `SDATA_UNINSTALL/` to disable auto-reboot.
 
 CarPlay and all stock BMW files stay completely untouched.
 

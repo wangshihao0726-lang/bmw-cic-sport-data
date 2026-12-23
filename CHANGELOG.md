@@ -1,5 +1,41 @@
 # Changelog / 更新日志
 
+## v1.0.5 (2026-12-23) — F-Series B1203/CDS, Warmup & Peaks, Auto-Reboot Installer & Traditional Chinese / F 系 B1203/CDS、热车峰值、自动重启安装与繁體中文
+
+### 中文说明
+- **F 系与后期 `CIC.C1A (B1203-490-1215A Build 105)` 原生支持**：
+  - 内置 Build 105 Profile，新增受 65 秒防重启锁保护的原生 CDS 遥测源（车速、油量、电瓶电压已实车跑通）。
+  - 新增无侵入 `CFktIDs` 12-bit FunctionID 解码器、17-word 克隆虚表 `onMessage` 只读被动观察钩子（`CEngineTemperature` / `CEngineSpeed`）与单次 CDS 诊断日志（零刷屏，关机安全还原），并补齐 `gen_hmi_profile.py` 自动提取与旧版 `.ini` 向后兼容。
+  - 新增 `probe_hits.txt` 重复超时日志限流保护，以及只读 HSFZ 探针工具。
+- **热车状态机、实时车速与行程峰值**：
+  - 新增纯软件热车状态（冷车/热车中/已热车）、行程峰值记忆（瞬时超时不清零）、E/F 系实时车速（`22 F4 0D` / `CCarSpeed2`）及右侧分屏动态标题。
+- **一键自动重启 U 盘安装/卸载流程**：
+  - 通过临时 `/tmp/sdata_helper`（严格 SH-4 ELF 白名单校验 + `sysmgr_reboot`，零 NOR/HDD 残留）实现插拔自动校验并重启生效。
+  - 内置 `UP_TO_DATE_NO_REBOOT` 防循环重启保护、仅核心升级跳过 NOR 挂载及 `noreboot.off` 手动关闭开关。
+- **多语言新增繁體中文 (`zh-TW`)**：
+  - 主界面与右侧分屏全面支持 **简体中文 / English / 繁體中文** 三语循环切换，支持 `lang.cfg` 持久化（`tw` / `zh-TW` / `zh-HK` / `zh-Hant`）。
+- **实车验证与零退化**：
+  - 补齐 **E89 Z4 28i (N20)** 实车全量遥测与分屏验证记录。
+  - 100% 保持 B0909 (`CIC.C0D`)、B1203 Build 72 与 `bmw-cic-mmi` (CarPlay/AA) 零退化，`SDPlugin.so`（`14,096 B`）保持原样不变。
+
+### English
+- **F-series & late `CIC.C1A (B1203-490-1215A Build 105)` native support**:
+  - Built-in Build 105 profile and boot-guarded (65s lock) native CDS telemetry source (vehicle speed, fuel level, and battery voltage verified on-car).
+  - Adds a zero-division MOST 12-bit `CFktIDs` decoder, a passive read-only 17-word cloned vtable `onMessage` observer (`CEngineTemperature` / `CEngineSpeed`) with clean shutdown restoration, and one-shot CDS diagnostics, along with `gen_hmi_profile.py` extraction and backward-compatible `.ini` parsing.
+  - Adds timeout throttling for `probe_hits.txt` and read-only HSFZ probing utilities.
+- **Warmup state machine, live speed & session peaks**:
+  - Pure-software warmup state (`Cold` / `Warming` / `Warm`), session peak tracking (preserved across transient timeouts), E/F-series live vehicle speed (`22 F4 0D` / `CCarSpeed2`), and dynamic right-splitscreen title.
+- **One-plug auto-reboot USB installer & uninstaller**:
+  - Runs via transient `/tmp/sdata_helper` (strict SH-4 ELF allowlist + `sysmgr_reboot`, zero NOR/HDD footprint) for automatic verify-and-reboot installation and uninstallation.
+  - Includes loop-proof `UP_TO_DATE_NO_REBOOT`, NOR mount skip on core-only updates, and `noreboot.off` opt-out.
+- **Traditional Chinese (`zh-TW`) localization**:
+  - Full UI and right-splitscreen support with 3-language cycling (**简体中文 / English / 繁體中文**) and `lang.cfg` persistence (`tw` / `zh-TW` / `zh-HK` / `zh-Hant`).
+- **Real-car verification & zero regression**:
+  - Records full real-car telemetry and splitscreen verification for **E89 Z4 28i (N20)**.
+  - Preserves 100% zero regression for B0909 (`CIC.C0D`), B1203 Build 72, and `bmw-cic-mmi` (CarPlay/AA); `SDPlugin.so` (`14,096 B`) remains unchanged.
+
+---
+
 ## v1.0.4 (2026-12-22) — CIC.C1A (B1203) Status Bar sub4 Hook & Self-Healing Fix / 后期 CIC.C1A 顶栏 sub4 次虚表拦截与自愈修复
 
 ### 中文说明

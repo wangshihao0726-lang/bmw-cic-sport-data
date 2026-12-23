@@ -18,9 +18,9 @@
 - **Strictly Read-Only Bus Access**: Hard-enforced diagnostic allowlist (`1A / 21 / 22 / 2C10 / 2C01|03(F2xx/F3xx) / 3E` only). **`0x14` (Clear DTC), coding, flashing, and all write services are permanently rejected** in code and for every `pid_map.ini` entry.
 - **Zero-Brick Universal Firmware Design**:
   - **Main Page (`Vehicle Information -> Sport Data`)**: Works safely across **all CIC firmware versions (C08–C1A)** using exported `libAppFramework.A.so` / `libCoreFramework.A.so` APIs.
-  - **Status Bar Clock Slot & Right Splitscreen**: Dynamically resolved via `dlsym` and strictly fingerprint-matched against `hmi_profile.ini` (built-in: **B0909 / CIC.C0D** verified on real hardware + **B1203 / CIC.C1A** offline-verified, pending real-car validation). On unknown firmware, these two hooks automatically downgrade safely (**zero crash, zero bootloop**).
+  - **Status Bar Clock Slot & Right Splitscreen**: Dynamically resolved via `dlsym` and strictly fingerprint-matched against `hmi_profile.ini` (built-in: **B0909 / CIC.C0D** and **B1203 Build 72 / Build 105 (CIC.C1A)**). On unknown firmware, these two hooks automatically downgrade safely (**zero crash, zero bootloop**).
   - **65-Second Post-Update Boot-Guard Fuse** (`native_try.lock`): Clears only after at least one native update has run and remained stable for 65s (130 ticks, crossing a minute rollover); if an experimental profile ever crashes during boot, the next boot automatically reverts to safe mode.
-- **Live Telemetry (5 Focused Metrics)**: Coolant Temp (`°C`), Oil Temp (`°C`), Engine RPM, Battery Voltage (`V`), Remaining Fuel (`L`) + OEM `vehicle.tankrange` (`km`).
+- **Live Telemetry (5 Focused Metrics) + Warmup / Live Speed / Peaks**: Coolant Temp (`°C`), Oil Temp (`°C`), Engine RPM, Battery Voltage (`V`), Remaining Fuel (`L`) + OEM `vehicle.tankrange` (`km`), plus pure-software warmup state (`Cold` / `Warming` / `Warm`), E/F-series live vehicle speed (`22 F4 0D` / `CCarSpeed2`), session peak tracking (preserved across transient drops), and dynamic right-splitscreen title.
 - **Flicker-Free Status Bar Slot**: Per-instance cloned `CGfxLabel` vtable hook prevents BMW's stock `setTime` from clearing the slot every minute (configurable 6-in-1 selector: Off / Coolant / Oil / RPM / Voltage / Fuel).
 - **Right Splitscreen Integration**: Renames the splitscreen trip-computer entry (`cmdId=12`) to `Sport Data` when enabled, with numeric-left / label-right layout so zero truncation (`...`) occurs.
 - **Multilingual UI**: Cycle between **简体中文**, **English**, and **繁體中文** directly from the main page (persists to `/mnt/hbdebug/sdata/lang.cfg`).
@@ -56,6 +56,7 @@ HmiMain (SH-4 QNX 6.3.2)
 |---|---|---|---|
 | **CIC.C0D (`B0909-500-0920E Build 84`)** | Yes | Yes (built-in profile) | **Real-car verified (E92 330i N52 — full features)** |
 | **CIC.C1A (`B1203-490-1143A Build 72` / `M11432B`)** | Yes | Yes (built-in B1203 profile, `sub1`/`sub4` MI hooks included) | **Real-car verified: E89 Z4 28i N20 (all 5 telemetry items + right splitscreen working perfectly); E82 1M N54 (main + split verified); E84 X1 N20 / E9x LCI `M11432B` (main verified); `v1.0.4` `sub4` bar fix included** |
+| **CIC.C1A (`B1203-490-1215A Build 105`, F-series)** | Yes | Yes (built-in Build 105 profile + 65s boot-guarded native CDS source) | **F18 speed / fuel / battery voltage real-car verified; engine coolant/oil/RPM instrumented with read-only `CFktIDs` + `onMessage` observer for ongoing adaptation** |
 | **Other CIC (C08 / C0A / C10 / C13 / C16)** | Yes | Safe downgrade until `hmi_profile.ini` is added | Supported via `tools/gen_hmi_profile.py` |
 
 ### Vehicle & Engine PID Templates (`profiles/pid_maps/`)
@@ -84,7 +85,7 @@ By default, leaving `pid_map.ini` commented out (as in `universal_autoprobe.ini`
 
 1. Build or download `BMW-CIC-SportData-Install.zip` and extract its contents to the **root** of a FAT32 USB drive.
 2. *(Optional)* Copy an engine template from `profiles/pid_maps/` to `SDATA/pid_map.ini`, and/or your firmware's profile to `SDATA/hmi_profile.ini`.
-   - `OPTIONAL_HMI_PROFILES/` in the package holds reference profiles (B0909 is already built in, so no manual copy is needed for B0909).
+   - `OPTIONAL_HMI_PROFILES/` in the package holds reference profiles (B0909 and B1203 Build 72 / Build 105 are already built in, so no manual copy is needed for those builds).
    - On upgrade, an existing customized `/mnt/hbdebug/sdata/pid_map.ini` is preserved (run the uninstaller first to switch templates), while an explicitly placed `SDATA/hmi_profile.ini` overwrites and updates the installed profile (the previous copy is backed up to `SDATA_EXPORT/`).
 3. With ignition ON and CIC fully booted, insert the USB drive into the **glovebox USB port**.
 4. Wait ~15–20 seconds — CIC **automatically reboots** once installed (same as CarPlay; no need to hold the volume knob). Unplug the USB drive anytime after it restarts.
@@ -92,7 +93,7 @@ By default, leaving `pid_map.ini` commented out (as in `universal_autoprobe.ini`
    - To disable auto-reboot, place an empty file named `noreboot.off` inside `SDATA/` (or `SDATA_UNINSTALL/`).
 5. Navigate to **Vehicle Information → Sport Data**.
 
-To remove completely without touching CarPlay or stock BMW files, use `BMW-CIC-SportData-Uninstall.zip`.
+To remove completely, extract `BMW-CIC-SportData-Uninstall.zip` to a FAT32 USB root, plug into the glovebox USB port, and wait ~15–20 seconds — CIC **automatically reboots** (skips reboot if already clean to prevent loops, backs up logs/configs to `SDATA_EXPORT/`, and never touches CarPlay or stock BMW files).
 
 ---
 
