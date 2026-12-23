@@ -1,4 +1,4 @@
-# BMW CIC Sport Data — Super Easy Beginner Guide
+# BMW CIC Sport Data — Super Easy Beginner Guide (Universal for E & F-Series)
 
 > **What this does in one sentence:**  
 > It puts **5 hidden live car numbers** — **Coolant Temp, Oil Temp, Engine RPM, Battery Voltage, and Exact Fuel Level (+ stock range)** — straight onto your factory BMW CIC screen!  

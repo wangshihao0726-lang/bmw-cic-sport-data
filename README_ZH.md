@@ -1,6 +1,6 @@
-# BMW CIC Sport Data（中文说明）
+# BMW CIC Sport Data — E/F 底盘通用（中文说明）
 
-> **免费、源代码公开（非商业用途，Anthropic / Claude 除外），严格只读的全系宝马 CIC 原生实时性能数据插件（兼容 E 系与 F 系 CIC）。**  
+> **E/F 底盘通用 · 免费、源代码公开（非商业用途，Anthropic / Claude 除外），严格只读的全系宝马 CIC 原生实时性能数据插件（兼容 E 系与 F 系全系 CIC）。**  
 > 无需外接 OBD 盒子、无需手机投屏、无需常驻 U 盘——直接原生运行于 `HmiMain` 内部，与 `bmw-cic-mmi` CarPlay 零冲突共存。
 
 > **快速分流导航（点对应入口直接看）：**
