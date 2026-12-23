@@ -21,6 +21,41 @@
 #include "sdata/telemetry.h"
 #include "sdata/ui_model.h"
 
+#include "../src/core/hmi_split.h"
+
+static void test_split_handoff(void)
+{
+    split_rows_t s = {0};
+    char v[5][32] = {"96", "99", "0", "12.1", "56.5"};
+    char u[5][16] = {"C", "C", "rpm", "V", "L"};
+    int i;
+    assert(split_plan(&s, 0, 1, 0, v, u) == SPLIT_IDLE);
+    assert(split_plan(&s, 1, 0, 0, v, u) == SPLIT_IDLE);
+    assert(split_plan(&s, 1, 1, 0, v, u) == SPLIT_PAINT);
+    split_painted(&s, v, u);
+    assert(split_plan(&s, 1, 1, 0, v, u) == SPLIT_IDLE);
+    strcpy(v[2], "709");
+    assert(split_plan(&s, 1, 1, 0, v, u) == SPLIT_PAINT);
+    split_painted(&s, v, u);
+    /* Video: push right, use the stock selector, return left, then switch off. */
+    assert(split_plan(&s, 1, 1, 1, v, u) == SPLIT_RESTORE);
+    s.painted = 0;
+    for (i = 0; i < 12; ++i) assert(split_plan(&s, 1, 1, 1, v, u) == SPLIT_IDLE);
+    assert(split_plan(&s, 1, 1, 0, v, u) == SPLIT_PAINT);
+    split_painted(&s, v, u);
+    assert(split_plan(&s, 0, 1, 0, v, u) == SPLIT_RESTORE);
+    s.painted = 0;
+    assert(split_plan(&s, 0, 1, 1, v, u) == SPLIT_IDLE);
+    assert(split_plan(&s, 1, 1, 0, v, u) == SPLIT_PAINT);
+    split_painted(&s, v, u);
+    for (i = 0; i < 3; ++i) assert(split_plan(&s, 1, 1, 0, v, u) == SPLIT_IDLE);
+    assert(split_plan(&s, 1, 1, 0, v, u) == SPLIT_PAINT);
+    split_painted(&s, v, u);
+    assert(split_plan(&s, 0, 0, 0, v, u) == SPLIT_IDLE);
+    assert(split_plan(&s, 0, 1, 0, v, u) == SPLIT_RESTORE);
+    puts("[PASS] test_split_handoff");
+}
+
 static void test_math(void)
 {
     char buf[64];
@@ -1841,6 +1876,7 @@ int main(void)
     test_telemetry_ui_and_bar();
     test_autoprobe_and_utf16();
     test_v7_topbar_menu_and_split();
+    test_split_handoff();
     test_hmi_profile_i18n_and_pid_templates();
     test_bosch_mevd17_and_vendor_isolation();
     test_b1203_b105_and_cds_decode();

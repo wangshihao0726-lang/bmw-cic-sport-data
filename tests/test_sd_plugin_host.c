@@ -680,9 +680,11 @@ int main(int argc, char **argv)
     assert(strcmp(buf, "顶栏显示      关闭 >") == 0);
 
     /* 切换右侧分屏开关并验证 split_bar.cfg 持久化 */
+    assert(sdata_native_host_take_selector() == 0);
     snprintf(split_path, sizeof(split_path), "%s/split_bar.cfg", argv[2]);
     ops->on_action(SD_ACT_TOGGLE_SPLIT);
     assert(read_first_byte(split_path) == '0');
+    assert(sdata_native_host_take_selector() == 0);
     sdata_native_get_published(top_slot, sizeof(top_slot), &split_en, col1, col2);
     assert(split_en == 0);
     get_model(SD_MODEL_BTN_SPLIT, buf, sizeof(buf));
@@ -690,6 +692,8 @@ int main(int argc, char **argv)
 
     ops->on_action(SD_ACT_TOGGLE_SPLIT);
     assert(read_first_byte(split_path) == '1');
+    assert(sdata_native_host_take_selector() == 1);
+    assert(sdata_native_host_take_selector() == 0);
     sdata_native_get_published(top_slot, sizeof(top_slot), &split_en, col1, col2);
     assert(split_en == 1);
 

@@ -112,6 +112,7 @@ All 5 live numbers are ready to go!
 - **Warmup State, Live Speed & Session Peaks**: Pure-software warmup state (`Cold` / `Warming` / `Warm`), live vehicle speed, and session peak tracking (preserved across transient drops).
 - **Status Bar (Top Slot)**: Pick **1 of 6** options (Off / Coolant / Oil / RPM / Voltage / Fuel) to display right next to the clock, flicker-free.
 - **Right Splitscreen**: Turn it ON, then select **Splitscreen content → Sport Data** (dynamic title) on the right side of the screen so you can watch temperatures while navigating.
+  - **Unreleased build, pending in-car testing.** Switching from OFF to ON requests the stock content chooser once. Select **Sport Data**. Moving focus right temporarily returns control to iDrive. Switching OFF restores the trip display without closing the CIC pane. This build requires one of the four built-in splitscreen layouts.
 - **Language / 界面语言 / 介面語言**: One-click cycle between **简体中文**, **English**, and **繁體中文** (saved automatically).
 - **CarPlay**: Fully compatible — when CarPlay is active, this plugin politely steps aside from the top bar.
 
