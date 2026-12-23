@@ -724,7 +724,9 @@ README_INSTALL = """BMW CIC Sport Data - Universal Installer / 通用内建安�
   * Main Sport Data page works safely on ALL CIC firmware versions.
   * Status-bar clock slot & Splitscreen auto-match hmi_profile.ini (built-in: B0909/CIC.C0D, B1009/K10234C, B1203 Build 72 & Build 105).
     On unknown firmware, they automatically downgrade safely (zero crash / zero bootloop).
-  * To enable status-bar & splitscreen on another firmware, dump HmiMain using the
+  * v1.1.1: Right focus yields to iDrive. OFF requests a stock trip redraw. Manual ON requests the chooser. In-car verification pending.
+    The overlay requires one of the four built-in layouts. Other builds retain the stock split pane.
+  * To prepare a status-bar profile for another firmware, dump HmiMain using the
     read-only dumper USB and run tools/gen_hmi_profile.py -> place hmi_profile.ini in SDATA/.
   * OPTIONAL_HMI_PROFILES/ contains reference firmware profiles (B0909, B1009, B1203 Build 72 & Build 105 are already built in).
 - Upgrade behavior:
@@ -750,7 +752,9 @@ Install steps:
   * 主页面「车辆信息 -> Sport Data」在所有 CIC 固件版本安全通用。
   * 顶部时间旁框与右侧分屏通过 11 符号指纹动态匹配 hmi_profile.ini（内置实车已验 B0909/CIC.C0D、B1009/K10234C、B1203 Build 72 与 Build 105）。
     未知固件自动静默降级关闭顶栏/分屏，保证主页面 100% 零崩溃可用。
-  * 如需在其它固件开启顶栏与分屏，用只读提取盘导出 HmiMain（或 fs0.img）并运行 tools/gen_hmi_profile.py，
+  * v1.1.1 右推时交还 iDrive 控制，关闭时请求恢复旅程电脑，手动开启时请求打开原厂选择菜单。改动待实车验证。
+    仅支持四种内置分屏布局，其他固件保留原厂分屏。
+  * 如需在其他固件适配顶栏，用只读提取盘导出 HmiMain（或 fs0.img）并运行 tools/gen_hmi_profile.py，
     将生成的 hmi_profile.ini 放入 SDATA/ 目录即可。
   * OPTIONAL_HMI_PROFILES/ 存放参考固件 Profile（B0909、B1009、B1203 Build 72 与 Build 105 已内置，一般无需手动复制）。
 - 升级说明：

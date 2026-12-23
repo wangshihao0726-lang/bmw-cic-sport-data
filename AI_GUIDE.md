@@ -14,7 +14,7 @@
 Native, strictly read-only live telemetry plugin for **BMW CIC HIGH** head units (**SH-4 little-endian, QNX 6.3.2**). Displays 5 metrics (**Coolant Temp °C, Oil Temp °C, RPM, Battery Voltage V, Remaining Fuel L + OEM `vehicle.tankrange` km**) in:
 - Main RHMI page (`Vehicle Information → Sport Data`, works across **all CIC firmware C08–C1A**)
 - Status bar clock-adjacent slot (6-way selector: Off/WT/OIL/RPM/VOLT/FUEL, flicker-free)
-- Right splitscreen (`cmdId=12` renamed to `Sport Data` when enabled)
+- Right splitscreen (`cmdId=12` renamed to `Sport Data` when enabled). v1.1.1 gates the overlay on the four checked layouts in `split_layout()`. A custom INI alone cannot enable it. Test right focus, OFF redraw and manual ON selection in the car.
 
 ### Production Two-Layer Architecture (Default Install Path)
 
@@ -157,7 +157,7 @@ HmiMain (SH-4 QNX 6.3.2)
 
 | Log Token | Meaning & Next Action |
 |---|---|
-| `native: HMI profile matched: <name>` | All 11 symbols + vtable slots matched; bar/splitscreen active. |
+| `native: HMI profile matched: <name>` | Profile matched. Check the split focus and layout logs separately. |
 | `native: no matching HMI profile` / `NO_PROFILE` | Unknown firmware or bad `hmi_profile.ini`; safe downgrade active (main page works). Generate profile with `gen_hmi_profile.py`. |
 | `native: GUARD_TRIPPED` | 2 consecutive boots failed to pass the 65s post-update stability window. Safe mode active; investigate crash before deleting `native_try.lock`. |
 | `native: boot-guard cleared (65s stable...)` | Healthy native boot completed and lock removed. |

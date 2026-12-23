@@ -1,6 +1,6 @@
 # Changelog / 更新日志
 
-## Unreleased / 未发布
+## v1.1.1 (2026-12-23) — Splitscreen focus and trip display / 分屏焦点与旅程电脑恢复
 
 - 分屏修复待实车验证。右推或选择内容时暂停写入遥测，关闭插件分屏时请求原厂旅程电脑重绘五行数据。手动从关闭切到开启时请求打开原厂选择菜单。仅四个已核对的内置固件布局启用此功能，其他布局保留原厂分屏。
 - The splitscreen fix awaits in-car testing. Telemetry yields to iDrive while the right pane or chooser has focus. Switching the overlay off requests a redraw of all five trip rows. Manually switching it back on requests the stock chooser. Only the four checked built-in firmware layouts enable the overlay. Other layouts keep the stock panel.

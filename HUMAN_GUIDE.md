@@ -112,7 +112,7 @@ All 5 live numbers are ready to go!
 - **Warmup State, Live Speed & Session Peaks**: Pure-software warmup state (`Cold` / `Warming` / `Warm`), live vehicle speed, and session peak tracking (preserved across transient drops).
 - **Status Bar (Top Slot)**: Pick **1 of 6** options (Off / Coolant / Oil / RPM / Voltage / Fuel) to display right next to the clock, flicker-free.
 - **Right Splitscreen**: Turn it ON, then select **Splitscreen content → Sport Data** (dynamic title) on the right side of the screen so you can watch temperatures while navigating.
-  - **Unreleased build, pending in-car testing.** Switching from OFF to ON requests the stock content chooser once. Select **Sport Data**. Moving focus right temporarily returns control to iDrive. Switching OFF restores the trip display without closing the CIC pane. This build requires one of the four built-in splitscreen layouts.
+  - **v1.1.1, pending in-car testing.** Switching from OFF to ON requests the stock content chooser once. Select **Sport Data**. Moving focus right temporarily returns control to iDrive. Switching OFF restores the trip display without closing the CIC pane. This build requires one of the four built-in splitscreen layouts.
 - **Language / 界面语言 / 介面語言**: One-click cycle between **简体中文**, **English**, and **繁體中文** (saved automatically).
 - **CarPlay**: Fully compatible — when CarPlay is active, this plugin politely steps aside from the top bar.
 
@@ -121,7 +121,7 @@ All 5 live numbers are ready to go!
 ## 5. Missing the Status Bar / Splitscreen on Your Firmware?
 
 Don't worry — **that's the safety guard protecting you!**  
-Right now, **B0909 (`CIC.C0D`)**, **B1009 (`K10234C`)**, and **late `CIC.C1A` (`B1203 Build 72 / Build 105`)** have status-bar and splitscreen profiles built in. On other firmware builds (e.g., C08 / C0A / C13 / C16), the **main page still works 100%**, and the two extra UI hooks stay safely off until you generate a matching profile:
+Right now, **B0909 (`CIC.C0D`)**, **B1009 (`K10234C`)**, and **late `CIC.C1A` (`B1203 Build 72 / Build 105`)** have status-bar and splitscreen profiles built in. On other firmware builds (e.g., C08 / C0A / C13 / C16), the **main page still works 100%**, and a matching profile can enable the status bar. The split pane keeps its stock behavior until the new layout is supported in code. To generate a profile, follow these steps.
 
 1. Download **`BMW-CIC-Dump-HmiMain-USB.zip`** from Releases and unzip it to a FAT32 USB drive with **at least 200 MB free**.
 2. Plug it into the **glovebox USB port** and wait until the LED stops blinking:

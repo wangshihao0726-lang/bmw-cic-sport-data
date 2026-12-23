@@ -22,7 +22,7 @@
   - **65-Second Post-Update Boot-Guard Fuse** (`native_try.lock`): Clears only after at least one native update has run and remained stable for 65s (130 ticks, crossing a minute rollover); if an experimental profile ever crashes during boot, the next boot automatically reverts to safe mode.
 - **Live Telemetry (5 Focused Metrics) + Warmup / Live Speed / Peaks**: Coolant Temp (`°C`), Oil Temp (`°C`), Engine RPM, Battery Voltage (`V`), Remaining Fuel (`L`) + OEM `vehicle.tankrange` (`km`), plus pure-software warmup state (`Cold` / `Warming` / `Warm`), E/F-series live vehicle speed (`22 F4 0D` / `CCarSpeed2`), session peak tracking (preserved across transient drops), and dynamic right-splitscreen title.
 - **Flicker-Free Status Bar Slot**: Per-instance cloned `CGfxLabel` vtable hook prevents BMW's stock `setTime` from clearing the slot every minute (configurable 6-in-1 selector: Off / Coolant / Oil / RPM / Voltage / Fuel).
-- **Right Splitscreen Integration**: Renames the splitscreen trip-computer entry (`cmdId=12`) to `Sport Data` when enabled, with numeric-left / label-right layout so zero truncation (`...`) occurs.
+- **Right Splitscreen Integration**: In **v1.1.1**, moving focus right hands control to iDrive. Switching the overlay off requests a trip display refresh. Manually switching it back on opens the chooser on supported builds. In-car verification is pending. The plugin renames the splitscreen trip-computer entry (`cmdId=12`) to `Sport Data` when enabled, with numeric-left / label-right layout so zero truncation (`...`) occurs.
 - **Multilingual UI**: Cycle between **简体中文**, **English**, and **繁體中文** directly from the main page (persists to `/mnt/hbdebug/sdata/lang.cfg`).
 - **CarPlay / Android Auto Coexistence**: Uses a 3-letter `Plugins/SDP/` directory and connector `<id>0</id>` (matching `wdijahah/bmw-cic-mmi` `CPL`/`AAP` across C0D–C1A) with zero XML ID, symbol, or HMI hook overlap; keeps the status bar and splitscreen visible during CarPlay background audio (tracks `/dev/shmem/cpl.route` in diagnostics and honors manual `nobar.off`/`nosplit.off`); never touches `CPL`/`AAP` files on install/uninstall.
 
@@ -101,7 +101,7 @@ To remove completely, extract `BMW-CIC-SportData-Uninstall.zip` to a FAT32 USB r
 
 ## Adding Support for Any Other CIC Firmware
 
-Enable the status-bar slot and right splitscreen on your exact `HmiMain` build in 3 steps:
+To generate a status-bar profile for your `HmiMain` build, follow these steps. The v1.1.1 splitscreen overlay also requires a verified layout in the core library.
 
 1. Build the strictly read-only dumper USB: `python3 tools/make_dump_hmimain_usb.py` → extract `out/BMW-CIC-Dump-HmiMain-USB.zip` to a FAT32 USB drive (keep **>= 200 MB** free), and plug into the glovebox USB port.
    - **Wait until the USB LED stops blinking**: direct `HmiMain` copy takes **~15–30 seconds**, while early CIC builds (IFS2 layout) automatically fall back to dumping the 128 MB `fs0.img` (**~60–120 seconds** — do not unplug early!). Confirm `DONE` contains `OK` on a PC.
