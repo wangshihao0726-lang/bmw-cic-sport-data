@@ -25,6 +25,7 @@
 
 typedef struct sd_core_test_cfg {
     uint16_t    tcp_port;
+    uint16_t    hsfz_port;
     const char *data_dir;
     int         use_qnx_channel;
     uint32_t    poll_interval_ms;
@@ -286,6 +287,131 @@ static void test_hmi_profile_p1_4_p1_5(const char *tmpdir)
  * ============================================================================ */
 static void test_shim_p0_p1_regressions(const char *tmpdir);
 
+static void test_f18_cds_hsfz_mode(uint16_t hsfz_port, const char *tmpdir)
+{
+    sd_core_test_cfg_t tcfg;
+    sd_host_ops_t host;
+    const sd_core_ops_t *ops;
+    sdata_native_cds_sample_t cds;
+    char buf[128], top_slot[24], col1[5][32], col2[5][16], snap_path[256];
+    int split_en = 0;
+    int i, ok = 0;
+
+    memset(&tcfg, 0, sizeof(tcfg));
+    tcfg.tcp_port = 1u; /* 无 MOIP 服务 */
+    tcfg.hsfz_port = hsfz_port;
+    tcfg.data_dir = tmpdir;
+    tcfg.use_qnx_channel = 0;
+    tcfg.poll_interval_ms = 80u;
+    tcfg.timeout_ms = 5000u;
+    sd_core_set_test_cfg(&tcfg);
+
+    memset(&host, 0, sizeof(host));
+    host.abi_version = SD_CORE_ABI_VERSION;
+    host.update_text_utf8 = &mock_update_utf8;
+    host.log_line = &mock_log_line;
+    host.trigger_event = &mock_trigger_event;
+
+    ops = sd_core_bind(&host);
+    assert(ops != NULL);
+
+    memset(&cds, 0, sizeof(cds));
+    cds.wt_valid = 1;    cds.wt_c = 86;
+    cds.oil_valid = 1;   cds.oil_c = 93;
+    cds.rpm_valid = 1;   cds.rpm = 780;
+    cds.fuel_valid = 1;  cds.fuel_01l = 420;
+    cds.range_valid = 1; cds.range_km = 456;
+    cds.spd_valid = 1;   cds.spd_kmh = 64;
+    sdata_native_host_inject_cds(&cds);
+
+    for (i = 0; i < 60; ++i) {
+        char vbuf[128], fbuf[128];
+        get_model(SD_MODEL_LINE_VOLT, vbuf, sizeof(vbuf));
+        get_model(SD_MODEL_LINE_FUEL, fbuf, sizeof(fbuf));
+        if (strstr(vbuf, "14.5 V") != NULL && strstr(vbuf, "64 km/h") != NULL &&
+            strstr(fbuf, "42.0 L") != NULL && strstr(fbuf, "456 km") != NULL) {
+            ok = 1;
+            break;
+        }
+        usleep(100000);
+    }
+    assert(ok == 1);
+    get_model(SD_MODEL_LINE_WT, buf, sizeof(buf));
+    assert(strcmp(buf, "冷却水温      86 \xc2\xb0" "C  [就绪]") == 0);
+    get_model(SD_MODEL_LINE_OIL, buf, sizeof(buf));
+    assert(strcmp(buf, "机油温度      93 \xc2\xb0" "C") == 0);
+    get_model(SD_MODEL_LINE_RPM, buf, sizeof(buf));
+    assert(strcmp(buf, "引擎转速      780 rpm") == 0);
+    get_model(SD_MODEL_LINE_VOLT, buf, sizeof(buf));
+    assert(strcmp(buf, "电瓶电压      14.5 V  |  64 km/h") == 0);
+    get_model(SD_MODEL_LINE_FUEL, buf, sizeof(buf));
+    assert(strcmp(buf, "剩余油量      42.0 L  (456 km)") == 0);
+
+    {
+        char split_title[48];
+        sdata_native_get_published(top_slot, sizeof(top_slot), &split_en, col1, col2);
+        sdata_native_get_published_split_title(split_title, sizeof(split_title));
+        assert(strcmp(split_title, "运动数据 \xc2\xb7 就绪") == 0);
+    }
+    assert(strcmp(top_slot, "86\xc2\xb0" "C") == 0);
+    assert(split_en == 1);
+    assert(strcmp(col1[3], "14.5") == 0 && strcmp(col1[4], "42.0") == 0);
+
+    /* 确保未向不存在的 snap_path 写入错误 */
+    snprintf(snap_path, sizeof(snap_path), "%s/sdata.log", tmpdir);
+    assert(access(snap_path, 0) == 0);
+
+    ops->destroy();
+    printf("[PASS] test_f18_cds_hsfz_mode\n");
+}
+
+static void test_to_cap_mode(uint16_t moip_port, const char *tmpdir)
+{
+    sd_core_test_cfg_t tcfg;
+    sd_host_ops_t host;
+    const sd_core_ops_t *ops;
+    char hits_path[256];
+    int i, found_suppressed = 0;
+
+    memset(&tcfg, 0, sizeof(tcfg));
+    tcfg.tcp_port = moip_port;
+    tcfg.hsfz_port = 0u;
+    tcfg.data_dir = tmpdir;
+    tcfg.use_qnx_channel = 0;
+    tcfg.poll_interval_ms = 50u;
+    tcfg.timeout_ms = 1000u;
+    sd_core_set_test_cfg(&tcfg);
+
+    memset(&host, 0, sizeof(host));
+    host.abi_version = SD_CORE_ABI_VERSION;
+    host.update_text_utf8 = &mock_update_utf8;
+    host.log_line = &mock_log_line;
+    host.trigger_event = &mock_trigger_event;
+
+    ops = sd_core_bind(&host);
+    assert(ops != NULL);
+
+    snprintf(hits_path, sizeof(hits_path), "%s/probe_hits.txt", tmpdir);
+    for (i = 0; i < 120; ++i) {
+        FILE *fp = fopen(hits_path, "rb");
+        if (fp) {
+            char line[256];
+            while (fgets(line, sizeof(line), fp)) {
+                if (strstr(line, "TO_SUPPRESSED") != NULL) {
+                    found_suppressed = 1;
+                    break;
+                }
+            }
+            fclose(fp);
+            if (found_suppressed) break;
+        }
+        usleep(500000);
+    }
+    ops->destroy();
+    assert(found_suppressed == 1);
+    printf("[PASS] test_to_cap_mode\n");
+}
+
 int main(int argc, char **argv)
 {
     sd_core_test_cfg_t tcfg;
@@ -295,6 +421,15 @@ int main(int argc, char **argv)
     char top_slot[24], col1[5][32], col2[5][16];
     int split_en = 0;
     int i, got_live = 0;
+
+    if (argc >= 4 && strcmp(argv[1], "--f18") == 0) {
+        test_f18_cds_hsfz_mode((uint16_t)atoi(argv[2]), argv[3]);
+        return 0;
+    }
+    if (argc >= 4 && strcmp(argv[1], "--to-cap") == 0) {
+        test_to_cap_mode((uint16_t)atoi(argv[2]), argv[3]);
+        return 0;
+    }
 
     if (argc < 3) {
         fprintf(stderr, "usage: %s <port> <tmpdir>\n", argv[0]);
@@ -328,7 +463,7 @@ int main(int argc, char **argv)
     /* 等待 B0909 仿真完成握手 + 4 ECU 探测 + 多轮自动锁存 */
     for (i = 0; i < 80; ++i) {
         get_model(SD_MODEL_LINE_WT, buf, sizeof(buf));
-        if (strcmp(buf, "冷却水温      92 \xc2\xb0" "C") == 0) {
+        if (strcmp(buf, "冷却水温      92 \xc2\xb0" "C  [就绪]") == 0) {
             got_live = 1;
             break;
         }
@@ -338,7 +473,7 @@ int main(int argc, char **argv)
 
     get_model(SD_MODEL_LINE_WT, buf, sizeof(buf));
     printf("  LINE_0 (WT):    %s\n", buf);
-    assert(strcmp(buf, "冷却水温      92 \xc2\xb0" "C") == 0);
+    assert(strcmp(buf, "冷却水温      92 \xc2\xb0" "C  [就绪]") == 0);
 
     get_model(SD_MODEL_LINE_OIL, buf, sizeof(buf));
     printf("  LINE_1 (OIL):   %s\n", buf);
@@ -372,8 +507,13 @@ int main(int argc, char **argv)
         fclose(fp);
     }
 
-    /* 校验默认顶栏（冷却水温）与分屏 5 行数据已发布 */
-    sdata_native_get_published(top_slot, sizeof(top_slot), &split_en, col1, col2);
+    /* 校验默认顶栏（冷却水温）、分屏标题与分屏 5 行数据已发布 */
+    {
+        char split_title[48];
+        sdata_native_get_published(top_slot, sizeof(top_slot), &split_en, col1, col2);
+        sdata_native_get_published_split_title(split_title, sizeof(split_title));
+        assert(strcmp(split_title, "运动数据 \xc2\xb7 就绪") == 0);
+    }
     assert(strcmp(top_slot, "92\xc2\xb0" "C") == 0);
     assert(split_en == 1);
     assert(strcmp(col1[0], "92") == 0 && strcmp(col2[0], "\xc2\xb0" "C 水温") == 0);
@@ -437,7 +577,7 @@ int main(int argc, char **argv)
     printf("  LINE_4 (RHMI):  %s\n", buf);
     assert(strcmp(buf, "剩余油量      14.8 L  (185 km)") == 0);
 
-    /* 中英双语切换闭环测试与 lang.cfg 持久化 */
+    /* 简/英/繁三语循环切换闭环测试与 lang.cfg 持久化 */
     {
         char lang_path[256];
         snprintf(lang_path, sizeof(lang_path), "%s/lang.cfg", argv[2]);
@@ -447,21 +587,98 @@ int main(int argc, char **argv)
         ops->on_action(SD_ACT_TOGGLE_LANG);
         assert(read_first_byte(lang_path) == 'e');
         get_model(SD_MODEL_LINE_WT, buf, sizeof(buf));
-        assert(strcmp(buf, "Coolant Temp  92 \xc2\xb0" "C") == 0);
+        assert(strcmp(buf, "Coolant Temp  92 \xc2\xb0" "C  [Ready]") == 0);
         get_model(SD_MODEL_BTN_LANG, buf, sizeof(buf));
         assert(strcmp(buf, "Language      English >") == 0);
         get_model(SD_MODEL_OPT_HINT, buf, sizeof(buf));
         assert(strstr(buf, "clock") != NULL);
-        sdata_native_get_published(top_slot, sizeof(top_slot), &split_en, col1, col2);
+        {
+            char split_title[48];
+            sdata_native_get_published(top_slot, sizeof(top_slot), &split_en, col1, col2);
+            sdata_native_get_published_split_title(split_title, sizeof(split_title));
+            assert(strcmp(split_title, "Sport Data \xc2\xb7 Ready") == 0);
+        }
         assert(strcmp(col2[0], "\xc2\xb0" "C WT") == 0);
 
+        /* 第 2 次切换 -> 繁體中文 */
+        ops->on_action(SD_ACT_TOGGLE_LANG);
+        assert(read_first_byte(lang_path) == 't');
+        get_model(SD_MODEL_LINE_WT, buf, sizeof(buf));
+        assert(strcmp(buf, "冷卻水溫      92 \xc2\xb0" "C  [就緒]") == 0);
+        get_model(SD_MODEL_BTN_LANG, buf, sizeof(buf));
+        assert(strcmp(buf, "介面語言      繁體中文 >") == 0);
+        get_model(SD_MODEL_OPT_HINT, buf, sizeof(buf));
+        assert(strstr(buf, "頂部時間旁") != NULL);
+        {
+            char split_title[48];
+            sdata_native_get_published(top_slot, sizeof(top_slot), &split_en, col1, col2);
+            sdata_native_get_published_split_title(split_title, sizeof(split_title));
+            assert(strcmp(split_title, "運動數據 \xc2\xb7 就緒") == 0);
+        }
+        assert(strcmp(col2[0], "\xc2\xb0" "C 水溫") == 0);
+
+        /* 第 3 次切换 -> 回到简体中文 */
         ops->on_action(SD_ACT_TOGGLE_LANG);
         assert(read_first_byte(lang_path) == 'z');
         get_model(SD_MODEL_BTN_LANG, buf, sizeof(buf));
         assert(strcmp(buf, "界面语言      简体中文 >") == 0);
     }
 
+    /* MOIP 优先保护 + CDS 车速回退与行程峰值记录验证 */
+    {
+        sdata_native_cds_sample_t cds;
+        memset(&cds, 0, sizeof(cds));
+        cds.wt_valid = 1;    cds.wt_c = 70;
+        cds.fuel_valid = 1;  cds.fuel_01l = 380;
+        cds.range_valid = 1; cds.range_km = 500;
+        cds.spd_valid = 1;   cds.spd_kmh = 88;
+        sdata_native_host_inject_cds(&cds);
+        usleep(450000);
+        get_model(SD_MODEL_LINE_WT, buf, sizeof(buf));
+        assert(strcmp(buf, "冷却水温      92 \xc2\xb0" "C  [就绪]") == 0);
+        get_model(SD_MODEL_LINE_FUEL, buf, sizeof(buf));
+        assert(strstr(buf, "14.8 L") != NULL);
+        get_model(SD_MODEL_LINE_VOLT, buf, sizeof(buf));
+        assert(strstr(buf, "|  88 km/h") != NULL);
+
+        cds.spd_kmh = 30;
+        sdata_native_host_inject_cds(&cds);
+        usleep(450000);
+        get_model(SD_MODEL_LINE_VOLT, buf, sizeof(buf));
+        assert(strstr(buf, "|  30 km/h (峰 88)") != NULL);
+    }
+
     ops->destroy();
+
+    /* 预置 lang.cfg="zh-TW\n" 时重启应直接识别为繁體中文（且不影响后续普通 "zh\n"） */
+    {
+        char lang_path[256];
+        FILE *fp;
+        snprintf(lang_path, sizeof(lang_path), "%s/lang.cfg", argv[2]);
+        fp = fopen(lang_path, "wb");
+        assert(fp != NULL);
+        fputs("zh-TW\n", fp);
+        fclose(fp);
+
+        ops = sd_core_bind(&host);
+        assert(ops != NULL);
+        ops->on_action(SD_ACT_OPEN_TOP_MENU);
+        get_model(SD_MODEL_OPT_HINT, buf, sizeof(buf));
+        assert(strstr(buf, "頂部時間旁") != NULL);
+        ops->destroy();
+
+        fp = fopen(lang_path, "wb");
+        assert(fp != NULL);
+        fputs("zh\n", fp);
+        fclose(fp);
+        ops = sd_core_bind(&host);
+        assert(ops != NULL);
+        ops->on_action(SD_ACT_OPEN_TOP_MENU);
+        get_model(SD_MODEL_OPT_HINT, buf, sizeof(buf));
+        assert(strstr(buf, "顶部时间旁") != NULL);
+        ops->destroy();
+    }
+
     printf("[PASS] test_sd_plugin_host\n");
     return 0;
 }

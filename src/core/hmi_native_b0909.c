@@ -15,7 +15,8 @@
  *   - 开启右侧分屏时把「分屏显示内容」菜单项改名为 "Sport Data"，关闭时按语言还原
  *   - 内置启动防循环重启熔断器 (native_try.lock)：写锁失败即放弃 arm；连续 2 次未完成
  *     首次健康原生更新+65 秒稳定期才熔断（GUARD_TRIPPED），防短通电熄火永久误锁
- *   - CarPlay (/mnt/hbdebug/cpl/route.lock) 活跃或保命文件存在时自动清空顶栏并暂停分屏写入
+ *   - 与 bmw-cic-mmi CarPlay/AA 独立 L1 图层、多媒体状态栏及分屏娱乐详情零交集共存；
+ *     CarPlay 后台音频期间 (/dev/shmem/cpl.route 仍存在) 保留顶栏与分屏，仅尊重 nobar.off/nosplit.off 手动开关
  *   - 静态全局互斥锁在关机时不销毁、二次初始化安全复用；零 libgcc helper、零非 2 次幂整除
  */
 #include "sdata/hmi_native_b0909.h"
@@ -61,6 +62,72 @@ static const char *native_status_to_str(int st)
     case SDATA_NATIVE_IDLE:
     default:                         return "IDLE";
     }
+}
+
+int sdata_native_decode_cds_speed(int spd_valid, uint16_t raw_spd, int32_t *out_kmh)
+{
+    uint32_t kmh;
+    if (!spd_valid || !out_kmh) return 0;
+    kmh = (uint32_t)(raw_spd >> 6);
+    if (kmh > 320u) return 0;
+    *out_kmh = (int32_t)kmh;
+    return 1;
+}
+
+int sdata_native_decode_cds_raw(int temp_valid, uint8_t raw_wt, uint8_t raw_oil,
+                                int rpm_valid, uint16_t raw_rpm,
+                                int fuel_valid, uint8_t raw_tank_l, uint16_t raw_range_km,
+                                sdata_native_cds_sample_t *out)
+{
+    int any = 0;
+    if (!out) return 0;
+    memset(out, 0, sizeof(*out));
+
+    if (temp_valid) {
+        if (raw_wt < 0xfeu) {
+            int32_t v = (int32_t)raw_wt - 48;
+            if (v >= -40 && v <= 150) {
+                out->wt_valid = 1;
+                out->wt_c = v;
+                any = 1;
+            }
+        }
+        if (raw_oil < 0xfeu) {
+            int32_t v = (int32_t)raw_oil - 48;
+            if (v >= -40 && v <= 180) {
+                out->oil_valid = 1;
+                out->oil_c = v;
+                any = 1;
+            }
+        }
+    }
+    if (rpm_valid && raw_rpm < 0xfffeu) {
+        int32_t v = (int32_t)(raw_rpm >> 2);
+        if (v >= 0 && v <= 9000) {
+            out->rpm_valid = 1;
+            out->rpm = v;
+            any = 1;
+        }
+    }
+    if (fuel_valid) {
+        if (raw_tank_l < 0xfeu) {
+            int32_t v = (int32_t)raw_tank_l * 10;
+            if (v >= 0 && v <= 1000) {
+                out->fuel_valid = 1;
+                out->fuel_01l = v;
+                any = 1;
+            }
+        }
+        if (raw_range_km < 0xfffeu) {
+            int32_t v = (int32_t)raw_range_km;
+            if (v >= 0 && v <= 2000) {
+                out->range_valid = 1;
+                out->range_km = v;
+                any = 1;
+            }
+        }
+    }
+    return any;
 }
 
 #if defined(__QNXNTO__) || defined(SDATA_HOST_TEST)
@@ -186,6 +253,11 @@ typedef void      (*bar_trig_b1203_fn)(void *peer_plus_4, int arg0);
 typedef void      (*b1203_bar_init_fn)(void *peer);
 typedef void      (*b1203_bar_upd_fn)(void *peer, uint32_t mask);
 typedef void     *(*comp_getpeer_fn)(void *comp);
+typedef void     *(*comp_getparent_fn)(void *comp);
+typedef int       (*cont_getcount_fn)(void *cont);
+typedef void     *(*cont_getcomp_fn)(void *cont, int idx);
+typedef void     *(*lbl_getcd_fn)(void *lbl);
+typedef void      (*cd_settext_fn)(void *cd, const void *hstr, int notify);
 
 typedef int       (*obj_is_vis_fn)(void *obj);
 typedef void      (*listlock_ctor_fn)(void *lock_buf, void *list);
@@ -209,6 +281,9 @@ typedef int       (*timer_set_fn)(void *hmi_timer, void *owner, void *cb,
                                   uint32_t repeat_ms, uint16_t flags, uint32_t arg);
 typedef void      (*timer_kill_fn)(void *hmi_timer, void *owner, void *cb,
                                    int32_t this_off, int32_t *timer_id, uint32_t flags);
+typedef void     *(*pxy_get_by_inst_fn)(uint8_t inst);
+typedef int       (*pxy_send_get_0_fn)(void *sub_pxy);
+typedef int       (*pxy_send_get_1_fn)(void *sub_pxy, int arg0);
 
 typedef struct sdata_native_state {
     void               *plugin_app;
@@ -233,6 +308,18 @@ typedef struct sdata_native_state {
     uintptr_t           ztv_local_msgr;
     uintptr_t           ztv_chmitimer;
     uintptr_t           ztv_comm_adapter;
+    uintptr_t           ztv_pxy_veh;
+    uintptr_t           ztv_pxy_temp;
+    uintptr_t           ztv_pxy_speed;
+    uintptr_t           ztv_pxy_carspeed;
+    uintptr_t           ztv_pxy_kombi;
+    uintptr_t           ztv_pxy_fuel;
+    uintptr_t           ztv_svc_func_pxy;
+    uintptr_t           ztv_chmicontainer;
+    uintptr_t           ztv_chmilabel;
+    uintptr_t           ztv_chmicontentdata;
+    int                 cds_veh_ready;
+    int                 cds_kombi_ready;
 
     /* 当前已匹配的固件 Profile 与运行时校验后的虚表槽函数指针 */
     sdata_hmi_profile_t prof;
@@ -253,6 +340,7 @@ typedef struct sdata_native_state {
     int                 split_en;
     char                col1[5][32];
     char                col2[5][16];
+    char                split_title_utf8[48];
     uint32_t            pub_seq;
 
     /* 指纹、启动缓冲、熔断器与主线程定时器跨线程状态 */
@@ -295,9 +383,26 @@ typedef struct sdata_native_state {
     int                 split_opt_was_vis;
     int                 split_opt_logged;
     int                 split_opt_miss_logged;
+    char                last_split_title_applied[48];
+    int                 split_title_renamed;
+    int                 split_list_was_vis;
+    int                 split_title_logged;
     uint32_t            last_split_seq;
     uint32_t            split_ticks;
     int                 split_ok_logged;
+
+    /* 原生 CDS/Proxy 遥测快照（受 g_nat_mtx 保护）与主线程状态 */
+    sdata_native_cds_sample_t cds_sample;
+    uint32_t            cds_ticks;
+    uint32_t            cds_notif_ticks;
+    int                 cds_temp_notif_sent;
+    int                 cds_rpm_notif_sent;
+    int                 cds_spd_notif_sent;
+    int                 cds_ok_logged;
+    int                 cds_eng_logged;
+    int                 cds_wait_logged;
+    uint32_t            cds_diag_ticks;
+    int                 cds_diag_logged;
 } sdata_native_state_t;
 
 /* 静态全局互斥锁独立于 g_nat，关机绝不销毁、二次初始化安全复用 */
@@ -505,6 +610,10 @@ static int resolve_and_match_profile(void)
         }
 
         memcpy(&g_nat.prof, &cand, sizeof(g_nat.prof));
+        /* 可选解析分屏标题控件虚表符号（缺失仅静默跳过标题改名） */
+        g_nat.ztv_chmicontainer   = (uintptr_t)dlsym(self, "_ZTV13CHmiContainer");
+        g_nat.ztv_chmilabel       = (uintptr_t)dlsym(self, "_ZTV9CHmiLabel");
+        g_nat.ztv_chmicontentdata = (uintptr_t)dlsym(self, "_ZTV15CHmiContentData");
         g_nat.fp_ok = 1;
         {
             char msg[96];
@@ -553,12 +662,19 @@ static int resolve_and_match_profile(void)
         cand.ztv_comm_adapter == (uint32_t)g_nat.ztv_comm_adapter) {
         matched = 1;
     } else {
-        /* 2) 回退匹配内置 CIC.C1A B1203 Profile */
+        /* 2) 依次回退匹配内置 CIC.C1A / F 系 B1203 Profile (Build 72 -> Build 105) */
         sdata_hmi_profile_load_builtin_b1203(&cand);
         if (sdata_hmi_profile_validate(&cand) &&
             sdata_hmi_profile_matches_syms(&cand, syms11) &&
             cand.ztv_comm_adapter == (uint32_t)g_nat.ztv_comm_adapter) {
             matched = 1;
+        } else {
+            sdata_hmi_profile_load_builtin_b1203_b105(&cand);
+            if (sdata_hmi_profile_validate(&cand) &&
+                sdata_hmi_profile_matches_syms(&cand, syms11) &&
+                cand.ztv_comm_adapter == (uint32_t)g_nat.ztv_comm_adapter) {
+                matched = 1;
+            }
         }
     }
 
@@ -616,12 +732,42 @@ static int resolve_and_match_profile(void)
     }
 
     memcpy(&g_nat.prof, &cand, sizeof(g_nat.prof));
+    /* 可选解析原生 CPxyVehicle / CPxyKombiInterface 虚表符号（失败仅静默关闭 CDS，不影响顶栏与分屏） */
+    g_nat.ztv_pxy_veh      = (uintptr_t)dlsym(self, "_ZTV11CPxyVehicle");
+    g_nat.ztv_pxy_temp     = (uintptr_t)dlsym(self, "_ZTVN11CPxyVehicle18CEngineTemperatureE");
+    g_nat.ztv_pxy_speed    = (uintptr_t)dlsym(self, "_ZTVN11CPxyVehicle12CEngineSpeedE");
+    g_nat.ztv_pxy_carspeed = (uintptr_t)dlsym(self, "_ZTVN11CPxyVehicle10CCarSpeed2E");
+    g_nat.ztv_pxy_kombi    = (uintptr_t)dlsym(self, "_ZTV18CPxyKombiInterface");
+    g_nat.ztv_pxy_fuel     = (uintptr_t)dlsym(self, "_ZTVN18CPxyKombiInterface16CRangeTankStatusE");
+    g_nat.ztv_svc_func_pxy = (uintptr_t)dlsym(self, "_ZTV17CSvcFunctionProxy");
+    g_nat.ztv_chmicontainer   = (uintptr_t)dlsym(self, "_ZTV13CHmiContainer");
+    g_nat.ztv_chmilabel       = (uintptr_t)dlsym(self, "_ZTV9CHmiLabel");
+    g_nat.ztv_chmicontentdata = (uintptr_t)dlsym(self, "_ZTV15CHmiContentData");
+    g_nat.cds_veh_ready = (g_nat.prof.fn_pxy_veh_get != 0u &&
+                           g_nat.prof.fn_engtemp_get != 0u &&
+                           g_nat.prof.fn_engspeed_get != 0u &&
+                           g_nat.prof.off_pxy_engtemp != 0u &&
+                           g_nat.prof.off_pxy_engspeed != 0u &&
+                           g_nat.ztv_pxy_veh != 0u &&
+                           g_nat.ztv_pxy_temp != 0u &&
+                           g_nat.ztv_pxy_speed != 0u) ? 1 : 0;
+    g_nat.cds_kombi_ready = (g_nat.prof.fn_pxy_kombi_get != 0u &&
+                             g_nat.prof.fn_fuel_get != 0u &&
+                             g_nat.prof.off_pxy_fuel != 0u &&
+                             g_nat.ztv_pxy_kombi != 0u &&
+                             g_nat.ztv_pxy_fuel != 0u) ? 1 : 0;
     g_nat.fp_ok = 1;
     {
-        char msg[96];
+        char msg[128];
         msg[0] = '\0';
         sdata_str_append(msg, sizeof(msg), "native: HMI profile matched (B1203): ");
         sdata_str_append(msg, sizeof(msg), g_nat.prof.name);
+        if (g_nat.cds_veh_ready || g_nat.cds_kombi_ready) {
+            sdata_str_append(msg, sizeof(msg), " cds=");
+            sdata_append_u32(msg, sizeof(msg), (uint32_t)g_nat.cds_veh_ready);
+            sdata_str_append(msg, sizeof(msg), "/");
+            sdata_append_u32(msg, sizeof(msg), (uint32_t)g_nat.cds_kombi_ready);
+        }
         nat_log(msg);
     }
     return 1;
@@ -1186,16 +1332,365 @@ static void *find_controller_ro(const char *name)
     return ctrl;
 }
 
+/* 安全触发 CSvcFunctionProxy::sendNotification (vptr[13] = _ZTV 索引 15)，无监听者时自动退回不挂回调 */
+static int b1203_try_send_notification(void *sub_pxy)
+{
+    void **vt;
+    void *fn_notif;
+
+    if (!is_valid_hmi_ptr(sub_pxy)) return -1;
+    vt = *(void ***)sub_pxy;
+    if (!is_valid_hmi_ptr(vt)) return -1;
+    fn_notif = vt[13];
+    if (!is_valid_code_ptr(fn_notif)) return -1;
+    if (g_nat.ztv_svc_func_pxy != 0u) {
+        void **base_vt = (void **)(g_nat.ztv_svc_func_pxy + 8u);
+        if (fn_notif != base_vt[13]) return -1;
+    }
+    return ((pxy_send_get_0_fn)fn_notif)(sub_pxy);
+}
+
+/* 安全改写原生 CHmiLabel 文本（经过 CHmiLabel 与 CHmiContentData 严格虚表校验） */
+static int set_hmi_label_utf8(void *lbl, const char *utf8)
+{
+    void **lvt;
+    void *fn_get_cd;
+    void *cd = (void *)0;
+    void **cd_vt;
+    void *fn_set_txt;
+    void *hs = (void *)0;
+    int is_b1203 = (g_nat.prof.hmi_arch == SDATA_HMI_ARCH_B1203) ? 1 : 0;
+
+    if (!utf8 || !g_nat.ztv_chmilabel || !g_nat.ztv_chmicontentdata) return 0;
+    if (!is_valid_hmi_ptr(lbl) || *(void ***)lbl != (void **)(g_nat.ztv_chmilabel + 8u)) return 0;
+    lvt = *(void ***)lbl;
+    if (!is_valid_hmi_ptr(lvt)) return 0;
+
+    fn_get_cd = lvt[is_b1203 ? 60u : 59u];
+    if (!is_valid_code_ptr(fn_get_cd)) return 0;
+    cd = ((lbl_getcd_fn)fn_get_cd)(lbl);
+    if (!is_b1203 && !is_valid_hmi_ptr(cd)) {
+        void *fn_emb = lvt[55u];
+        if (is_valid_code_ptr(fn_emb)) {
+            cd = ((lbl_getcd_fn)fn_emb)(lbl);
+        }
+    }
+    if (!is_valid_hmi_ptr(cd) || *(void ***)cd != (void **)(g_nat.ztv_chmicontentdata + 8u)) return 0;
+    cd_vt = *(void ***)cd;
+    if (!is_valid_hmi_ptr(cd_vt)) return 0;
+    fn_set_txt = cd_vt[3u];
+    if (!is_valid_code_ptr(fn_set_txt)) return 0;
+
+    hmistr_from_utf8(&hs, utf8);
+    ((cd_settext_fn)fn_set_txt)(cd, &hs, 1);
+    hmistr_dtor(&hs);
+    return 1;
+}
+
+/* 沿 split_list 父容器（最多两层）查找右侧分屏顶部标题 CHmiLabel* */
+static void *find_split_title_label(void *split_list, int *out_children, int *out_labels)
+{
+    int is_b1203 = (g_nat.prof.hmi_arch == SDATA_HMI_ARCH_B1203) ? 1 : 0;
+    uint32_t s_parent = is_b1203 ? 8u  : 7u;
+    uint32_t s_getcmp = is_b1203 ? 58u : 57u;
+    uint32_t s_cnt    = is_b1203 ? 62u : 61u;
+    void *cur = split_list;
+    int depth;
+
+    if (out_children) *out_children = 0;
+    if (out_labels)   *out_labels = 0;
+    if (!g_nat.ztv_chmicontainer || !g_nat.ztv_chmilabel || !g_nat.ztv_chmicontentdata) {
+        return (void *)0;
+    }
+
+    for (depth = 0; depth < 2; ++depth) {
+        void **cvt;
+        void *fn_parent;
+        void *cont;
+        void **cont_vt;
+        void *fn_cnt;
+        void *fn_get;
+        int cnt, max_n, idx;
+        int lbl_cnt = 0;
+        void *first_lbl = (void *)0;
+
+        if (!is_valid_hmi_ptr(cur)) break;
+        cvt = *(void ***)cur;
+        if (!is_valid_hmi_ptr(cvt)) break;
+        fn_parent = cvt[s_parent];
+        if (!is_valid_code_ptr(fn_parent)) break;
+        cont = ((comp_getparent_fn)fn_parent)(cur);
+        if (!is_valid_hmi_ptr(cont) || *(void ***)cont != (void **)(g_nat.ztv_chmicontainer + 8u)) {
+            cur = cont;
+            continue;
+        }
+        cont_vt = *(void ***)cont;
+        if (!is_valid_hmi_ptr(cont_vt)) break;
+        fn_cnt = cont_vt[s_cnt];
+        fn_get = cont_vt[s_getcmp];
+        if (!is_valid_code_ptr(fn_cnt) || !is_valid_code_ptr(fn_get)) break;
+
+        cnt = ((cont_getcount_fn)fn_cnt)(cont);
+        if (cnt <= 0) {
+            cur = cont;
+            continue;
+        }
+        max_n = (cnt > 16) ? 16 : cnt;
+        for (idx = 0; idx < max_n; ++idx) {
+            void *ch = ((cont_getcomp_fn)fn_get)(cont, idx);
+            if (is_valid_hmi_ptr(ch) && *(void ***)ch == (void **)(g_nat.ztv_chmilabel + 8u)) {
+                if (!first_lbl) first_lbl = ch;
+                ++lbl_cnt;
+            }
+        }
+        if (out_children) *out_children = cnt;
+        if (out_labels)   *out_labels = lbl_cnt;
+        if (first_lbl) return first_lbl;
+        cur = cont;
+    }
+    return (void *)0;
+}
+
+/* HMI GUI 主线程 500ms 回调内安全轮询 B1203 原生 CPxyVehicle / CPxyKombiInterface 遥测 */
+static void poll_b1203_native_cds(void)
+{
+    int temp_valid = 0, rpm_valid = 0, fuel_valid = 0, spd_valid_raw = 0;
+    uint8_t raw_wt = 0xffu, raw_oil = 0xffu, raw_tank_l = 0xffu;
+    uint16_t raw_rpm = 0xffffu, raw_range_km = 0xffffu, raw_spd = 0xffffu;
+    uint8_t diag_raw_wt = 0xffu, diag_raw_oil = 0xffu;
+    uint16_t diag_raw_rpm = 0xffffu;
+    int veh_ok = 0, veh_st = -1, temp_vtok = 0, rpm_vtok = 0;
+    int temp_get_rc = -1, rpm_get_rc = -1, temp_ntf_rc = -1, rpm_ntf_rc = -1;
+    int kombi_ok = 0, kombi_st = -1;
+    int do_req = 0;
+    int do_notif_retry = 0;
+    int any_svc_connected = 0;
+    int dec_ok = 0;
+    sdata_native_cds_sample_t dec;
+
+    memset(&dec, 0, sizeof(dec));
+
+    if (g_nat.prof.hmi_arch != SDATA_HMI_ARCH_B1203) return;
+    if (!g_nat.cds_veh_ready && !g_nat.cds_kombi_ready) return;
+    if (g_nat.shutting_down || !g_nat.armed || g_nat.guard_tripped) return;
+    if (access(SD_NO_CDS_FLAG, 0) == 0) return;
+
+    ++g_nat.cds_ticks;
+    if (g_nat.cds_ticks >= 2u) {
+        g_nat.cds_ticks = 0u;
+        do_req = 1;
+    }
+
+    ++g_nat.cds_notif_ticks;
+    if (g_nat.cds_notif_ticks >= 32u) {
+        g_nat.cds_notif_ticks = 0u;
+        do_notif_retry = 1;
+    }
+
+    if (g_nat.cds_veh_ready) {
+        pxy_get_by_inst_fn fn_get_veh = (pxy_get_by_inst_fn)(uintptr_t)g_nat.prof.fn_pxy_veh_get;
+        void *veh = fn_get_veh(0u);
+        if (!veh) veh = fn_get_veh(1u);
+        if (is_valid_hmi_ptr(veh) && *(void ***)veh == (void **)(g_nat.ztv_pxy_veh + 8u)) {
+            char *engtemp  = (char *)veh + g_nat.prof.off_pxy_engtemp;
+            char *engspeed = (char *)veh + g_nat.prof.off_pxy_engspeed;
+            veh_ok = 1;
+
+            if (is_valid_hmi_ptr(engtemp) &&
+                *(void ***)engtemp == (void **)(g_nat.ztv_pxy_temp + 8u)) {
+                void *svc = *(void **)(engtemp + 20);
+                int st = is_valid_hmi_ptr(svc) ? (int)(*(const int32_t *)((const char *)svc + 88)) : -1;
+                temp_vtok = 1;
+                veh_st = st;
+                temp_valid = (*(const int32_t *)(engtemp + 100) != 0) ? 1 : 0;
+                diag_raw_wt  = *(const uint8_t *)(engtemp + 124);
+                diag_raw_oil = *(const uint8_t *)(engtemp + 125);
+                if (temp_valid) {
+                    raw_wt  = diag_raw_wt;
+                    raw_oil = diag_raw_oil;
+                }
+                if (st == 2) {
+                    any_svc_connected = 1;
+                    if (!temp_valid && (!g_nat.cds_temp_notif_sent || do_notif_retry)) {
+                        temp_ntf_rc = b1203_try_send_notification(engtemp);
+                        g_nat.cds_temp_notif_sent = 1;
+                    }
+                    if (do_req) {
+                        temp_get_rc = ((pxy_send_get_0_fn)(uintptr_t)g_nat.prof.fn_engtemp_get)(engtemp);
+                    }
+                }
+            }
+            if (is_valid_hmi_ptr(engspeed) &&
+                *(void ***)engspeed == (void **)(g_nat.ztv_pxy_speed + 8u)) {
+                void *svc = *(void **)(engspeed + 20);
+                int st = is_valid_hmi_ptr(svc) ? (int)(*(const int32_t *)((const char *)svc + 88)) : -1;
+                rpm_vtok = 1;
+                if (veh_st < 0) veh_st = st;
+                rpm_valid = (*(const int32_t *)(engspeed + 100) != 0) ? 1 : 0;
+                diag_raw_rpm = *(const uint16_t *)(engspeed + 124);
+                if (rpm_valid) {
+                    raw_rpm = diag_raw_rpm;
+                }
+                if (st == 2) {
+                    any_svc_connected = 1;
+                    if (!rpm_valid && (!g_nat.cds_rpm_notif_sent || do_notif_retry)) {
+                        rpm_ntf_rc = b1203_try_send_notification(engspeed);
+                        g_nat.cds_rpm_notif_sent = 1;
+                    }
+                    if (do_req) {
+                        rpm_get_rc = ((pxy_send_get_0_fn)(uintptr_t)g_nat.prof.fn_engspeed_get)(engspeed);
+                    }
+                }
+            }
+            if (g_nat.ztv_pxy_carspeed != 0u && g_nat.prof.off_pxy_carspeed != 0u) {
+                char *carspeed = (char *)veh + g_nat.prof.off_pxy_carspeed;
+                if (is_valid_hmi_ptr(carspeed) &&
+                    *(void ***)carspeed == (void **)(g_nat.ztv_pxy_carspeed + 8u)) {
+                    void *svc = *(void **)(carspeed + 20);
+                    int st = is_valid_hmi_ptr(svc) ? (int)(*(const int32_t *)((const char *)svc + 88)) : -1;
+                    if (veh_st < 0) veh_st = st;
+                    spd_valid_raw = (*(const int32_t *)(carspeed + 100) != 0) ? 1 : 0;
+                    if (spd_valid_raw) {
+                        raw_spd = *(const uint16_t *)(carspeed + 124);
+                    }
+                    if (st == 2) {
+                        any_svc_connected = 1;
+                        if (!spd_valid_raw && (!g_nat.cds_spd_notif_sent || do_notif_retry)) {
+                            (void)b1203_try_send_notification(carspeed);
+                            g_nat.cds_spd_notif_sent = 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (g_nat.cds_kombi_ready) {
+        pxy_get_by_inst_fn fn_get_kombi = (pxy_get_by_inst_fn)(uintptr_t)g_nat.prof.fn_pxy_kombi_get;
+        void *kombi = fn_get_kombi(0u);
+        if (!kombi) kombi = fn_get_kombi(1u);
+        if (is_valid_hmi_ptr(kombi) && *(void ***)kombi == (void **)(g_nat.ztv_pxy_kombi + 8u)) {
+            char *fuel = (char *)kombi + g_nat.prof.off_pxy_fuel;
+            kombi_ok = 1;
+            if (is_valid_hmi_ptr(fuel) &&
+                *(void ***)fuel == (void **)(g_nat.ztv_pxy_fuel + 8u)) {
+                void *svc = *(void **)(fuel + 20);
+                int st = is_valid_hmi_ptr(svc) ? (int)(*(const int32_t *)((const char *)svc + 88)) : -1;
+                kombi_st = st;
+                fuel_valid = (*(const int32_t *)(fuel + 100) != 0) ? 1 : 0;
+                if (fuel_valid) {
+                    raw_tank_l   = *(const uint8_t *)(fuel + 0x84u);
+                    raw_range_km = *(const uint16_t *)(fuel + 0x8cu);
+                }
+                if (st == 2) {
+                    any_svc_connected = 1;
+                    if (do_req) {
+                        (void)((pxy_send_get_1_fn)(uintptr_t)g_nat.prof.fn_fuel_get)(fuel, 0);
+                    }
+                }
+            }
+        }
+    }
+
+    dec_ok = sdata_native_decode_cds_raw(temp_valid, raw_wt, raw_oil,
+                                         rpm_valid, raw_rpm,
+                                         fuel_valid, raw_tank_l, raw_range_km,
+                                         &dec);
+    if (sdata_native_decode_cds_speed(spd_valid_raw, raw_spd, &dec.spd_kmh)) {
+        dec.spd_valid = 1;
+        dec_ok = 1;
+    }
+    if (dec_ok) {
+        int has_eng = (dec.wt_valid || dec.oil_valid || dec.rpm_valid) ? 1 : 0;
+        if (g_nat_mtx_ready) (void)pthread_mutex_lock(g_nat_mtx);
+        dec.seq = g_nat.cds_sample.seq + 1u;
+        memcpy(&g_nat.cds_sample, &dec, sizeof(dec));
+        if (g_nat_mtx_ready) (void)pthread_mutex_unlock(g_nat_mtx);
+        g_nat.native_op_done = 1;
+
+        if (!g_nat.cds_ok_logged || (!g_nat.cds_eng_logged && has_eng)) {
+            char msg[176];
+            g_nat.cds_ok_logged = 1;
+            if (has_eng) g_nat.cds_eng_logged = 1;
+            msg[0] = '\0';
+            sdata_str_append(msg, sizeof(msg), "native: CDS telemetry active (wt=");
+            if (dec.wt_valid) sdata_append_i32(msg, sizeof(msg), dec.wt_c); else sdata_str_append(msg, sizeof(msg), "--");
+            sdata_str_append(msg, sizeof(msg), " oil=");
+            if (dec.oil_valid) sdata_append_i32(msg, sizeof(msg), dec.oil_c); else sdata_str_append(msg, sizeof(msg), "--");
+            sdata_str_append(msg, sizeof(msg), " rpm=");
+            if (dec.rpm_valid) sdata_append_i32(msg, sizeof(msg), dec.rpm); else sdata_str_append(msg, sizeof(msg), "--");
+            sdata_str_append(msg, sizeof(msg), " spd=");
+            if (dec.spd_valid) sdata_append_i32(msg, sizeof(msg), dec.spd_kmh); else sdata_str_append(msg, sizeof(msg), "--");
+            sdata_str_append(msg, sizeof(msg), " fuel=");
+            if (dec.fuel_valid) sdata_append_i32(msg, sizeof(msg), dec.fuel_01l); else sdata_str_append(msg, sizeof(msg), "--");
+            sdata_str_append(msg, sizeof(msg), " range=");
+            if (dec.range_valid) sdata_append_i32(msg, sizeof(msg), dec.range_km); else sdata_str_append(msg, sizeof(msg), "--");
+            sdata_str_append(msg, sizeof(msg), ")");
+            nat_log(msg);
+        }
+    } else if (do_req && !any_svc_connected && !g_nat.cds_wait_logged) {
+        g_nat.cds_wait_logged = 1;
+        nat_log("native: CDS waiting for proxy service connection");
+    }
+
+    /* 零刷屏一次性诊断日志：约 5 秒仍无引擎温度/转速数据时输出一次底层代理快照 */
+    if (!(dec.wt_valid || dec.oil_valid || dec.rpm_valid) && !g_nat.cds_diag_logged) {
+        ++g_nat.cds_diag_ticks;
+        if (g_nat.cds_diag_ticks >= 10u && do_req) {
+            char msg[224];
+            g_nat.cds_diag_logged = 1;
+            msg[0] = '\0';
+            sdata_str_append(msg, sizeof(msg), "native: CDS diag veh=");
+            sdata_append_i32(msg, sizeof(msg), veh_ok);
+            sdata_str_append(msg, sizeof(msg), "/");
+            sdata_append_i32(msg, sizeof(msg), veh_st);
+            sdata_str_append(msg, sizeof(msg), " t=");
+            sdata_append_i32(msg, sizeof(msg), temp_vtok);
+            sdata_str_append(msg, sizeof(msg), "/");
+            sdata_append_i32(msg, sizeof(msg), temp_valid);
+            sdata_str_append(msg, sizeof(msg), "/");
+            sdata_append_u32(msg, sizeof(msg), (uint32_t)diag_raw_wt);
+            sdata_str_append(msg, sizeof(msg), "/");
+            sdata_append_u32(msg, sizeof(msg), (uint32_t)diag_raw_oil);
+            sdata_str_append(msg, sizeof(msg), "/g=");
+            sdata_append_i32(msg, sizeof(msg), temp_get_rc);
+            sdata_str_append(msg, sizeof(msg), "/n=");
+            sdata_append_i32(msg, sizeof(msg), temp_ntf_rc);
+            sdata_str_append(msg, sizeof(msg), " s=");
+            sdata_append_i32(msg, sizeof(msg), rpm_vtok);
+            sdata_str_append(msg, sizeof(msg), "/");
+            sdata_append_i32(msg, sizeof(msg), rpm_valid);
+            sdata_str_append(msg, sizeof(msg), "/");
+            sdata_append_u32(msg, sizeof(msg), (uint32_t)diag_raw_rpm);
+            sdata_str_append(msg, sizeof(msg), "/g=");
+            sdata_append_i32(msg, sizeof(msg), rpm_get_rc);
+            sdata_str_append(msg, sizeof(msg), "/n=");
+            sdata_append_i32(msg, sizeof(msg), rpm_ntf_rc);
+            sdata_str_append(msg, sizeof(msg), " k=");
+            sdata_append_i32(msg, sizeof(msg), kombi_ok);
+            sdata_str_append(msg, sizeof(msg), "/");
+            sdata_append_i32(msg, sizeof(msg), kombi_st);
+            sdata_str_append(msg, sizeof(msg), " f=");
+            sdata_append_i32(msg, sizeof(msg), fuel_valid);
+            sdata_str_append(msg, sizeof(msg), "/");
+            sdata_append_u32(msg, sizeof(msg), (uint32_t)raw_tank_l);
+            sdata_str_append(msg, sizeof(msg), "/");
+            sdata_append_u32(msg, sizeof(msg), (uint32_t)raw_range_km);
+            nat_log(msg);
+        }
+    }
+}
+
 /* HMI GUI 主线程 500ms 周期回调 */
 static void hmi_main_timer_cb(void *owner, uint32_t tid, uint32_t arg, uint16_t flags)
 {
     char top_local[24];
+    char split_title_local[48];
     int  split_local;
     int  lang_local;
     char col1_local[5][32];
     char col2_local[5][16];
     uint32_t seq_local;
-    int  cpl_active;
     const char *eff_top;
 
     (void)owner; (void)tid; (void)arg; (void)flags;
@@ -1210,6 +1705,7 @@ static void hmi_main_timer_cb(void *owner, uint32_t tid, uint32_t arg, uint16_t 
     /* 短临界区拷贝待发布快照 */
     if (g_nat_mtx_ready) (void)pthread_mutex_lock(g_nat_mtx);
     sdata_str_copy(top_local, sizeof(top_local), g_nat.top_utf8);
+    sdata_str_copy(split_title_local, sizeof(split_title_local), g_nat.split_title_utf8);
     split_local = g_nat.split_en;
     lang_local  = g_nat.lang;
     memcpy(col1_local, g_nat.col1, sizeof(col1_local));
@@ -1222,10 +1718,12 @@ static void hmi_main_timer_cb(void *owner, uint32_t tid, uint32_t arg, uint16_t 
         return;
     }
 
-    cpl_active = (access(SD_CPL_ROUTE_LOCK, 0) == 0) ? 1 : 0;
-
-    /* A. 顶部状态栏时钟框右侧槽位更新（B0909: CPeerL6StatusBar 标签；B1203: Normal/Map peer SStatusbarTimeData） */
-    eff_top = (cpl_active || access(SD_NO_BAR_FLAG, 0) == 0) ? "" : top_local;
+    /*
+     * A. 顶部状态栏时钟框右侧槽位更新（B0909: CPeerL6StatusBar 标签；B1203: Normal/Map peer SStatusbarTimeData）
+     * bmw-cic-mmi CarPlay 在后台放歌时 /dev/shmem/cpl.route 仍存在，而 CarPlay 前台采用独立 L1 硬件层且
+     * 双方 HMI Hook 零交集，故不再因 cpl.route 强关顶栏与分屏；用户随时可用 nobar.off / nosplit.off 手动关闭。
+     */
+    eff_top = (access(SD_NO_BAR_FLAG, 0) == 0) ? "" : top_local;
     if (g_nat.prof.hmi_arch == SDATA_HMI_ARCH_B1203) {
         void *sbctrl = find_controller_ro("CHmiStatusbarController");
         if (!g_nat.shutting_down && g_nat.armed &&
@@ -1392,7 +1890,7 @@ static void hmi_main_timer_cb(void *owner, uint32_t tid, uint32_t arg, uint16_t 
 
     /* B0. 右侧分屏「分屏显示内容」选项列表改名 <-> "Sport Data" */
     {
-        int want_split = (split_local && !cpl_active && access(SD_NO_SPLIT_FLAG, 0) != 0) ? 1 : 0;
+        int want_split = (split_local && access(SD_NO_SPLIT_FLAG, 0) != 0) ? 1 : 0;
         void *sc = find_controller_ro("CSplitscreenController");
         if (is_valid_hmi_ptr(sc) && *(void ***)sc == (void **)(g_nat.ztv_splitscreen_ctrl + 8u)) {
             void *opt_list = *(void **)((char *)sc + g_nat.prof.off_sc_optlist);
@@ -1418,10 +1916,12 @@ static void hmi_main_timer_cb(void *owner, uint32_t tid, uint32_t arg, uint16_t 
                                 nat_log("native: splitscreen option renamed to Sport Data");
                             }
                         } else {
-                            /* 按当前语言还原原厂名称："旅程电脑" 或 "Trip computer" */
+                            /* 按当前语言还原原厂名称："Trip computer" / "旅程電腦" / "旅程电脑" */
                             const char *orig_name = (lang_local == SDATA_LANG_EN)
                                 ? "Trip computer"
-                                : "\xe6\x97\x85\xe7\xa8\x8b\xe7\x94\xb5\xe8\x84\x91";
+                                : (lang_local == SDATA_LANG_ZH_TW)
+                                    ? "\xe6\x97\x85\xe7\xa8\x8b\xe9\x9b\xbb\xe8\x85\xa6"
+                                    : "\xe6\x97\x85\xe7\xa8\x8b\xe7\x94\xb5\xe8\x84\x91";
                             list_set_cell_utf8(opt_list, orig_name, row, 1);
                             g_nat.split_opt_renamed = 0;
                         }
@@ -1434,8 +1934,8 @@ static void hmi_main_timer_cb(void *owner, uint32_t tid, uint32_t arg, uint16_t 
             }
         }
 
-        /* B. 右侧分屏「旅程电脑」专用列表更新 */
-        if (want_split && !g_nat.shutting_down && g_nat.armed) {
+        /* B. 右侧分屏「旅程电脑」专用列表及顶部标题更新 */
+        if (!g_nat.shutting_down && g_nat.armed) {
             void *ctrl = find_controller_ro("CVehBoardComputer2Controller");
             if (is_valid_hmi_ptr(ctrl) && *(void ***)ctrl == (void **)(g_nat.ztv_bc2_ctrl + 8u)) {
                 void *split_list = *(void **)((char *)ctrl + g_nat.prof.off_bc2_list);
@@ -1443,7 +1943,38 @@ static void hmi_main_timer_cb(void *owner, uint32_t tid, uint32_t arg, uint16_t 
                     void **lvt = *(void ***)split_list;
                     int is_shown = (((obj_is_vis_fn)lvt[g_nat.prof.vt_list_isvis2])(split_list) != 0) ? 1 : 0;
                     int is_vis   = is_shown || (((obj_is_vis_fn)lvt[g_nat.prof.vt_list_isvis1])(split_list) != 0);
-                    if (is_vis) {
+                    if (want_split && is_vis) {
+                        const char *eff_title = (split_title_local[0] != '\0')
+                            ? split_title_local
+                            : ((lang_local == SDATA_LANG_EN)
+                                ? "Sport Data"
+                                : (lang_local == SDATA_LANG_ZH_TW)
+                                    ? "\xe9\x81\x8b\xe5\x8b\x95\xe6\x95\xb8\xe6\x93\x9a"
+                                    : "\xe8\xbf\x90\xe5\x8a\xa8\xe6\x95\xb0\xe6\x8d\xae");
+                        if (!g_nat.split_title_renamed || !g_nat.split_list_was_vis ||
+                            !sdata_str_eq(eff_title, g_nat.last_split_title_applied)) {
+                            int n_children = 0, n_labels = 0;
+                            void *title_lbl = find_split_title_label(split_list, &n_children, &n_labels);
+                            if (title_lbl && set_hmi_label_utf8(title_lbl, eff_title)) {
+                                g_nat.split_title_renamed = 1;
+                                sdata_str_copy(g_nat.last_split_title_applied,
+                                               sizeof(g_nat.last_split_title_applied),
+                                               eff_title);
+                                g_nat.native_op_done = 1;
+                                if (!g_nat.split_title_logged) {
+                                    char msg[96];
+                                    g_nat.split_title_logged = 1;
+                                    msg[0] = '\0';
+                                    sdata_str_append(msg, sizeof(msg), "native: splitscreen title updated (children=");
+                                    sdata_append_i32(msg, sizeof(msg), n_children);
+                                    sdata_str_append(msg, sizeof(msg), " labels=");
+                                    sdata_append_i32(msg, sizeof(msg), n_labels);
+                                    sdata_str_append(msg, sizeof(msg), ")");
+                                    nat_log(msg);
+                                }
+                            }
+                        }
+                        g_nat.split_list_was_vis = 1;
                         ++g_nat.split_ticks;
                         if (seq_local != g_nat.last_split_seq || is_shown || g_nat.split_ticks >= 2u) {
                             uint32_t lock_buf[4];
@@ -1465,11 +1996,29 @@ static void hmi_main_timer_cb(void *owner, uint32_t tid, uint32_t arg, uint16_t 
                                 nat_log("native: splitscreen boardcomputer2 updated");
                             }
                         }
+                    } else if (want_split) {
+                        g_nat.split_list_was_vis = 0;
+                    } else if (g_nat.split_title_renamed) {
+                        const char *orig_title = (lang_local == SDATA_LANG_EN)
+                            ? "Trip computer"
+                            : (lang_local == SDATA_LANG_ZH_TW)
+                                ? "\xe6\x97\x85\xe7\xa8\x8b\xe9\x9b\xbb\xe8\x85\xa6"
+                                : "\xe6\x97\x85\xe7\xa8\x8b\xe7\x94\xb5\xe8\x84\x91";
+                        void *title_lbl = find_split_title_label(split_list, (int *)0, (int *)0);
+                        if (title_lbl) {
+                            (void)set_hmi_label_utf8(title_lbl, orig_title);
+                        }
+                        g_nat.split_title_renamed = 0;
+                        g_nat.last_split_title_applied[0] = '\0';
+                        g_nat.split_list_was_vis = 0;
                     }
                 }
             }
         }
     }
+
+    /* C. B1203 原生 CPxyVehicle / CPxyKombiInterface 遥测（受 nocds.off 与 65 秒熔断锁保护） */
+    poll_b1203_native_cds();
 
     /* 熔断器解除：仅在至少成功执行过一次原生更新，且持续稳定 >= 65s (130 ticks) 后才清除锁 */
     if (!g_nat.guard_cleared && g_nat.native_op_done) {
@@ -1515,7 +2064,7 @@ void sdata_native_set_profile_path(const char *path)
 void sdata_native_set_lang(int lang)
 {
     if (g_nat_mtx_ready) (void)pthread_mutex_lock(g_nat_mtx);
-    g_nat.lang = (lang == SDATA_LANG_EN) ? SDATA_LANG_EN : SDATA_LANG_ZH;
+    g_nat.lang = (lang == SDATA_LANG_EN || lang == SDATA_LANG_ZH_TW) ? lang : SDATA_LANG_ZH;
     if (g_nat_mtx_ready) (void)pthread_mutex_unlock(g_nat_mtx);
 }
 
@@ -1688,6 +2237,31 @@ void sdata_native_publish(const char *top_slot_utf8,
     if (g_nat_mtx_ready) (void)pthread_mutex_unlock(g_nat_mtx);
 }
 
+void sdata_native_publish_split_title(const char *title_utf8)
+{
+    if (g_nat_mtx_ready) (void)pthread_mutex_lock(g_nat_mtx);
+    if (title_utf8) {
+        sdata_str_copy(g_nat.split_title_utf8, sizeof(g_nat.split_title_utf8), title_utf8);
+    } else {
+        g_nat.split_title_utf8[0] = '\0';
+    }
+    if (g_nat_mtx_ready) (void)pthread_mutex_unlock(g_nat_mtx);
+}
+
+int sdata_native_read_cds(sdata_native_cds_sample_t *out)
+{
+    int has_seq = 0;
+    if (!out) return 0;
+    memset(out, 0, sizeof(*out));
+    if (g_nat_mtx_ready) (void)pthread_mutex_lock(g_nat_mtx);
+    if (g_nat.cds_sample.seq != 0u) {
+        memcpy(out, &g_nat.cds_sample, sizeof(*out));
+        has_seq = 1;
+    }
+    if (g_nat_mtx_ready) (void)pthread_mutex_unlock(g_nat_mtx);
+    return has_seq;
+}
+
 void sdata_native_shutdown(void)
 {
     int was_armed;
@@ -1726,7 +2300,9 @@ static int  g_host_lang = SDATA_LANG_ZH;
 static volatile int g_host_status = SDATA_NATIVE_IDLE;
 static char g_host_col1[5][32];
 static char g_host_col2[5][16];
+static char g_host_split_title[48];
 static char g_host_profile_path[160];
+static sdata_native_cds_sample_t g_host_cds;
 
 void sdata_native_init(void *plugin_app, sdata_native_log_fn log_cb)
 {
@@ -1739,6 +2315,8 @@ void sdata_native_init(void *plugin_app, sdata_native_log_fn log_cb)
     g_host_status = SDATA_NATIVE_IDLE;
     memset(g_host_col1, 0, sizeof(g_host_col1));
     memset(g_host_col2, 0, sizeof(g_host_col2));
+    g_host_split_title[0] = '\0';
+    memset(&g_host_cds, 0, sizeof(g_host_cds));
     pthread_mutex_unlock(&g_host_nat_mtx);
 }
 
@@ -1753,7 +2331,7 @@ void sdata_native_set_profile_path(const char *path)
 void sdata_native_set_lang(int lang)
 {
     pthread_mutex_lock(&g_host_nat_mtx);
-    g_host_lang = (lang == SDATA_LANG_EN) ? SDATA_LANG_EN : SDATA_LANG_ZH;
+    g_host_lang = (lang == SDATA_LANG_EN || lang == SDATA_LANG_ZH_TW) ? lang : SDATA_LANG_ZH;
     pthread_mutex_unlock(&g_host_nat_mtx);
 }
 
@@ -1793,11 +2371,49 @@ void sdata_native_publish(const char *top_slot_utf8,
     pthread_mutex_unlock(&g_host_nat_mtx);
 }
 
+void sdata_native_publish_split_title(const char *title_utf8)
+{
+    pthread_mutex_lock(&g_host_nat_mtx);
+    if (title_utf8) {
+        sdata_str_copy(g_host_split_title, sizeof(g_host_split_title), title_utf8);
+    } else {
+        g_host_split_title[0] = '\0';
+    }
+    pthread_mutex_unlock(&g_host_nat_mtx);
+}
+
+int sdata_native_read_cds(sdata_native_cds_sample_t *out)
+{
+    int has_seq = 0;
+    if (!out) return 0;
+    memset(out, 0, sizeof(*out));
+    pthread_mutex_lock(&g_host_nat_mtx);
+    if (g_host_cds.seq != 0u) {
+        memcpy(out, &g_host_cds, sizeof(*out));
+        has_seq = 1;
+    }
+    pthread_mutex_unlock(&g_host_nat_mtx);
+    return has_seq;
+}
+
 void sdata_native_shutdown(void)
 {
 }
 
 #ifdef SDATA_HOST_TEST
+void sdata_native_host_inject_cds(const sdata_native_cds_sample_t *s)
+{
+    pthread_mutex_lock(&g_host_nat_mtx);
+    if (s) {
+        uint32_t next_seq = g_host_cds.seq + 1u;
+        memcpy(&g_host_cds, s, sizeof(g_host_cds));
+        g_host_cds.seq = (s->seq != 0u) ? s->seq : next_seq;
+    } else {
+        memset(&g_host_cds, 0, sizeof(g_host_cds));
+    }
+    pthread_mutex_unlock(&g_host_nat_mtx);
+}
+
 void sdata_native_get_published(char *top_out, unsigned top_cap,
                                 int *split_en_out,
                                 char col1_out[5][32],
@@ -1810,6 +2426,14 @@ void sdata_native_get_published(char *top_out, unsigned top_cap,
     if (split_en_out) *split_en_out = g_host_split_en;
     if (col1_out) memcpy(col1_out, g_host_col1, sizeof(g_host_col1));
     if (col2_out) memcpy(col2_out, g_host_col2, sizeof(g_host_col2));
+    pthread_mutex_unlock(&g_host_nat_mtx);
+}
+
+void sdata_native_get_published_split_title(char *out, unsigned cap)
+{
+    if (!out || cap == 0u) return;
+    pthread_mutex_lock(&g_host_nat_mtx);
+    sdata_str_copy(out, (size_t)cap, g_host_split_title);
     pthread_mutex_unlock(&g_host_nat_mtx);
 }
 

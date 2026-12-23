@@ -134,10 +134,70 @@ extern "C" {
 #define SDATA_B1203_OFF_BC2_LIST          76u
 #define SDATA_B1203_SPLIT_CMD_ID          12u
 
+/* Build 72 原生 CPxyVehicle / CPxyKombiInterface 遥测函数与成员偏移 */
+#define SDATA_B1203_FN_PXY_VEH_GET        0x08cd2a4cu
+#define SDATA_B1203_FN_PXY_KOMBI_GET      0x08bec400u
+#define SDATA_B1203_FN_ENGTEMP_GET        0x08ce02b4u
+#define SDATA_B1203_FN_ENGSPEED_GET       0x08ce0cccu
+#define SDATA_B1203_FN_FUEL_GET           0x08bef9c0u
+#define SDATA_B1203_OFF_PXY_ENGTEMP       0x487cu
+#define SDATA_B1203_OFF_PXY_ENGSPEED      0x4b88u
+#define SDATA_B1203_OFF_PXY_CARSPEED      0x1c70u
+#define SDATA_B1203_OFF_PXY_FUEL          0x10e0u
+
+/*
+ * CIC.C1A / F-series (B1203-490-1215A Build 105) 离线 SH-4 反汇编实证符号、内部函数与 Proxy 遥测表。
+ * 与 B0909 / B1203 Build 72 完全隔离，运行时通过 11+1 导出符号指纹精确匹配后才会启用。
+ */
+#define SDATA_B1203_B105_BUILD_STR "CIC_L6_1203_Release B1203-490-1215A Build 105 - Rev:76583  2012/04/05 14:59:08"
+
+/* 11+1 导出符号虚拟地址（全部 4 字节对齐） */
+#define SDATA_B1203_B105_ZTV_STATUSBAR_CTRL    0x091f70f0u
+#define SDATA_B1203_B105_ZTV_STATUSBAR_NORMAL  0x09205140u
+#define SDATA_B1203_B105_ZTV_STATUSBAR_MAP     0x0920533cu
+#define SDATA_B1203_B105_SYM_CTRL_DIR          0x092f5f78u
+#define SDATA_B1203_B105_ZTV_CGFXLABEL         0x092118f8u
+#define SDATA_B1203_B105_ZTV_CHMILIST          0x091ce538u
+#define SDATA_B1203_B105_ZTV_BC2_CTRL          0x091aaf90u
+#define SDATA_B1203_B105_ZTV_SPLITSCREEN_CTRL  0x091f6b54u
+#define SDATA_B1203_B105_ZTV_LOCAL_CONN        0x0924a4f0u
+#define SDATA_B1203_B105_ZTV_GEN_MSGR          0x0925caa8u
+#define SDATA_B1203_B105_ZTV_CHMITIMER         0x09241134u
+#define SDATA_B1203_B105_ZTV_COMM_ADAPTER      0x0924a660u
+
+/* 16 个内部未导出函数 + 2 虚表交叉校验（全部经 SH-4 objdump 反汇编确认） */
+#define SDATA_B1203_B105_FN_HMISTR_CTOR        0x081fbb38u
+#define SDATA_B1203_B105_FN_HMISTR_DTOR        0x081fb670u
+#define SDATA_B1203_B105_FN_HMISTR_ISEMPTY     0x0828664cu
+#define SDATA_B1203_B105_FN_HMISTR_ASSIGN_U16  0x08200d74u
+#define SDATA_B1203_B105_FN_ASTR_CTOR          0x081f60c8u
+#define SDATA_B1203_B105_FN_ASTR_DTOR          0x081fb618u
+#define SDATA_B1203_B105_FN_CTRLDIR_FIND       0x08968bc0u
+#define SDATA_B1203_B105_FN_TIMER_SET          0x08249384u
+#define SDATA_B1203_B105_FN_TIMER_KILL         0x08249354u
+#define SDATA_B1203_B105_FN_BAR_NORMAL_UPD     0x08a64f48u
+#define SDATA_B1203_B105_FN_BAR_MAP_UPD        0x08a68ce0u
+#define SDATA_B1203_B105_FN_BAR_TRIGGER_UPD    0x08ad0d84u
+#define SDATA_B1203_B105_FN_LISTLOCK_CTOR      0x0822a600u
+#define SDATA_B1203_B105_FN_LISTLOCK_DTOR      0x081f6664u
+#define SDATA_B1203_B105_FN_LISTCELL_CTOR      0x08905c34u
+#define SDATA_B1203_B105_FN_LISTCELL_DTOR      0x08905f48u
+#define SDATA_B1203_B105_FN_LIST_SET_TEXT      0x088f8b90u
+#define SDATA_B1203_B105_FN_LIST_FIND_CMD      0x088f9f74u
+
+/* Build 105 原生 CPxyVehicle / CPxyKombiInterface 遥测函数地址 */
+#define SDATA_B1203_B105_FN_PXY_VEH_GET        0x08cd30c4u
+#define SDATA_B1203_B105_FN_PXY_KOMBI_GET      0x08beca78u
+#define SDATA_B1203_B105_FN_ENGTEMP_GET        0x08ce092cu
+#define SDATA_B1203_B105_FN_ENGSPEED_GET       0x08ce1344u
+#define SDATA_B1203_B105_FN_FUEL_GET           0x08bf0038u
+
 /* 界面语言 */
 enum {
-    SDATA_LANG_ZH = 0,
-    SDATA_LANG_EN = 1
+    SDATA_LANG_ZH    = 0, /* 简体中文 */
+    SDATA_LANG_EN    = 1, /* English */
+    SDATA_LANG_ZH_TW = 2, /* 繁體中文 */
+    SDATA_LANG_COUNT = 3
 };
 
 /* 顶部时间旁框 6 选 1 单选模式 */

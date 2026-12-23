@@ -41,10 +41,12 @@ SH4_STUBS = {
         "pthread_create", "pthread_join", "pthread_detach", "pthread_self",
         "fopen", "fread", "fwrite", "fclose",
         "access", "mkdir", "unlink", "dlopen", "dlsym", "sleep",
+        "sync", "sysmgr_reboot",
         "name_open", "name_close", "MsgSend_r", "TimerTimeout",
     ],
     "libsocket.so.2": [
         "socket", "connect", "send", "recv", "shutdown",
+        "bind", "setsockopt", "sendto", "recvfrom",
     ],
     "libCoreFramework.A.so": [
         "_ZN3bmw11BasicStringIcEC1EPKc",
@@ -82,6 +84,7 @@ def build_and_test_host():
     # 1. 核心单元测试
     test_core_bin = BUILD_HOST / "test_core"
     run([cc] + cflags + [str(ROOT / s) for s in CORE_SRCS] + [
+        str(ROOT / "src/core/hmi_native_b0909.c"),
         str(ROOT / "src/plat/plat_posix.c"),
         str(ROOT / "tests/test_core.c"),
         "-pthread", "-o", str(test_core_bin),
@@ -102,6 +105,14 @@ def build_and_test_host():
         str(ROOT / "tools/moip_probe.c"),
         "-o", str(probe_nt_bin),
     ], label="编译无线程探针工具 moip_probe_nothread (QNX 6.3.0 兼容校验)")
+
+    # 2b. 只读 HSFZ 探针工具 hsfz_probe（含 -DSDATA_NO_THREADS）
+    hsfz_bin = BUILD_HOST / "hsfz_probe"
+    run([cc] + cflags + ["-DSDATA_NO_THREADS"] + [str(ROOT / s) for s in CORE_SRCS] + [
+        str(ROOT / "src/plat/plat_posix.c"),
+        str(ROOT / "tools/hsfz_probe.c"),
+        "-o", str(hsfz_bin),
+    ], label="编译只读 HSFZ 探针工具 hsfz_probe (F系以太网诊断探测)")
 
     # 3. 宿主机 CFW 模块联调测试器
     mod_test_bin = BUILD_HOST / "test_module_host"
@@ -126,11 +137,15 @@ def build_and_test_host():
     run([sys.executable, str(ROOT / "tests/test_e2e_moip.py"),
          str(probe_nt_bin), str(mod_test_bin), str(sd_test_bin)],
         label="运行端到端 MOIP / GMTP 仿真集成测试")
+    # 4b. 编译宿主机辅助工具 sdata_helper（dry-run sysreboot，供 test_tools.py 仿真调用）
+    helper_host_bin = BUILD_HOST / "sdata_helper"
+    run([cc] + cflags + [str(ROOT / "tools/sdata_helper.c"), "-o", str(helper_host_bin)],
+        label="编译宿主机辅助工具 sdata_helper (dry-run sysreboot)")
     # 5. 安装/卸载/提取脚本与工具链单测
     test_tools = ROOT / "tests" / "test_tools.py"
     if test_tools.exists():
         run([sys.executable, str(test_tools)], label="运行工具链、脚本与打包回归测试 test_tools.py")
-    return [probe_bin, probe_nt_bin, sd_test_bin]
+    return [probe_bin, probe_nt_bin, hsfz_bin, sd_test_bin, helper_host_bin]
 
 
 def find_qnx_toolchain(qnx_root_arg: str = None):
@@ -369,10 +384,60 @@ def build_and_verify_sh4(qnx_root_arg: str = None):
     run([sys.executable, str(ROOT / "tools/verify_sh4_elf.py"), "--exec", str(out_probe)],
         label="校验 SH-4 moip_probe ELF 与符号白名单")
 
+    # 编译 QNX 6.3.2 SH-4 可执行只读 HSFZ 探针 hsfz_probe（复用 CORE + plat_qnx_sh4 目标文件）
+    hsfz_asm = exec_dir / "asm" / "hsfz_probe.s"
+    hsfz_obj = exec_dir / "hsfz_probe.o"
+    run([tc["gcc"]] + exec_cflags + ["-S", str(ROOT / "tools/hsfz_probe.c"), "-o", str(hsfz_asm)],
+        env=tc["env"], label="SH-4(EXEC) 编译 tools/hsfz_probe.c")
+    run([tc["as"], "-little", "--isa=sh4", "-o", str(hsfz_obj), str(hsfz_asm)], env=tc["env"])
+    hsfz_objs = exec_objs[:-1] + [hsfz_obj]
+    out_hsfz = exec_dir / "hsfz_probe"
+    run([
+        tc["ld"], "-EL", "-m", "shlelf_nto",
+        "-dynamic-linker", "/usr/lib/ldqnx.so.2",
+        "-e", "_start",
+        "-z", "defs", "-z", "now", "-z", "noexecstack",
+        "--hash-style=sysv",
+        "-o", str(out_hsfz),
+    ] + [str(o) for o in hsfz_objs] + [str(s) for s in stub_libs],
+        env=tc["env"], label="SH-4 链接可执行探针 hsfz_probe")
+
+    run([sys.executable, str(ROOT / "tools/verify_sh4_elf.py"), "--exec", str(out_hsfz)],
+        label="校验 SH-4 hsfz_probe ELF 与符号白名单")
+
+    # 编译 QNX 6.3.2 SH-4 U 盘轻量辅助工具 sdata_helper（仅依赖 libc.so.2，零 NOR/HDD 占用）
+    helper_cflags = [
+        f"-B{tc['bp']}", "-m4", "-ml", "-std=c99", "-Os", "-D__QNXNTO__",
+        "-Wall", "-Wextra", "-Werror",
+        "-ffreestanding", "-fno-builtin",
+        "-fno-stack-protector", "-fno-asynchronous-unwind-tables", "-fno-unwind-tables",
+        "-nostdinc",
+        f"-I{tc['mininc']}",
+    ]
+    helper_asm = exec_dir / "asm" / "sdata_helper.s"
+    helper_obj = exec_dir / "sdata_helper.o"
+    run([tc["gcc"]] + helper_cflags + ["-S", str(ROOT / "tools/sdata_helper.c"), "-o", str(helper_asm)],
+        env=tc["env"], label="SH-4(HELPER) 编译 tools/sdata_helper.c")
+    run([tc["as"], "-little", "--isa=sh4", "-o", str(helper_obj), str(helper_asm)], env=tc["env"])
+    out_helper = exec_dir / "sdata_helper"
+    run([
+        tc["ld"], "-EL", "-m", "shlelf_nto",
+        "-dynamic-linker", "/usr/lib/ldqnx.so.2",
+        "-e", "_start",
+        "-z", "defs", "-z", "now", "-z", "noexecstack",
+        "--hash-style=sysv",
+        "-o", str(out_helper),
+        str(crt_obj), str(helper_obj), str(stub_map["libc.so.2"]),
+    ], env=tc["env"], label="SH-4 链接轻量辅助工具 sdata_helper")
+    if strip_tool.exists():
+        run([strip_tool, "--strip-unneeded", str(out_helper)], env=tc["env"], label="裁剪 sdata_helper 调试符号")
+    run([sys.executable, str(ROOT / "tools/verify_sh4_elf.py"), "--profile", "helper", str(out_helper)],
+        label="校验 SH-4 sdata_helper ELF 与体积/符号白名单")
+
     # 复制包元数据（绝不复制 stubs！）
     shutil.copy2(ROOT / "package/sport-data/plugin.ini", PKG_PLUGIN / "plugin.ini")
     shutil.copy2(ROOT / "package/sport-data/pid_map.ini.example", PKG_PLUGIN / "pid_map.ini.example")
-    return [out_so, out_sd_shim, out_sd_core, out_probe, PKG_PLUGIN / "plugin.ini", PKG_PLUGIN / "pid_map.ini.example"]
+    return [out_so, out_sd_shim, out_sd_core, out_probe, out_hsfz, out_helper, PKG_PLUGIN / "plugin.ini", PKG_PLUGIN / "pid_map.ini.example"]
 
 
 def write_receipt(artifacts, filename: str = "receipt.txt"):

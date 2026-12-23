@@ -35,6 +35,17 @@ const char *sdata_bar_mode_label(int mode, int lang)
         default:             return "Off";
         }
     }
+    if (lang == SDATA_LANG_ZH_TW) {
+        switch (mode) {
+        case SDATA_BAR_OFF:  return "\xe9\x97\x9c\xe9\x96\x89";             /* 關閉 */
+        case SDATA_BAR_WT:   return "\xe5\x86\xb7\xe5\x8d\xbb\xe6\xb0\xb4\xe6\xba\xab"; /* 冷卻水溫 */
+        case SDATA_BAR_OIL:  return "\xe6\xa9\x9f\xe6\xb2\xb9\xe6\xba\xab\xe5\xba\xa6"; /* 機油溫度 */
+        case SDATA_BAR_RPM:  return "\xe5\xbc\x95\xe6\x93\x8e\xe8\xbd\x89\xe9\x80\x9f"; /* 引擎轉速 */
+        case SDATA_BAR_VOLT: return "\xe9\x9b\xbb\xe7\x93\xb6\xe9\x9b\xbb\xe5\xa3\x93"; /* 電瓶電壓 */
+        case SDATA_BAR_FUEL: return "\xe5\x89\xa9\xe9\xa4\x98\xe6\xb2\xb9\xe9\x87\x8f"; /* 剩餘油量 */
+        default:             return "\xe9\x97\x9c\xe9\x96\x89";
+        }
+    }
     switch (mode) {
     case SDATA_BAR_OFF:  return "\xe5\x85\xb3\xe9\x97\xad";             /* 关闭 */
     case SDATA_BAR_WT:   return "\xe5\x86\xb7\xe5\x8d\xb4\xe6\xb0\xb4\xe6\xb8\xa9"; /* 冷却水温 */

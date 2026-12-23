@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "sdata/hmi_native_b0909.h"
+#include "sdata/hmi_native_b0909.h"
 #include "sdata/hmi_profile.h"
 #include "sdata/math_u32.h"
 #include "sdata/moip_ro.h"
@@ -663,9 +664,9 @@ static void test_v7_topbar_menu_and_split(void)
     assert(sdata_bar_format_slot(SDATA_BAR_FUEL, &tel, slot, sizeof(slot)) > 0u);
     assert(sdata_str_eq(slot, "14.8L"));
 
-    /* 2. 主界面 7 行排版（不含车速，含顶栏菜单入口与右侧分屏状态） */
+    /* 2. 主界面 7 行排版（含热车状态徽标、顶栏菜单入口与右侧分屏状态） */
     sdata_format_v7_main_lines(&tel, SDATA_BAR_OIL, 1, main_lines);
-    assert(sdata_str_eq(main_lines[0], "冷却水温      93 \xc2\xb0" "C"));
+    assert(sdata_str_eq(main_lines[0], "冷却水温      93 \xc2\xb0" "C  [就绪]"));
     assert(sdata_str_eq(main_lines[1], "机油温度      85 \xc2\xb0" "C"));
     assert(sdata_str_eq(main_lines[2], "引擎转速      733 rpm"));
     assert(sdata_str_eq(main_lines[3], "电瓶电压      13.3 V"));
@@ -803,7 +804,7 @@ static void test_hmi_profile_i18n_and_pid_templates(void)
     sdata_telemetry_set_num(&tel, SDATA_CH_FUEL, 255, SDATA_SRC_MOIP, 100u);
 
     sdata_format_main_lines_lang(&tel, SDATA_BAR_WT, 1, SDATA_LANG_EN, SDATA_NATIVE_ACTIVE, lines);
-    assert(sdata_str_eq(lines[0], "Coolant Temp  91 \xc2\xb0" "C"));
+    assert(sdata_str_eq(lines[0], "Coolant Temp  91 \xc2\xb0" "C  [Ready]"));
     assert(sdata_str_eq(lines[5], "Top Bar       Coolant >"));
     assert(sdata_str_eq(lines[6], "Splitscreen   ON (pick Sport Data)"));
     assert(sdata_str_eq(lines[7], "Language      English >"));
@@ -819,6 +820,35 @@ static void test_hmi_profile_i18n_and_pid_templates(void)
     sdata_format_split_rows_lang(&tel, SDATA_LANG_EN, col1, col2);
     assert(sdata_str_eq(col1[0], "91")   && sdata_str_eq(col2[0], "\xc2\xb0" "C WT"));
     assert(sdata_str_eq(col1[4], "25.5") && sdata_str_eq(col2[4], "L FUEL"));
+
+    /* 繁體中文 (SDATA_LANG_ZH_TW) 主界面、降级提示、顶栏子菜单与分屏验证 */
+    sdata_format_main_lines_lang(&tel, SDATA_BAR_WT, 1, SDATA_LANG_ZH_TW, SDATA_NATIVE_ACTIVE, lines);
+    assert(sdata_str_eq(lines[0], "冷卻水溫      91 \xc2\xb0" "C  [就緒]"));
+    assert(sdata_str_eq(lines[1], "機油溫度      87 \xc2\xb0" "C"));
+    assert(sdata_str_eq(lines[2], "引擎轉速      750 rpm"));
+    assert(sdata_str_eq(lines[3], "電瓶電壓      14.1 V"));
+    assert(sdata_str_eq(lines[4], "剩餘油量      25.5 L"));
+    assert(sdata_str_eq(lines[5], "頂欄顯示      冷卻水溫 >"));
+    assert(sdata_str_eq(lines[6], "右側分屏      已開啟(選Sport Data)"));
+    assert(sdata_str_eq(lines[7], "介面語言      繁體中文 >"));
+
+    sdata_format_main_lines_lang(&tel, SDATA_BAR_WT, 0, SDATA_LANG_ZH_TW, SDATA_NATIVE_ACTIVE, lines);
+    assert(sdata_str_eq(lines[6], "右側分屏      已關閉"));
+
+    sdata_format_main_lines_lang(&tel, SDATA_BAR_WT, 1, SDATA_LANG_ZH_TW, SDATA_NATIVE_NO_PROFILE, lines);
+    assert(sdata_str_eq(lines[5], "頂欄顯示      需匹配Profile >"));
+    assert(sdata_str_eq(lines[6], "右側分屏      需匹配Profile"));
+
+    sdata_format_top_menu_lang(SDATA_BAR_RPM, SDATA_LANG_ZH_TW, opts, hint);
+    assert(sdata_str_eq(opts[3], "\xe2\x9c\x93 引擎轉速"));
+    assert(strstr(hint, "頂部時間旁") != NULL);
+
+    sdata_format_split_rows_lang(&tel, SDATA_LANG_ZH_TW, col1, col2);
+    assert(sdata_str_eq(col1[0], "91")   && sdata_str_eq(col2[0], "\xc2\xb0" "C 水溫"));
+    assert(sdata_str_eq(col1[1], "87")   && sdata_str_eq(col2[1], "\xc2\xb0" "C 機油"));
+    assert(sdata_str_eq(col1[2], "750")  && sdata_str_eq(col2[2], "rpm 轉速"));
+    assert(sdata_str_eq(col1[3], "14.1") && sdata_str_eq(col2[3], "V 電壓"));
+    assert(sdata_str_eq(col1[4], "25.5") && sdata_str_eq(col2[4], "L 油量"));
 
     /* 4. 全部生成的 profiles/pid_maps 模板与 B0909 hmi_profile.ini 文件校验 */
     {
@@ -1055,6 +1085,227 @@ static void test_bosch_mevd17_and_vendor_isolation(void)
     printf("[PASS] test_bosch_mevd17_and_vendor_isolation\n");
 }
 
+static void test_b1203_b105_and_cds_decode(void)
+{
+    sdata_hmi_profile_t b72, b105, parsed;
+    uint32_t syms_b72[SDATA_HMI_SYM_COUNT];
+    uint32_t syms_b105[SDATA_HMI_SYM_COUNT];
+    sdata_native_cds_sample_t dec;
+
+    /* 1. Build 72 & Build 105 内置 Profile 均有效且指纹严格互斥 */
+    sdata_hmi_profile_load_builtin_b1203(&b72);
+    sdata_hmi_profile_load_builtin_b1203_b105(&b105);
+    assert(sdata_hmi_profile_validate(&b72) == 1);
+    assert(sdata_hmi_profile_validate(&b105) == 1);
+    assert(b105.hmi_arch == SDATA_HMI_ARCH_B1203);
+    assert(b105.fn_pxy_veh_get == 0x08cd30c4u);
+    assert(b105.fn_pxy_kombi_get == 0x08beca78u);
+    assert(b105.fn_engtemp_get == 0x08ce092cu);
+    assert(b105.fn_engspeed_get == 0x08ce1344u);
+    assert(b105.fn_fuel_get == 0x08bf0038u);
+    assert(b105.off_pxy_engtemp == 0x487cu);
+    assert(b105.off_pxy_engspeed == 0x4b88u);
+    assert(b105.off_pxy_fuel == 0x10e0u);
+
+    syms_b72[0]  = b72.sym_active_statusbar;
+    syms_b72[1]  = b72.sym_time_ampm_lbl;
+    syms_b72[2]  = b72.sym_navi_ampm_lbl;
+    syms_b72[3]  = b72.sym_ctrl_dir;
+    syms_b72[4]  = b72.ztv_cgfxlabel;
+    syms_b72[5]  = b72.ztv_chmilist;
+    syms_b72[6]  = b72.ztv_bc2_ctrl;
+    syms_b72[7]  = b72.ztv_splitscreen_ctrl;
+    syms_b72[8]  = b72.ztv_local_conn;
+    syms_b72[9]  = b72.ztv_local_msgr;
+    syms_b72[10] = b72.ztv_chmitimer;
+
+    syms_b105[0]  = b105.sym_active_statusbar;
+    syms_b105[1]  = b105.sym_time_ampm_lbl;
+    syms_b105[2]  = b105.sym_navi_ampm_lbl;
+    syms_b105[3]  = b105.sym_ctrl_dir;
+    syms_b105[4]  = b105.ztv_cgfxlabel;
+    syms_b105[5]  = b105.ztv_chmilist;
+    syms_b105[6]  = b105.ztv_bc2_ctrl;
+    syms_b105[7]  = b105.ztv_splitscreen_ctrl;
+    syms_b105[8]  = b105.ztv_local_conn;
+    syms_b105[9]  = b105.ztv_local_msgr;
+    syms_b105[10] = b105.ztv_chmitimer;
+
+    assert(sdata_hmi_profile_matches_syms(&b105, syms_b105) == 1);
+    assert(sdata_hmi_profile_matches_syms(&b105, syms_b72) == 0);
+    assert(sdata_hmi_profile_matches_syms(&b72, syms_b105) == 0);
+
+    /* 2. 外部 B1203-490-1215A-Build105.ini 与 B1203-490-1143A-Build72.ini 含 8 个 CDS 字段完整校验 */
+    assert(sdata_hmi_profile_load_matching_file(
+        "profiles/hmi_profiles/B1203-490-1215A-Build105.ini", syms_b105, &parsed) == 0);
+    assert(sdata_str_eq(parsed.name, "B1203-490-1215A-Build105"));
+    assert(parsed.fn_pxy_veh_get == 0x08cd30c4u);
+    assert(parsed.fn_pxy_kombi_get == 0x08beca78u);
+    assert(parsed.fn_engtemp_get == 0x08ce092cu);
+    assert(parsed.fn_engspeed_get == 0x08ce1344u);
+    assert(parsed.fn_fuel_get == 0x08bf0038u);
+    assert(parsed.off_pxy_engtemp == 0x487cu);
+    assert(parsed.off_pxy_engspeed == 0x4b88u);
+    assert(parsed.off_pxy_fuel == 0x10e0u);
+    assert(parsed.off_pxy_carspeed == 0x1c70u);
+
+    assert(sdata_hmi_profile_load_matching_file(
+        "profiles/hmi_profiles/B1203-490-1143A-Build72.ini", syms_b72, &parsed) == 0);
+    assert(parsed.fn_pxy_veh_get == 0x08cd2a4cu);
+    assert(parsed.off_pxy_fuel == 0x10e0u);
+    assert(parsed.off_pxy_carspeed == 0x1c70u);
+
+    /* 3. 越界或未对齐的 CDS 偏移/函数地址必须被拒收 */
+    {
+        sdata_hmi_profile_t bad = b105;
+        bad.off_pxy_engtemp = 0x10004u;
+        assert(sdata_hmi_profile_validate(&bad) == 0);
+        bad = b105;
+        bad.off_pxy_fuel = 0x10e2u;
+        assert(sdata_hmi_profile_validate(&bad) == 0);
+        bad = b105;
+        bad.fn_engspeed_get |= 1u;
+        assert(sdata_hmi_profile_validate(&bad) == 0);
+    }
+
+    /* 4. sdata_native_decode_cds_raw() 正常值、哨兵无效值与越界过滤 */
+    assert(sdata_native_decode_cds_raw(1, 138u, 148u, 1, 3200u, 1, 42u, 512u, &dec) == 1);
+    assert(dec.wt_valid && dec.wt_c == 90);
+    assert(dec.oil_valid && dec.oil_c == 100);
+    assert(dec.rpm_valid && dec.rpm == 800);
+    assert(dec.fuel_valid && dec.fuel_01l == 420);
+    assert(dec.range_valid && dec.range_km == 512);
+
+    /* 哨兵值 0xFE/0xFF 和 0xFFFE/0xFFFF 必须判无效 */
+    assert(sdata_native_decode_cds_raw(1, 0xfeu, 0xffu, 1, 0xfffeu, 1, 0xfeu, 0xffffu, &dec) == 0);
+    assert(!dec.wt_valid && !dec.oil_valid && !dec.rpm_valid && !dec.fuel_valid && !dec.range_valid);
+
+    /* isValid == 0 时即便数值看起来正常也必须判无效 */
+    assert(sdata_native_decode_cds_raw(0, 138u, 148u, 0, 3200u, 0, 42u, 512u, &dec) == 0);
+
+    /* 物理越界过滤：WT 240-48=192>150，RPM 40000>>2=10000>9000，FUEL 120*10=1200>1000，RANGE 2500>2000 */
+    assert(sdata_native_decode_cds_raw(1, 240u, 250u, 1, 40000u, 1, 120u, 2500u, &dec) == 0);
+
+    /* 混合有效：仅 OIL 与 RANGE 有效时应返回 1 且精准标记 */
+    assert(sdata_native_decode_cds_raw(1, 0xffu, 140u, 0, 3200u, 1, 0xffu, 333u, &dec) == 1);
+    assert(!dec.wt_valid && dec.oil_valid && dec.oil_c == 92 && !dec.rpm_valid && !dec.fuel_valid && dec.range_valid && dec.range_km == 333);
+
+    printf("[PASS] test_b1203_b105_and_cds_decode\n");
+}
+
+static void test_thermal_peaks_speed_and_split_title(void)
+{
+    sdata_telemetry_t tel;
+    sdata_pid_map_t umap;
+    char lines[8][96];
+    char title[48];
+    uint32_t i;
+    int found_spd_rule = 0;
+    int32_t spd_kmh = -1;
+
+    /* 1. 热车四态状态机（含仅水温无油温与高温优先边界） */
+    sdata_telemetry_init(&tel, 1000u);
+    assert(sdata_thermal_state(&tel) == SDATA_THERM_NONE);
+    sdata_format_split_title_lang(&tel, SDATA_LANG_ZH, title, sizeof(title));
+    assert(sdata_str_eq(title, "\xe8\xbf\x90\xe5\x8a\xa8\xe6\x95\xb0\xe6\x8d\xae"));
+    sdata_format_split_title_lang(&tel, SDATA_LANG_EN, title, sizeof(title));
+    assert(sdata_str_eq(title, "Sport Data"));
+    sdata_format_split_title_lang(&tel, SDATA_LANG_ZH_TW, title, sizeof(title));
+    assert(sdata_str_eq(title, "運動數據"));
+
+    /* 仅水温有效：冷车 -> 暖机 -> 就绪 -> 高温! */
+    sdata_telemetry_set_num(&tel, SDATA_CH_WT, 35, SDATA_SRC_MOIP, 100u);
+    assert(sdata_thermal_state(&tel) == SDATA_THERM_COLD);
+    sdata_telemetry_set_num(&tel, SDATA_CH_WT, 62, SDATA_SRC_MOIP, 110u);
+    assert(sdata_thermal_state(&tel) == SDATA_THERM_WARM);
+    sdata_format_split_title_lang(&tel, SDATA_LANG_ZH, title, sizeof(title));
+    assert(sdata_str_eq(title, "\xe8\xbf\x90\xe5\x8a\xa8\xe6\x95\xb0\xe6\x8d\xae \xc2\xb7 \xe6\x9a\x96\xe6\x9c\xba"));
+    sdata_format_split_title_lang(&tel, SDATA_LANG_ZH_TW, title, sizeof(title));
+    assert(sdata_str_eq(title, "運動數據 \xc2\xb7 暖機"));
+    sdata_telemetry_set_num(&tel, SDATA_CH_WT, 88, SDATA_SRC_MOIP, 120u);
+    assert(sdata_thermal_state(&tel) == SDATA_THERM_READY);
+
+    /* 有油温时以较慢一方为准，油温高优先报警 */
+    sdata_telemetry_set_num(&tel, SDATA_CH_OIL, 45, SDATA_SRC_MOIP, 130u);
+    assert(sdata_thermal_state(&tel) == SDATA_THERM_COLD);
+    sdata_telemetry_set_num(&tel, SDATA_CH_OIL, 68, SDATA_SRC_MOIP, 140u);
+    assert(sdata_thermal_state(&tel) == SDATA_THERM_WARM);
+    sdata_telemetry_set_num(&tel, SDATA_CH_OIL, 96, SDATA_SRC_MOIP, 150u);
+    assert(sdata_thermal_state(&tel) == SDATA_THERM_READY);
+    sdata_format_split_title_lang(&tel, SDATA_LANG_EN, title, sizeof(title));
+    assert(sdata_str_eq(title, "Sport Data \xc2\xb7 Ready"));
+    sdata_format_split_title_lang(&tel, SDATA_LANG_ZH_TW, title, sizeof(title));
+    assert(sdata_str_eq(title, "運動數據 \xc2\xb7 就緒"));
+    sdata_telemetry_set_num(&tel, SDATA_CH_OIL, 128, SDATA_SRC_MOIP, 160u);
+    assert(sdata_thermal_state(&tel) == SDATA_THERM_HOT);
+    sdata_format_split_title_lang(&tel, SDATA_LANG_ZH_TW, title, sizeof(title));
+    assert(sdata_str_eq(title, "運動數據 \xc2\xb7 高溫!"));
+    sdata_telemetry_set_num(&tel, SDATA_CH_OIL, 92, SDATA_SRC_MOIP, 170u);
+    sdata_telemetry_set_num(&tel, SDATA_CH_WT, 114, SDATA_SRC_MOIP, 170u);
+    assert(sdata_thermal_state(&tel) == SDATA_THERM_HOT);
+
+    /* 2. 行程峰值维护与主界面排版（当前值等于峰值时不显示；回落后显示；超时绝不清零） */
+    sdata_telemetry_init(&tel, 1000u);
+    sdata_telemetry_set_num(&tel, SDATA_CH_WT, 90, SDATA_SRC_MOIP, 100u);
+    sdata_telemetry_set_num(&tel, SDATA_CH_OIL, 105, SDATA_SRC_MOIP, 100u);
+    sdata_telemetry_set_num(&tel, SDATA_CH_RPM, 4800, SDATA_SRC_MOIP, 100u);
+    sdata_telemetry_set_num(&tel, SDATA_CH_VOLT, 141, SDATA_SRC_MOIP, 100u);
+    sdata_telemetry_set_num(&tel, SDATA_CH_SPD, 118, SDATA_SRC_MOIP, 100u);
+
+    sdata_format_main_lines_lang(&tel, SDATA_BAR_WT, 1, SDATA_LANG_ZH, SDATA_NATIVE_ACTIVE, lines);
+    assert(sdata_str_eq(lines[1], "机油温度      105 \xc2\xb0" "C"));
+    assert(sdata_str_eq(lines[2], "引擎转速      4800 rpm"));
+    assert(sdata_str_eq(lines[3], "电瓶电压      14.1 V  |  118 km/h"));
+
+    sdata_telemetry_set_num(&tel, SDATA_CH_OIL, 95, SDATA_SRC_MOIP, 200u);
+    sdata_telemetry_set_num(&tel, SDATA_CH_RPM, 750, SDATA_SRC_MOIP, 200u);
+    sdata_telemetry_set_num(&tel, SDATA_CH_SPD, 42, SDATA_SRC_MOIP, 200u);
+    sdata_format_main_lines_lang(&tel, SDATA_BAR_WT, 1, SDATA_LANG_ZH, SDATA_NATIVE_ACTIVE, lines);
+    assert(sdata_str_eq(lines[1], "机油温度      95 \xc2\xb0" "C  (峰 105)"));
+    assert(sdata_str_eq(lines[2], "引擎转速      750 rpm  (峰 4800)"));
+    assert(sdata_str_eq(lines[3], "电瓶电压      14.1 V  |  42 km/h (峰 118)"));
+
+    sdata_format_main_lines_lang(&tel, SDATA_BAR_WT, 1, SDATA_LANG_EN, SDATA_NATIVE_ACTIVE, lines);
+    assert(sdata_str_eq(lines[1], "Oil Temp      95 \xc2\xb0" "C  (Pk 105)"));
+    assert(sdata_str_eq(lines[2], "Engine RPM    750 rpm  (Pk 4800)"));
+    assert(sdata_str_eq(lines[3], "Battery Volt  14.1 V  |  42 km/h (Pk 118)"));
+
+    sdata_format_main_lines_lang(&tel, SDATA_BAR_WT, 1, SDATA_LANG_ZH_TW, SDATA_NATIVE_ACTIVE, lines);
+    assert(sdata_str_eq(lines[1], "機油溫度      95 \xc2\xb0" "C  (峰 105)"));
+    assert(sdata_str_eq(lines[2], "引擎轉速      750 rpm  (峰 4800)"));
+    assert(sdata_str_eq(lines[3], "電瓶電壓      14.1 V  |  42 km/h (峰 118)"));
+
+    /* 超时后当前值失效，但本次行程峰值保留 */
+    sdata_telemetry_expire(&tel, 2000u);
+    assert(!tel.ch[SDATA_CH_RPM].valid && tel.peak_rpm_valid && tel.peak_rpm == 4800);
+    assert(!tel.ch[SDATA_CH_SPD].valid && tel.peak_spd_valid && tel.peak_spd == 118);
+    assert(!tel.ch[SDATA_CH_OIL].valid && tel.peak_oil_valid && tel.peak_oil == 105);
+
+    /* 3. 标准只读 0x12 22 F4 0D 规则与 B1203 CCarSpeed2 解码 */
+    sdata_pid_map_load_universal_autoprobe(&umap);
+    assert(umap.rules[0].channel == SDATA_CH_WT && umap.rules[0].req[1] == 0xf4u && umap.rules[0].req[2] == 0x05u);
+    for (i = 0u; i < umap.count; ++i) {
+        const sdata_pid_rule_t *r = &umap.rules[i];
+        if (r->channel == SDATA_CH_SPD && r->ecu == SDATA_ECU_DME &&
+            r->req_len == 3u && r->req[0] == 0x22u && r->req[1] == 0xf4u && r->req[2] == 0x0du) {
+            static const uint8_t ok_rsp[4]  = { 0x62u, 0xf4u, 0x0du, 0x5au }; /* 90 km/h */
+            static const uint8_t bad_rsp[5] = { 0x62u, 0xf4u, 0x0du, 0x5au, 0x00u };
+            sdata_telemetry_init(&tel, 1000u);
+            assert(sdata_pid_decode_and_apply(r, ok_rsp, sizeof(ok_rsp), &tel, 500u) == 1);
+            assert(tel.ch[SDATA_CH_SPD].valid && tel.ch[SDATA_CH_SPD].value == 90);
+            assert(sdata_pid_decode_and_apply(r, bad_rsp, sizeof(bad_rsp), &tel, 500u) == 0);
+            found_spd_rule = 1;
+        }
+    }
+    assert(found_spd_rule == 1);
+
+    assert(sdata_native_decode_cds_speed(1, (uint16_t)(80u << 6), &spd_kmh) == 1 && spd_kmh == 80);
+    assert(sdata_native_decode_cds_speed(1, 0xffffu, &spd_kmh) == 0);
+    assert(sdata_native_decode_cds_speed(0, (uint16_t)(80u << 6), &spd_kmh) == 0);
+
+    printf("[PASS] test_thermal_peaks_speed_and_split_title\n");
+}
+
 int main(void)
 {
     test_math();
@@ -1065,6 +1316,8 @@ int main(void)
     test_v7_topbar_menu_and_split();
     test_hmi_profile_i18n_and_pid_templates();
     test_bosch_mevd17_and_vendor_isolation();
+    test_b1203_b105_and_cds_decode();
+    test_thermal_peaks_speed_and_split_title();
     printf("ALL CORE UNIT TESTS PASSED.\n");
     return 0;
 }

@@ -43,7 +43,7 @@ void sdata_sleep_ms(uint32_t ms)
     }
 }
 
-sdata_sock_t sdata_tcp_connect_loopback(uint16_t port, uint32_t timeout_ms)
+sdata_sock_t sdata_tcp_connect_ipv4(uint32_t ipv4_netorder, uint16_t port, uint32_t timeout_ms)
 {
     int s;
     int fl;
@@ -76,7 +76,7 @@ sdata_sock_t sdata_tcp_connect_loopback(uint16_t port, uint32_t timeout_ms)
 #endif
     addr.sin_family = AF_INET;
     addr.sin_port = htons(port);
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_addr.s_addr = ipv4_netorder;
 
     r = connect(s, (struct sockaddr *)&addr, sizeof(addr));
     if (r == 0) return s;
@@ -99,6 +99,11 @@ sdata_sock_t sdata_tcp_connect_loopback(uint16_t port, uint32_t timeout_ms)
         return SDATA_BAD_SOCK;
     }
     return s;
+}
+
+sdata_sock_t sdata_tcp_connect_loopback(uint16_t port, uint32_t timeout_ms)
+{
+    return sdata_tcp_connect_ipv4(htonl(INADDR_LOOPBACK), port, timeout_ms);
 }
 
 int sdata_tcp_send_all(sdata_sock_t s, const uint8_t *buf, size_t len, uint32_t deadline_ms)
@@ -350,4 +355,92 @@ void sdata_qnx_chan_close(sdata_qnx_chan_t *ch)
         ch->rx_coid = -1;
         ch->tx_coid = -1;
     }
+}
+
+int sdata_udp_broadcast_probe(uint32_t bind_ipv4_netorder, uint32_t dst_ipv4_netorder,
+                              uint16_t dst_port, const uint8_t *tx, size_t tx_len,
+                              sdata_udp_reply_t *out, size_t max_out, uint32_t wait_ms)
+{
+    int s;
+    int one = 1;
+    struct sockaddr_in dst;
+    uint32_t deadline_ms;
+    size_t count = 0u;
+
+    if (!tx || tx_len == 0u || !out || max_out == 0u) return -1;
+    s = socket(AF_INET, SOCK_DGRAM, 0);
+    if (s < 0 || s >= FD_SETSIZE) {
+        if (s >= 0) close(s);
+        return -1;
+    }
+
+    (void)setsockopt(s, SOL_SOCKET, SO_BROADCAST, &one, (socklen_t)sizeof(one));
+
+    if (bind_ipv4_netorder != 0u) {
+        struct sockaddr_in local;
+        memset(&local, 0, sizeof(local));
+#ifdef __QNXNTO__
+        local.sin_len = (unsigned char)sizeof(local);
+#endif
+        local.sin_family = AF_INET;
+        local.sin_port = 0u;
+        local.sin_addr.s_addr = bind_ipv4_netorder;
+        if (bind(s, (struct sockaddr *)&local, (socklen_t)sizeof(local)) != 0) {
+            close(s);
+            return -1;
+        }
+    }
+
+    memset(&dst, 0, sizeof(dst));
+#ifdef __QNXNTO__
+    dst.sin_len = (unsigned char)sizeof(dst);
+#endif
+    dst.sin_family = AF_INET;
+    dst.sin_port = htons(dst_port);
+    dst.sin_addr.s_addr = dst_ipv4_netorder;
+
+    if (sendto(s, tx, tx_len, 0, (struct sockaddr *)&dst, (socklen_t)sizeof(dst)) < 0) {
+        close(s);
+        return -1;
+    }
+
+    deadline_ms = sdata_clock_ms() + wait_ms;
+    while (count < max_out) {
+        int32_t left = left_ms(deadline_ms);
+        fd_set rfds;
+        struct timeval tv;
+        struct sockaddr_in from;
+        socklen_t fromlen = (socklen_t)sizeof(from);
+        int r;
+        ssize_t n;
+
+        if (left <= 0) break;
+        FD_ZERO(&rfds);
+        FD_SET(s, &rfds);
+        tv.tv_sec = (time_t)(left / 1000);
+        tv.tv_usec = (long)((left % 1000) * 1000);
+
+        r = select(s + 1, &rfds, NULL, NULL, &tv);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (r == 0) break;
+
+        memset(&from, 0, sizeof(from));
+        memset(&out[count], 0, sizeof(out[count]));
+        n = recvfrom(s, out[count].data, sizeof(out[count].data), 0,
+                     (struct sockaddr *)&from, &fromlen);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        out[count].src_ipv4_netorder = from.sin_addr.s_addr;
+        out[count].src_port = ntohs(from.sin_port);
+        out[count].len = (uint16_t)n;
+        ++count;
+    }
+
+    close(s);
+    return (int)count;
 }

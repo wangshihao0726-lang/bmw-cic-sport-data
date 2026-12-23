@@ -1375,6 +1375,11 @@ def analyze_b1203_hmimain(elf: HmiElf):
         "fn_list_set_text":       fn_list_set_text,
         "fn_list_find_cmd":       fn_list_find_cmd,
     }
+    # Optional: extract B1203 native CPxyVehicle / CPxyKombiInterface telemetry hooks
+    cds = _extract_b1203_cds_hooks(elf)
+    if cds:
+        result.update(cds)
+
     for k, v in result.items():
         if k.startswith("fn_"):
             _assert_b1203_func_text(elf, k, v)
@@ -1382,6 +1387,148 @@ def analyze_b1203_hmimain(elf: HmiElf):
             if v == 0 or (v & 3) != 0:
                 raise SystemExit(f"ERROR: B1203 symbol alignment guard failed for {k}=0x{v:08x}")
     return result, len(uniq_pairs)
+
+
+def _extract_b1203_cds_hooks(elf: HmiElf) -> dict:
+    """Extract optional B1203 CPxyVehicle / CPxyKombiInterface read-only getter hooks.
+
+    Returns an empty dict if any expected CDS/Proxy symbol is missing so older
+    firmware images continue to generate valid statusbar/splitscreen profiles.
+    """
+    required = (
+        "_ZTV29CCdsPropertyEngineTemperature",
+        "_ZTV3TPCILi7E29CCdsPropertyEngineTemperatureE",
+        "_ZTV26CCdsPropertyEngineRPMSpeed",
+        "_ZTV3TPCILi30E26CCdsPropertyEngineRPMSpeedE",
+        "_ZTV22CCdsPropertyFuelStatus",
+        "_ZTV3TPCILi8E22CCdsPropertyFuelStatusE",
+        "_ZTI11CPxyVehicle",
+        "_ZTI18CPxyKombiInterface",
+    )
+    if not all(s in elf.sym_by_name for s in required):
+        return {}
+
+    def v2f(va: int):
+        for pva, poff, pfsz, _, _ in elf.loads:
+            if pva <= va < pva + pfsz:
+                return poff + (va - pva)
+        return None
+
+    def find_bsrfs(fn_va: int, max_bytes: int = 0x48):
+        off = v2f(fn_va)
+        if off is None:
+            return []
+        res = []
+        for i in range(0, max_bytes, 2):
+            w = struct.unpack_from("<H", elf.data, off + i)[0]
+            if w == 0x0103:  # bsrf r1
+                for back in range(2, 10, 2):
+                    pw = struct.unpack_from("<H", elf.data, off + i - back)[0]
+                    if (pw & 0xff00) == 0xd100:  # mov.l @(disp,pc), r1
+                        lit_va = ((fn_va + i - back) & ~3) + 4 + (pw & 0xff) * 4
+                        loff = v2f(lit_va)
+                        if loff is None:
+                            break
+                        rel = struct.unpack_from("<i", elf.data, loff)[0]
+                        res.append((fn_va + i, (fn_va + i + 4 + rel) & 0xffffffff))
+                        break
+        return res
+
+    out = {}
+    specs = (
+        ("engtemp",  "_ZTV29CCdsPropertyEngineTemperature", "_ZTV3TPCILi7E29CCdsPropertyEngineTemperatureE"),
+        ("engspeed", "_ZTV26CCdsPropertyEngineRPMSpeed",    "_ZTV3TPCILi30E26CCdsPropertyEngineRPMSpeedE"),
+        ("fuel",     "_ZTV22CCdsPropertyFuelStatus",        "_ZTV3TPCILi8E22CCdsPropertyFuelStatusE"),
+    )
+    for tag, ztv_n, tpci_n in specs:
+        ztv = elf.sym_by_name[ztv_n][0]
+        tpci = elf.sym_by_name[tpci_n][0]
+        slot8 = elf.ru32(ztv + 32)
+        calls8 = find_bsrfs(slot8)
+        if len(calls8) < 2:
+            return {}
+        fn_get = calls8[1][1]
+        t_create = elf.ru32(tpci + 16)
+        calls_c = find_bsrfs(t_create)
+        if len(calls_c) < 2:
+            return {}
+        ctor = calls_c[1][1]
+        coff = v2f(ctor)
+        if coff is None:
+            return {}
+        off_sub = 0
+        for i in range(0, 0x44, 2):
+            w = struct.unpack_from("<H", elf.data, coff + i)[0]
+            if (w & 0xff00) == 0x9100:  # mov.w @(disp,pc), r1
+                lit_va = ctor + i + 4 + (w & 0xff) * 2
+                loff = v2f(lit_va)
+                if loff is not None:
+                    off_sub = struct.unpack_from("<H", elf.data, loff)[0]
+                break
+        if fn_get == 0 or (fn_get & 1) != 0 or off_sub == 0 or (off_sub & 3) != 0 or off_sub > 0x10000:
+            return {}
+        out[f"fn_{tag}_get"] = fn_get
+        out[f"off_pxy_{tag}"] = off_sub
+
+    # Locate CPxyVehicle::getProxy and CPxyKombiInterface::getProxy via GOT entries of _ZTI*
+    if 3 not in elf.dt or 5 not in elf.dt or 6 not in elf.dt or 7 not in elf.dt or 8 not in elf.dt:
+        return {}
+    got_base = elf.dt[3]
+    rela_off = v2f(elf.dt[7])
+    rela_sz = elf.dt[8]
+    strtab_off = v2f(elf.dt[5])
+    symtab_off = v2f(elf.dt[6])
+    if None in (rela_off, strtab_off, symtab_off):
+        return {}
+    sym_got = {}
+    for o in range(rela_off, rela_off + rela_sz, 12):
+        r_off, r_info, _ = struct.unpack_from("<IIi", elf.data, o)
+        sidx = r_info >> 8
+        if sidx:
+            st_name = struct.unpack_from("<I", elf.data, symtab_off + sidx * 16)[0]
+            end = elf.data.find(b"\x00", strtab_off + st_name)
+            nm = elf.data[strtab_off + st_name:end].decode("ascii", "replace")
+            if nm in ("_ZTI11CPxyVehicle", "_ZTI18CPxyKombiInterface"):
+                sym_got[nm] = r_off
+    search_lo = v2f(0x08bd0000)
+    search_hi = v2f(0x08d40000)
+    if search_lo is None or search_hi is None:
+        return {}
+    for key, target in (("fn_pxy_veh_get", "_ZTI11CPxyVehicle"), ("fn_pxy_kombi_get", "_ZTI18CPxyKombiInterface")):
+        if target not in sym_got:
+            return {}
+        rel = sym_got[target] - got_base
+        pat = struct.pack("<i", rel)
+        idx = elf.data.find(pat, search_lo, search_hi)
+        if idx < 0:
+            return {}
+        entry_idx = elf.data.rfind(b"\xc6\x2f\xe6\x2f\x22\x4f", max(0, idx - 0x60), idx)
+        if entry_idx < 0:
+            return {}
+        entry_va = elf.text_va + (entry_idx - elf.text_off)
+        if entry_va == 0 or (entry_va & 1) != 0:
+            return {}
+        out[key] = entry_va
+    # Optional CPxyVehicle::CCarSpeed2 offset (verified via TPC<1, CCdsPropertyCarSpeed>::create -> ctor)
+    tpc_cs = "_ZTV3TPCILi1E20CCdsPropertyCarSpeedE"
+    if tpc_cs in elf.sym_by_name:
+        cs_create = elf.ru32(elf.sym_by_name[tpc_cs][0] + 16)
+        cs_calls = find_bsrfs(cs_create)
+        if len(cs_calls) >= 2:
+            cs_ctor = cs_calls[1][1]
+            cs_off = v2f(cs_ctor)
+            if cs_off is not None:
+                for i in range(0, 0x44, 2):
+                    w = struct.unpack_from("<H", elf.data, cs_off + i)[0]
+                    if (w & 0xff00) == 0x9100:
+                        lit_va = cs_ctor + i + 4 + (w & 0xff) * 2
+                        loff = v2f(lit_va)
+                        if loff is not None:
+                            off_cs = struct.unpack_from("<H", elf.data, loff)[0]
+                            if off_cs != 0 and (off_cs & 3) == 0 and off_cs <= 0x10000:
+                                out["off_pxy_carspeed"] = off_cs
+                        break
+    return out
 
 
 def format_ini_b1203(name: str, build_str: str, sha256: str, res: dict, timer_pair_count: int) -> str:
@@ -1460,8 +1607,33 @@ def format_ini_b1203(name: str, build_str: str, sha256: str, res: dict, timer_pa
         "off_sc_optlist=60",
         "off_bc2_list=76",
         "split_cmd_id=12",
-        "",
     ]
+    cds_keys = (
+        "fn_pxy_veh_get",
+        "fn_pxy_kombi_get",
+        "fn_engtemp_get",
+        "fn_engspeed_get",
+        "fn_fuel_get",
+        "off_pxy_engtemp",
+        "off_pxy_engspeed",
+        "off_pxy_fuel",
+    )
+    if all(k in res for k in cds_keys):
+        lines.extend([
+            "",
+            "# Optional native CPxyVehicle / CPxyKombiInterface read-only telemetry hooks",
+            f"fn_pxy_veh_get=0x{res['fn_pxy_veh_get']:08x}",
+            f"fn_pxy_kombi_get=0x{res['fn_pxy_kombi_get']:08x}",
+            f"fn_engtemp_get=0x{res['fn_engtemp_get']:08x}",
+            f"fn_engspeed_get=0x{res['fn_engspeed_get']:08x}",
+            f"fn_fuel_get=0x{res['fn_fuel_get']:08x}",
+            f"off_pxy_engtemp=0x{res['off_pxy_engtemp']:x}",
+            f"off_pxy_engspeed=0x{res['off_pxy_engspeed']:x}",
+            f"off_pxy_fuel=0x{res['off_pxy_fuel']:x}",
+        ])
+        if "off_pxy_carspeed" in res:
+            lines.append(f"off_pxy_carspeed=0x{res['off_pxy_carspeed']:x}")
+    lines.append("")
     return "\n".join(lines)
 
 

@@ -9,11 +9,13 @@ Optional real-car HmiMain / fs0.img verification can be enabled via env vars:
 import os
 import re
 import shutil
+import socket
 import stat
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 import xml.etree.ElementTree as ET
 import zipfile
@@ -26,6 +28,7 @@ import build as build_mod  # noqa: E402
 import encdec_sh  # noqa: E402
 import gen_hmi_profile as ghp  # noqa: E402
 import make_dump_hmimain_usb as dump_mod  # noqa: E402
+import make_f18_diag_usb as f18_diag_mod  # noqa: E402
 import make_install_usb as inst_mod  # noqa: E402
 import make_probe_usb as probe_mod  # noqa: E402
 import pack_win_qnx_kit as winkit_mod  # noqa: E402
@@ -61,6 +64,24 @@ def _write_exec(path: Path, content: str):
     path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
 
+def _get_host_sdata_helper(sb: Path) -> Path:
+    built = ROOT / "out" / "build" / "host" / "sdata_helper"
+    if built.is_file() and os.access(built, os.X_OK):
+        return built
+    cc = shutil.which("clang") or shutil.which("gcc")
+    if not cc:
+        raise AssertionError("No host C compiler available to build sdata_helper for tests")
+    dst = sb / "host_sdata_helper"
+    r = subprocess.run(
+        [cc, "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror",
+         str(ROOT / "tools" / "sdata_helper.c"), "-o", str(dst)],
+        capture_output=True, text=True,
+    )
+    if r.returncode != 0:
+        raise AssertionError(f"Failed to compile host sdata_helper:\n{r.stderr}")
+    return dst
+
+
 def _sandbox_install_script(raw_script: str, sb: Path) -> str:
     """Redirect absolute CIC paths in INSTALL_SH / UNINSTALL_SH into a temp sandbox."""
     s = raw_script
@@ -74,9 +95,27 @@ def _sandbox_install_script(raw_script: str, sb: Path) -> str:
     s = s.replace("/etc/L6Version.txt", str(sb / "etc" / "L6Version.txt"))
     s = s.replace("/mnt/hbdata/.version", str(sb / "mnt" / "hbdata" / ".version"))
     s = s.replace("/opt/bin/codingtool", str(sb / "bin" / "codingtool"))
+    s = s.replace("/tmp/sdata_helper", str(sb / "tmp" / "sdata_helper"))
+    s = s.replace("/tmp/sdata_need_reboot", str(sb / "tmp" / "sdata_need_reboot"))
     s = s.replace("/bin/sync", "sync")
     # Invoke our sandbox sleep stub explicitly (ksh93 has a builtin sleep that bypasses PATH)
     s = s.replace("sleep 1", f'"{sb / "bin" / "sleep"}" 1')
+    return s
+
+
+def _sandbox_copie_script(raw_copie: str, sb: Path) -> str:
+    """Redirect absolute CIC paths in INSTALL_COPIE / UNINSTALL_COPIE into a temp sandbox."""
+    ksh_bin = shutil.which("ksh") or "/bin/ksh"
+    s = raw_copie
+    s = re.sub(r"^PATH=.*$", "", s, count=1, flags=re.M)
+    s = s.replace("/fs/usb0", str(sb / "usb"))
+    s = s.replace("/fs/usb1", str(sb / "no_usb1"))
+    s = s.replace("/fs/usb2", str(sb / "no_usb2"))
+    s = s.replace("/bin/ksh", ksh_bin)
+    s = s.replace("/bin/sync", "sync")
+    s = s.replace("/tmp/sdata_helper", str(sb / "tmp" / "sdata_helper"))
+    s = s.replace("/tmp/sdata_need_reboot", str(sb / "tmp" / "sdata_need_reboot"))
+    s = s.replace("sleep 3", f'"{sb / "bin" / "sleep"}" 3')
     return s
 
 
@@ -88,6 +127,7 @@ def _create_sandbox_base(sb: Path, df_output: str, mount_fail_ro_times: int = 0,
     (sb / "mnt" / "EFS_RO" / "Hmi" / "data" / "ro" / "Plugins").mkdir(parents=True, exist_ok=True)
     (sb / "mnt" / "hbdebug").mkdir(parents=True, exist_ok=True)
     (sb / "usb" / "SDATA").mkdir(parents=True, exist_ok=True)
+    (sb / "usb" / "SDATA_UNINSTALL").mkdir(parents=True, exist_ok=True)
 
     # Stub df
     _write_exec(sb / "bin" / "df", f"#!/bin/sh\ncat <<'EOF'\n{df_output}\nEOF\n")
@@ -99,7 +139,7 @@ def _create_sandbox_base(sb: Path, df_output: str, mount_fail_ro_times: int = 0,
     _write_exec(sb / "bin" / "mount", f"""#!/bin/sh
 echo "mount $*" >> "{mount_log}"
 case "$*" in
-  *-ur*|*"-o ro"*)
+  *-ur*|*"-o ro"*|*"-u -r"*)
     left=$(cat "{ro_cnt}")
     if [ "$left" -gt 0 ]; then
       echo $((left - 1)) > "{ro_cnt}"
@@ -107,7 +147,7 @@ case "$*" in
     fi
     exit 0
     ;;
-  *-uw*|*"-o rw"*)
+  *-uw*|*"-o rw"*|*"-u -w"*)
     exit 0
     ;;
 esac
@@ -139,6 +179,10 @@ exec "{real_cp}" "$@"
     shutil.copy2(ROOT / "assets" / "sdata" / "SDPlugin.manifest", pay / "SDPlugin.manifest")
     shutil.copy2(ROOT / "assets" / "sdata" / "SDPlugin.xml", pay / "SDPlugin.xml")
     shutil.copy2(ROOT / "assets" / "sdata" / "pid_map.ini", pay / "pid_map.ini")
+    host_helper = _get_host_sdata_helper(sb)
+    for dst in (pay / "sdata_helper", sb / "usb" / "SDATA_UNINSTALL" / "sdata_helper"):
+        shutil.copy2(host_helper, dst)
+        dst.chmod(0o755)
     return mount_log
 
 
@@ -177,7 +221,13 @@ class TestKshScriptsAndSyntax(unittest.TestCase):
             self.assertIn("/mnt/EFS_RO/usr/bin", text, f"{name} missing /mnt/EFS_RO/usr/bin in PATH")
             self.assertIn("/mnt/EFS_RO/sbin", text, f"{name} missing /mnt/EFS_RO/sbin in PATH")
             self.assertIn("/mnt/EFS_RO/usr/sbin", text, f"{name} missing /mnt/EFS_RO/usr/sbin in PATH")
-            self.assertNotIn("/dev/fs0p3", text, f"{name} must not hardcode /dev/fs0p3")
+            if name in ("INSTALL_SH", "UNINSTALL_SH"):
+                self.assertIn("mount -uw /mnt/EFS_RO", text, f"{name} missing primary mount -uw")
+                self.assertIn("mount -u -w /dev/fs0p3 /mnt/EFS_RO", text, f"{name} missing /dev/fs0p3 rw fallback")
+                self.assertIn("mount -u -r /dev/fs0p3 /mnt/EFS_RO", text, f"{name} missing /dev/fs0p3 ro fallback")
+                self.assertLess(text.index("mount -uw -o noatime /mnt/EFS_RO"), text.index("/dev/fs0p3"))
+            else:
+                self.assertNotIn("/dev/fs0p3", text, f"{name} must not hardcode /dev/fs0p3")
 
             for lineno, line in _iter_code_tokens(text):
                 # Strip quoted echo messages so documentation strings do not false-positive
@@ -353,12 +403,14 @@ class TestLiveKshInstallerAndDumper(unittest.TestCase):
     def test_remount_ro_retry_on_first_failure_and_uninstall(self):
         with tempfile.TemporaryDirectory() as td:
             sb = Path(td)
-            # Fail all 3 commands of the first remount_ro call (3 attempts), then succeed on cleanup retry
+            # Fail all 4 commands of the first remount_ro call (incl. /dev/fs0p3 fallback), then succeed on cleanup retry
             mount_log = _create_sandbox_base(sb, "/dev/fs0p2 32768 26830 5938 82% /mnt/EFS_RO",
-                                             mount_fail_ro_times=3)
+                                             mount_fail_ro_times=4)
             plug = sb / "mnt/EFS_RO/Hmi/data/ro/Plugins"
             (plug / "CPL").mkdir(parents=True)
             (plug / "CPL" / "keep.txt").write_text("carplay", encoding="utf-8")
+            (plug / "AAP").mkdir(parents=True)
+            (plug / "AAP" / "keep.txt").write_text("androidauto", encoding="utf-8")
             (sb / "mnt/hbdebug/cpl").mkdir(parents=True)
             (sb / "mnt/hbdebug/cpl/route.lock").write_text("1", encoding="utf-8")
 
@@ -366,9 +418,10 @@ class TestLiveKshInstallerAndDumper(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertIn("remount_ro returned non-zero (cleanup will retry)", r.stdout)
             mlog = mount_log.read_text(encoding="utf-8")
-            # Should have retried ro mount in cleanup (>= 4 ro mount attempts total)
-            ro_calls = [ln for ln in mlog.splitlines() if "-ur" in ln or "-o ro" in ln]
-            self.assertGreaterEqual(len(ro_calls), 4, f"Expected cleanup remount_ro retry, got:\n{mlog}")
+            self.assertIn("/dev/fs0p3", mlog)
+            # Should have retried ro mount in cleanup (>= 5 ro mount attempts total)
+            ro_calls = [ln for ln in mlog.splitlines() if "-ur" in ln or "-o ro" in ln or "-u -r" in ln]
+            self.assertGreaterEqual(len(ro_calls), 5, f"Expected cleanup remount_ro retry, got:\n{mlog}")
             self.assertTrue((sb / "sleep.log").exists(), "Expected sleep before cleanup remount_ro retry")
 
             # Also plant legacy Plugins/SDATA to verify uninstaller removes both SDP and SDATA
@@ -376,7 +429,7 @@ class TestLiveKshInstallerAndDumper(unittest.TestCase):
             (plug / "SDATA" / "old.txt").write_text("legacy", encoding="utf-8")
             # Now test UNINSTALL_SH with first remount_ro failing too
             mount_log.unlink()
-            (sb / "ro_fail_cnt").write_text("3", encoding="utf-8")
+            (sb / "ro_fail_cnt").write_text("4", encoding="utf-8")
             r_un = self._run_sandboxed(_sandbox_install_script(inst_mod.UNINSTALL_SH, sb), sb)
             self.assertEqual(r_un.returncode, 0, r_un.stdout + r_un.stderr)
             self.assertEqual((sb / "usb/DONE").read_text(encoding="utf-8").strip(), "OK")
@@ -384,10 +437,13 @@ class TestLiveKshInstallerAndDumper(unittest.TestCase):
             self.assertFalse((plug / "SDATA").exists())
             self.assertFalse((sb / "mnt/hbdebug/sdata").exists())
             self.assertEqual((plug / "CPL" / "keep.txt").read_text(encoding="utf-8"), "carplay")
+            self.assertEqual((plug / "AAP" / "keep.txt").read_text(encoding="utf-8"), "androidauto")
             self.assertTrue((sb / "mnt/hbdebug/cpl/route.lock").is_file())
-            ro_calls_un = [ln for ln in mount_log.read_text(encoding="utf-8").splitlines()
-                           if "-ur" in ln or "-o ro" in ln]
-            self.assertGreaterEqual(len(ro_calls_un), 4)
+            un_mlog = mount_log.read_text(encoding="utf-8")
+            self.assertIn("/dev/fs0p3", un_mlog)
+            ro_calls_un = [ln for ln in un_mlog.splitlines()
+                           if "-ur" in ln or "-o ro" in ln or "-u -r" in ln]
+            self.assertGreaterEqual(len(ro_calls_un), 5)
 
     def test_dump_sh_fs0_fallback_cp_and_cat(self):
         for fail_cp in (False, True):
@@ -423,6 +479,143 @@ class TestLiveKshInstallerAndDumper(unittest.TestCase):
                 self.assertEqual((sb / "usb/DONE").read_text(encoding="utf-8").strip(), "OK")
                 dumped = sb / "usb/CIC_HMIMAIN_DUMP/fs0.img"
                 self.assertEqual(dumped.read_bytes(), b"FAKE_FS0_PAYLOAD_1234567890")
+
+    def test_sdata_helper_verify_and_host_dry_run_sysreboot(self):
+        with tempfile.TemporaryDirectory() as td:
+            sb = Path(td)
+            helper = _get_host_sdata_helper(sb)
+
+            r_ping = subprocess.run([str(helper), "ping"], capture_output=True, text=True)
+            self.assertEqual(r_ping.returncode, 0, r_ping.stdout + r_ping.stderr)
+            self.assertIn("SDATA_HELPER_OK", r_ping.stdout)
+
+            # Identical >4096B multi-chunk files
+            big_a = sb / "big_a.bin"
+            big_b = sb / "big_b.bin"
+            big_diff = sb / "big_diff.bin"
+            big_short = sb / "big_short.bin"
+            empty_a = sb / "empty_a.bin"
+            empty_b = sb / "empty_b.bin"
+            payload = (b"BMW_CIC_SDATA_BLOCK_" * 400) + b"TAIL"
+            self.assertGreater(len(payload), 4096)
+            big_a.write_bytes(payload)
+            big_b.write_bytes(payload)
+            big_diff.write_bytes(payload[:-1] + b"X")
+            big_short.write_bytes(payload[:-1])
+            empty_a.write_bytes(b"")
+            empty_b.write_bytes(b"")
+
+            self.assertEqual(subprocess.run([str(helper), "verify", str(big_a), str(big_b)]).returncode, 0)
+            self.assertEqual(subprocess.run([str(helper), "verify", str(big_a), str(big_diff)]).returncode, 1)
+            self.assertEqual(subprocess.run([str(helper), "verify", str(big_a), str(big_short)]).returncode, 1)
+            self.assertEqual(subprocess.run([str(helper), "verify", str(empty_a), str(empty_b)]).returncode, 1)
+            self.assertEqual(subprocess.run([str(helper), "verify", str(big_a), str(sb / "missing.bin")]).returncode, 1)
+
+            r_reb = subprocess.run([str(helper), "sysreboot", "0"], capture_output=True, text=True)
+            self.assertEqual(r_reb.returncode, 0, r_reb.stdout + r_reb.stderr)
+            self.assertIn("HOST_DRY_RUN_SYSREBOOT", r_reb.stdout)
+
+    def test_auto_reboot_gate_idempotent_loop_guard_and_noreboot_flag(self):
+        with tempfile.TemporaryDirectory() as td:
+            sb = Path(td)
+            mount_log = _create_sandbox_base(sb, "/dev/fs0p2 32768 26830 5938 82% /mnt/EFS_RO")
+            flag = sb / "tmp" / "sdata_need_reboot"
+            lock_f = sb / "mnt" / "hbdebug" / "sdata" / "native_try.lock"
+
+            # 1. Fresh install -> DONE=OK, reboot flag created
+            r1 = self._run_sandboxed(_sandbox_install_script(inst_mod.INSTALL_SH, sb), sb)
+            self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+            self.assertEqual((sb / "usb/DONE").read_text(encoding="utf-8").strip(), "OK")
+            self.assertTrue(flag.is_file(), "Fresh install must set sdata_need_reboot")
+            self.assertIn("INSTALLED_REBOOTING", r1.stdout)
+
+            # 2. Immediate repeat with identical USB (simulates USB left plugged in after reboot)
+            flag.unlink()
+            if mount_log.exists():
+                mount_log.unlink()
+            lock_f.write_text("1", encoding="utf-8")
+            r2 = self._run_sandboxed(_sandbox_install_script(inst_mod.INSTALL_SH, sb), sb)
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            self.assertEqual((sb / "usb/DONE").read_text(encoding="utf-8").strip(), "OK")
+            self.assertFalse(flag.exists(), "Idempotent re-run must NOT set reboot flag")
+            self.assertIn("UP_TO_DATE_NO_REBOOT", r2.stdout)
+            self.assertFalse(mount_log.exists(), "Identical NOR files must skip remount_rw")
+            self.assertTrue(lock_f.is_file(), "No-op scan must preserve 65s native_try.lock")
+
+            # 3. Core-only update -> skips NOR remount_rw, still triggers auto-reboot
+            (sb / "usb/SDATA/libsportdata_core.so").write_bytes(b"\x7fELF" + b"\x01" * 160)
+            r3 = self._run_sandboxed(_sandbox_install_script(inst_mod.INSTALL_SH, sb), sb)
+            self.assertEqual(r3.returncode, 0, r3.stdout + r3.stderr)
+            self.assertTrue(flag.is_file(), "Core-only update must set sdata_need_reboot")
+            self.assertIn("INSTALLED_REBOOTING", r3.stdout)
+            self.assertFalse(mount_log.exists(), "Core-only update must skip NOR remount_rw")
+            self.assertFalse(lock_f.exists(), "Actual update must clear native_try.lock for fresh boot")
+
+            # 4. noreboot.off disables auto-reboot even when files change
+            flag.unlink()
+            (sb / "usb/SDATA/noreboot.off").write_text("", encoding="utf-8")
+            (sb / "usb/SDATA/libsportdata_core.so").write_bytes(b"\x7fELF" + b"\x02" * 180)
+            r4 = self._run_sandboxed(_sandbox_install_script(inst_mod.INSTALL_SH, sb), sb)
+            self.assertEqual(r4.returncode, 0, r4.stdout + r4.stderr)
+            self.assertEqual((sb / "usb/DONE").read_text(encoding="utf-8").strip(), "OK")
+            self.assertFalse(flag.exists(), "noreboot.off must suppress sdata_need_reboot")
+            self.assertIn("NO_REBOOT_FLAG", r4.stdout)
+
+            # 5. Uninstall: first removes files and triggers auto-reboot; second is no-op without reboot
+            r_un1 = self._run_sandboxed(_sandbox_install_script(inst_mod.UNINSTALL_SH, sb), sb)
+            self.assertEqual(r_un1.returncode, 0, r_un1.stdout + r_un1.stderr)
+            self.assertTrue(flag.is_file(), "First uninstall must set sdata_need_reboot")
+            self.assertIn("UNINSTALLED_REBOOTING", r_un1.stdout)
+            flag.unlink()
+            r_un2 = self._run_sandboxed(_sandbox_install_script(inst_mod.UNINSTALL_SH, sb), sb)
+            self.assertEqual(r_un2.returncode, 0, r_un2.stdout + r_un2.stderr)
+            self.assertFalse(flag.exists(), "Second empty uninstall must NOT set sdata_need_reboot")
+            self.assertIn("ALREADY_CLEAN_NO_REBOOT", r_un2.stdout)
+
+        # 6. If /mnt/EFS_RO stays RW after all retries, never auto-reboot
+        with tempfile.TemporaryDirectory() as td:
+            sb = Path(td)
+            _create_sandbox_base(sb, "/dev/fs0p2 32768 26830 5938 82% /mnt/EFS_RO",
+                                 mount_fail_ro_times=99)
+            r_rw = self._run_sandboxed(_sandbox_install_script(inst_mod.INSTALL_SH, sb), sb)
+            self.assertEqual(r_rw.returncode, 0, r_rw.stdout + r_rw.stderr)
+            self.assertFalse((sb / "tmp" / "sdata_need_reboot").exists(),
+                             "Must never auto-reboot when /mnt/EFS_RO is still RW")
+            self.assertIn("still RW -> skipping auto-reboot", r_rw.stdout)
+
+    def test_copie_wrapper_triggers_helper_reboot_only_when_flagged(self):
+        with tempfile.TemporaryDirectory() as td:
+            sb = Path(td)
+            _create_sandbox_base(sb, "/dev/fs0p2 32768 26830 5938 82% /mnt/EFS_RO")
+            real_helper = _get_host_sdata_helper(sb)
+            reboot_log = sb / "reboot_called.log"
+            # Wrapper forwards ping/verify to real host helper, logs sysreboot without rebooting
+            _write_exec(sb / "usb" / "SDATA" / "sdata_helper", f"""#!/bin/sh
+if [ "$1" = "sysreboot" ]; then
+  echo "$*" >> "{reboot_log}"
+  exit 0
+fi
+exec "{real_helper}" "$@"
+""")
+            _write_exec(sb / "usb" / "SDATA" / "install.sh",
+                        _sandbox_install_script(inst_mod.INSTALL_SH, sb))
+            copie_text = _sandbox_copie_script(inst_mod.INSTALL_COPIE, sb)
+
+            # First run: installs & calls sysreboot 3 exactly once, consumes flag
+            r1 = self._run_sandboxed(copie_text, sb)
+            self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+            inst_log1 = (sb / "usb" / "SDATA_INSTALL.log").read_text(encoding="utf-8")
+            self.assertIn("INSTALLED_REBOOTING", inst_log1)
+            self.assertTrue(reboot_log.is_file(), "INSTALL_COPIE should invoke sdata_helper sysreboot 3")
+            self.assertEqual(reboot_log.read_text(encoding="utf-8").splitlines(), ["sysreboot 3"])
+            self.assertFalse((sb / "tmp" / "sdata_need_reboot").exists())
+
+            # Second run with same USB: UP_TO_DATE_NO_REBOOT, no second reboot
+            r2 = self._run_sandboxed(copie_text, sb)
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            inst_log2 = (sb / "usb" / "SDATA_INSTALL.log").read_text(encoding="utf-8")
+            self.assertIn("UP_TO_DATE_NO_REBOOT", inst_log2)
+            self.assertEqual(reboot_log.read_text(encoding="utf-8").splitlines(), ["sysreboot 3"])
 
 
 class TestGenHmiProfileAndVerifyElf(unittest.TestCase):
@@ -535,6 +728,22 @@ class TestGenHmiProfileAndVerifyElf(unittest.TestCase):
         self.assertEqual(velf.PROFILES["cfw"]["soname"], "libsportdata.so")
         self.assertIn("htons", build_mod.SH4_STUBS["libc.so.2"])
         self.assertNotIn("htons", build_mod.SH4_STUBS["libsocket.so.2"])
+        self.assertEqual(velf.PROFILES["helper"]["needed"], {"libc.so.2"})
+        self.assertTrue(velf.PROFILES["helper"]["exec"])
+        self.assertIn("sysmgr_reboot", velf.PROFILES["helper"]["imports"])
+        self.assertIn("sync", velf.PROFILES["helper"]["imports"])
+        for other in ("cfw", "exec", "sd_shim", "sd_core"):
+            self.assertNotIn("sysmgr_reboot", velf.PROFILES[other]["imports"])
+            self.assertNotIn("sync", velf.PROFILES[other]["imports"])
+
+        sample_helper = ROOT / "out/build/sh4_exec/sdata_helper"
+        if sample_helper.exists():
+            rh_ok = subprocess.run([sys.executable, str(ROOT / "tools/verify_sh4_elf.py"),
+                                    "--profile", "helper", str(sample_helper)], capture_output=True, text=True)
+            self.assertEqual(rh_ok.returncode, 0, rh_ok.stdout + rh_ok.stderr)
+            rh_bad = subprocess.run([sys.executable, str(ROOT / "tools/verify_sh4_elf.py"),
+                                     "--profile", "sd_shim", str(sample_helper)], capture_output=True, text=True)
+            self.assertNotEqual(rh_bad.returncode, 0)
 
         # Negative test: mutate copies of existing SH-4 SDPlugin.so if present
         sample_so = ROOT / "out/build/sh4_sd_shim/SDPlugin.so"
@@ -576,25 +785,32 @@ class TestPackagingAndCompliance(unittest.TestCase):
             # Create fake SH-4 binaries & stale legacy archives in isolated OUT
             fake_shim = tdp / "SDPlugin.so"
             fake_core = tdp / "libsportdata_core.so"
+            fake_helper = tdp / "sdata_helper"
             fake_shim.write_bytes(b"\x7fELF" + b"\x00" * 64)
             fake_core.write_bytes(b"\x7fELF" + b"\x00" * 128)
+            fake_helper.write_bytes(b"\x7fELF" + b"\x00" * 96)
             legacy1 = tdp / "E92-SportData-Install.zip"
             legacy2 = tdp / "E92-SportData-Uninstall.zip"
             legacy1.write_bytes(b"stale")
             legacy2.write_bytes(b"stale")
 
-            orig_out, orig_shim, orig_core = inst_mod.OUT, inst_mod.SHIM_SO, inst_mod.CORE_SO
+            orig_out, orig_shim, orig_core, orig_helper = (
+                inst_mod.OUT, inst_mod.SHIM_SO, inst_mod.CORE_SO, inst_mod.HELPER_BIN
+            )
             orig_dump_out = dump_mod.OUT
             try:
                 inst_mod.OUT = tdp
                 inst_mod.SHIM_SO = fake_shim
                 inst_mod.CORE_SO = fake_core
+                inst_mod.HELPER_BIN = fake_helper
                 dump_mod.OUT = tdp
 
                 inst_mod.build_packages()
                 dump_mod.build_dump_usb()
             finally:
-                inst_mod.OUT, inst_mod.SHIM_SO, inst_mod.CORE_SO = orig_out, orig_shim, orig_core
+                inst_mod.OUT, inst_mod.SHIM_SO, inst_mod.CORE_SO, inst_mod.HELPER_BIN = (
+                    orig_out, orig_shim, orig_core, orig_helper
+                )
                 dump_mod.OUT = orig_dump_out
 
             self.assertFalse(legacy1.exists(), "Legacy E92-SportData-Install.zip must be cleaned")
@@ -609,6 +825,10 @@ class TestPackagingAndCompliance(unittest.TestCase):
                     self.assertIn("LICENSE", names, f"{zname} missing LICENSE")
                     self.assertIn("README.txt", names, f"{zname} missing README.txt")
                     self.assertIn("copie_scr.sh", names, f"{zname} missing copie_scr.sh")
+                    if zname == "BMW-CIC-SportData-Install.zip":
+                        self.assertIn("SDATA/sdata_helper", names)
+                    elif zname == "BMW-CIC-SportData-Uninstall.zip":
+                        self.assertIn("SDATA_UNINSTALL/sdata_helper", names)
                     readme = zf.read("README.txt").decode("utf-8")
                     self.assertIn("MITNC-NC-1.0", readme)
                     enc = zf.read("copie_scr.sh")
@@ -793,6 +1013,269 @@ class TestPackagingAndCompliance(unittest.TestCase):
                 )
                 self.assertEqual(r.returncode, 0, f"--verify-b1203 failed:\n{r.stdout}\n{r.stderr}")
                 self.assertIn("PASS: 100%", r.stdout)
+
+
+class TestHsFzAndF18Diag(unittest.TestCase):
+    @staticmethod
+    def _build_hsfz(ctrl: int, payload: bytes) -> bytes:
+        return struct.pack(">IH", len(payload), ctrl) + payload
+
+    def _start_mock_hsfz(self, allow_tester: int = 0xF4):
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(4)
+        port = srv.getsockname()[1]
+        stop_ev = threading.Event()
+        alive_replies = []
+        seen_reqs = []
+
+        def recv_exact(conn, n):
+            buf = b""
+            while len(buf) < n:
+                chunk = conn.recv(n - len(buf))
+                if not chunk:
+                    return None
+                buf += chunk
+            return buf
+
+        def serve():
+            srv.settimeout(0.2)
+            while not stop_ev.is_set():
+                try:
+                    conn, _ = srv.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                conn.settimeout(1.0)
+                try:
+                    sent_alive = False
+                    while not stop_ev.is_set():
+                        hdr = recv_exact(conn, 6)
+                        if not hdr:
+                            break
+                        plen, ctrl = struct.unpack(">IH", hdr)
+                        payload = recv_exact(conn, plen) if plen else b""
+                        if payload is None:
+                            break
+                        if ctrl == 0x0012:
+                            alive_replies.append(payload)
+                            continue
+                        if ctrl != 0x0001 or len(payload) < 3:
+                            continue
+                        tester, target = payload[0], payload[1]
+                        req = payload[2:]
+                        seen_reqs.append((tester, target, req))
+                        if tester != allow_tester:
+                            conn.sendall(self._build_hsfz(0x0010, b""))
+                            continue
+                        # Always send ACK first
+                        conn.sendall(self._build_hsfz(0x0002, bytes([tester, target]) + req))
+                        # Send one Alive Check on first request
+                        if not sent_alive:
+                            sent_alive = True
+                            conn.sendall(self._build_hsfz(0x0012, b"\x00\x00"))
+                        if req == b"\x22\xf1\x90":
+                            # ResponsePending then positive VIN response
+                            conn.sendall(self._build_hsfz(0x0001, bytes([target, tester, 0x7F, 0x22, 0x78])))
+                            vin_rsp = b"\x62\xf1\x90WBA1234567890TEST"
+                            conn.sendall(self._build_hsfz(0x0001, bytes([target, tester]) + vin_rsp))
+                        elif target == 0x12 and req == b"\x22\xf4\x05":
+                            conn.sendall(self._build_hsfz(0x0001, bytes([target, tester, 0x62, 0xF4, 0x05, 0x82])))
+                        elif target == 0x12 and req == b"\x22\xf4\x42":
+                            conn.sendall(self._build_hsfz(0x0001, bytes([target, tester, 0x62, 0xF4, 0x42, 0x37, 0x78])))
+                        elif target == 0x60 and req == b"\x22\xd1\x0d":
+                            conn.sendall(self._build_hsfz(0x0001, bytes([target, tester, 0x62, 0xD1, 0x0D, 0x01, 0x90])))
+                        else:
+                            conn.sendall(self._build_hsfz(0x0001, bytes([target, tester, 0x7F, req[0], 0x31])))
+                except OSError:
+                    pass
+                finally:
+                    conn.close()
+            srv.close()
+
+        th = threading.Thread(target=serve, daemon=True)
+        th.start()
+        return port, stop_ev, th, alive_replies, seen_reqs
+
+    def _get_hsfz_probe_bin(self) -> Path:
+        p = ROOT / "out" / "build" / "host" / "hsfz_probe"
+        if p.is_file():
+            return p
+        self.skipTest("host hsfz_probe not built yet (run python3 tools/build.py --host)")
+
+    def test_hsfz_probe_ping_scan_redact_and_nack_retry(self):
+        probe_bin = self._get_hsfz_probe_bin()
+        port, stop_ev, th, alive_replies, seen_reqs = self._start_mock_hsfz(allow_tester=0xF5)
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                ping_log = Path(td) / "ping.log"
+                r_ping = subprocess.run(
+                    [str(probe_bin), "127.0.0.1", str(port), "--ping", "--log", str(ping_log)],
+                    capture_output=True, text=True, timeout=10,
+                )
+                self.assertEqual(r_ping.returncode, 0, r_ping.stdout)
+                ptxt = ping_log.read_text(encoding="utf-8")
+                self.assertIn("HSFZ_REACHABLE=1", ptxt)
+                self.assertIn("HSFZ_REPLY=1", ptxt)
+                self.assertIn("RX_FRAME ctrl=0x0010", ptxt)
+
+                ping_f5_log = Path(td) / "ping_f5.log"
+                r_ping_f5 = subprocess.run(
+                    [str(probe_bin), "127.0.0.1", str(port), "-t", "F5", "--ping", "--log", str(ping_f5_log)],
+                    capture_output=True, text=True, timeout=10,
+                )
+                self.assertEqual(r_ping_f5.returncode, 0, r_ping_f5.stdout)
+                pf5txt = ping_f5_log.read_text(encoding="utf-8")
+                self.assertIn("RX_FRAME ctrl=0x0002", pf5txt)
+                self.assertIn("RX_FRAME ctrl=0x0012", pf5txt)
+                self.assertIn("[VIN_REDACTED]", pf5txt)
+                self.assertNotIn("WBA1234567890TEST", pf5txt)
+
+                scan_f4 = Path(td) / "scan_f4.log"
+                r_f4 = subprocess.run(
+                    [str(probe_bin), "127.0.0.1", str(port), "-t", "F4", "--scan-f", "--log", str(scan_f4)],
+                    capture_output=True, text=True, timeout=15,
+                )
+                self.assertEqual(r_f4.returncode, 2, r_f4.stdout)
+                f4txt = scan_f4.read_text(encoding="utf-8")
+                self.assertIn("HSFZ_SCAN_EARLY_STOP reason=NO_ECU_ALIVE", f4txt)
+                self.assertIn("HSFZ_SCAN_DONE ok=0 nrc=0 nack=", f4txt)
+                self.assertNotIn("nack=0 ", f4txt)
+
+                scan_f5 = Path(td) / "scan_f5.log"
+                r_f5 = subprocess.run(
+                    [str(probe_bin), "127.0.0.1", str(port), "-t", "F5", "--scan-f", "--log", str(scan_f5)],
+                    capture_output=True, text=True, timeout=15,
+                )
+                self.assertEqual(r_f5.returncode, 0, r_f5.stdout)
+                self.assertTrue(len(alive_replies) >= 1, "Client must respond to Alive Check 0x0012")
+                self.assertEqual(alive_replies[0], b"\x00\xF5")
+                f5txt = scan_f5.read_text(encoding="utf-8")
+                self.assertIn("hdr=62 F1 90 [VIN_REDACTED]", f5txt)
+                self.assertNotIn("WBA1234567890TEST", f5txt)
+                self.assertIn("OK ecu=0x12 req=22F405 len=4 hex=62 F4 05 82", f5txt)
+                self.assertIn("OK ecu=0x12 req=22F442 len=5 hex=62 F4 42 37 78", f5txt)
+                self.assertIn("OK ecu=0x60 req=22D10D len=5 hex=62 D1 0D 01 90", f5txt)
+                # Ensure zero write/clearDTC requests ever emitted
+                for _t, _e, req in seen_reqs:
+                    self.assertIn(req[0], (0x1A, 0x21, 0x22, 0x2C, 0x3E))
+        finally:
+            stop_ev.set()
+            th.join(timeout=2)
+
+    def test_hsfz_probe_udp_discover_and_vin_redaction(self):
+        probe_bin = self._get_hsfz_probe_bin()
+        udp_srv = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        udp_srv.bind(("127.0.0.1", 0))
+        udp_port = udp_srv.getsockname()[1]
+        udp_srv.settimeout(2.0)
+        got_req = []
+
+        def serve_udp():
+            try:
+                data, addr = udp_srv.recvfrom(256)
+                got_req.append(data)
+                if data == b"\x00\x00\x00\x00\x00\x11":
+                    reply = b"DIAGADR10BMWMAC001122334455BMWVINWBA1234567890TEST"
+                    udp_srv.sendto(reply, addr)
+            except OSError:
+                pass
+            finally:
+                udp_srv.close()
+
+        th = threading.Thread(target=serve_udp, daemon=True)
+        th.start()
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                dlog = Path(td) / "disc.log"
+                r = subprocess.run(
+                    [str(probe_bin), "--discover", "--bind", "127.0.0.1", "--dst", "127.0.0.1",
+                     "--port", str(udp_port), "--wait", "800", "--log", str(dlog)],
+                    capture_output=True, text=True, timeout=10,
+                )
+                self.assertEqual(r.returncode, 0, r.stdout)
+                self.assertEqual(got_req, [b"\x00\x00\x00\x00\x00\x11"])
+                txt = dlog.read_text(encoding="utf-8")
+                self.assertIn("HSFZ_DISC ip=127.0.0.1", txt)
+                self.assertIn("DIAGADR10BMWMAC001122334455BMWVIN[VIN_REDACTED]", txt)
+                self.assertNotIn("WBA1234567890TEST", txt)
+                self.assertNotIn("57 42 41 31 32 33", txt)
+                self.assertIn("HSFZ_DISC_DONE count=1", txt)
+        finally:
+            th.join(timeout=2)
+
+    def test_f18_diag_usb_packaging_and_readonly_guarantees(self):
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            fake_moip = tdp / "moip_probe"
+            fake_hsfz = tdp / "hsfz_probe"
+            fake_moip.write_bytes(b"\x7fELF" + b"\x00" * 64)
+            fake_hsfz.write_bytes(b"\x7fELF" + b"\x00" * 64)
+            orig_out = f18_diag_mod.OUT
+            orig_moip = f18_diag_mod.MOIP_PROBE_SH4
+            orig_hsfz = f18_diag_mod.HSFZ_PROBE_SH4
+            try:
+                f18_diag_mod.OUT = tdp
+                f18_diag_mod.MOIP_PROBE_SH4 = fake_moip
+                f18_diag_mod.HSFZ_PROBE_SH4 = fake_hsfz
+                f18_diag_mod.build_f18_diag_usb()
+            finally:
+                f18_diag_mod.OUT = orig_out
+                f18_diag_mod.MOIP_PROBE_SH4 = orig_moip
+                f18_diag_mod.HSFZ_PROBE_SH4 = orig_hsfz
+
+            zp = tdp / "BMW-CIC-F18-Diag-Dump-USB.zip"
+            self.assertTrue(zp.is_file())
+            with zipfile.ZipFile(zp) as zf:
+                names = set(zf.namelist())
+                for req in (
+                    "LICENSE",
+                    "README.txt",
+                    "copie_scr.sh",
+                    "F18_DIAG/collect.sh",
+                    "F18_DIAG/copie_scr_plain.ksh",
+                    "F18_DIAG/moip_probe",
+                    "F18_DIAG/hsfz_probe",
+                ):
+                    self.assertIn(req, names, f"F18 diag zip missing {req}")
+                enc = zf.read("copie_scr.sh")
+                dec = encdec_sh.transform(enc)
+                self.assertTrue(dec.startswith(b"#!/bin/ksh\n"))
+                self.assertNotIn(b"\r", dec)
+                self.assertEqual(encdec_sh.transform(dec), enc)
+                collect = zf.read("F18_DIAG/collect.sh").decode("utf-8")
+                self.assertNotIn("\r", collect)
+                self.assertNotIn("mount -uw", collect)
+                self.assertNotIn("mount -u -w", collect)
+                self.assertNotIn("remount_rw", collect)
+                self.assertNotIn("rm -rf /mnt", collect)
+                self.assertNotRegex(collect, r"(^|\s|\|)(tr|tail|arp)\s")
+                self.assertIn("STAGE1_HMIMAIN_OK", collect)
+                self.assertIn("--discover", collect)
+                self.assertIn("OK_NO_FS0", collect)
+
+    def test_b1203_profiles_have_cds_hooks_and_no_private_paths(self):
+        expected_cds_keys = (
+            "fn_pxy_veh_get=",
+            "fn_pxy_kombi_get=",
+            "fn_engtemp_get=",
+            "fn_engspeed_get=",
+            "fn_fuel_get=",
+            "off_pxy_engtemp=",
+            "off_pxy_engspeed=",
+            "off_pxy_fuel=",
+        )
+        for fname in ("B1203-490-1143A-Build72.ini", "B1203-490-1215A-Build105.ini"):
+            p = ROOT / "profiles" / "hmi_profiles" / fname
+            self.assertTrue(p.is_file(), f"Missing profile {p}")
+            txt = p.read_text(encoding="utf-8")
+            for k in expected_cds_keys:
+                self.assertIn(k, txt, f"{fname} missing {k}")
+            self.assertNotIn("/Users/", txt)
+            self.assertNotIn("WeChat", txt)
+            self.assertNotIn("WBA", txt)
 
 
 if __name__ == "__main__":

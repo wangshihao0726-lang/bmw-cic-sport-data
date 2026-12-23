@@ -67,9 +67,11 @@ enum {
 #define SD_SNAPSHOT_PATH    "/mnt/hbdebug/sdata/snapshot.txt"
 #define SD_PROBE_HITS_LOG   "/mnt/hbdebug/sdata/probe_hits.txt"
 #define SD_LOG_PATH         "/mnt/hbdebug/sdata/sdata.log"
-#define SD_CPL_ROUTE_LOCK   "/mnt/hbdebug/cpl/route.lock"
+#define SD_CPL_ROUTE_LOCK        "/dev/shmem/cpl.route"
+#define SD_CPL_ROUTE_LOCK_LEGACY "/mnt/hbdebug/cpl/route.lock"
 #define SD_NO_BAR_FLAG      "/mnt/hbdebug/sdata/nobar.off"
 #define SD_NO_SPLIT_FLAG    "/mnt/hbdebug/sdata/nosplit.off"
+#define SD_NO_CDS_FLAG      "/mnt/hbdebug/sdata/nocds.off"
 #define SD_NATIVE_TRY_LOCK  "/mnt/hbdebug/sdata/native_try.lock"
 
 #define SD_CORE_ABI_VERSION 2u

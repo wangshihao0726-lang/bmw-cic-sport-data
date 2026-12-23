@@ -6,6 +6,7 @@
   - exec:    moip_probe (ET_EXEC, PT_INTERP=/usr/lib/ldqnx.so.2)
   - sd_shim: SDPlugin.so (NOR Flash 超薄层, 仅导出 pluginAppInfo, 体积 <= 24576B)
   - sd_core: libsportdata_core.so (HDD 核心引擎, 仅导出 sd_core_bind, 零 libgcc sfuncs)
+  - helper:  sdata_helper (U 盘轻量辅助工具, ET_EXEC, 仅依赖 libc.so.2, 体积 <= 32768B)
 """
 import argparse
 import struct
@@ -48,7 +49,7 @@ PROFILES = {
         "soname": None,
         "needed": {"libc.so.2", "libsocket.so.2"},
         "exports": None,
-        "imports": BASE_LIBC_COMMON | BASE_LIBC_FS_DL | BASE_LIBC_QNX_CHAN | BASE_LIBSOCKET | {"_init_libc", "exit", "write"},
+        "imports": BASE_LIBC_COMMON | BASE_LIBC_FS_DL | BASE_LIBC_QNX_CHAN | BASE_LIBSOCKET | {"bind", "setsockopt", "sendto", "recvfrom", "_init_libc", "exit", "write"},
         "max_size": 128 * 1024,
     },
     "sd_shim": {
@@ -69,6 +70,19 @@ PROFILES = {
         "exports": ["sd_core_bind"],
         "imports": BASE_LIBC_COMMON | BASE_LIBC_THREADS | BASE_LIBC_FS_DL | BASE_LIBC_QNX_CHAN | BASE_LIBSOCKET,
         "max_size": 128 * 1024,
+    },
+    "helper": {
+        "exec": True,
+        "soname": None,
+        "needed": {"libc.so.2"},
+        "exports": None,
+        "imports": {
+            "_init_libc", "exit", "write",
+            "fopen", "fread", "fclose",
+            "sync", "sleep", "sysmgr_reboot",
+            "memcpy", "memset",
+        },
+        "max_size": 32 * 1024,
     },
 }
 

@@ -23,8 +23,8 @@
 - **Live Telemetry (5 Focused Metrics)**: Coolant Temp (`°C`), Oil Temp (`°C`), Engine RPM, Battery Voltage (`V`), Remaining Fuel (`L`) + OEM `vehicle.tankrange` (`km`).
 - **Flicker-Free Status Bar Slot**: Per-instance cloned `CGfxLabel` vtable hook prevents BMW's stock `setTime` from clearing the slot every minute (configurable 6-in-1 selector: Off / Coolant / Oil / RPM / Voltage / Fuel).
 - **Right Splitscreen Integration**: Renames the splitscreen trip-computer entry (`cmdId=12`) to `Sport Data` when enabled, with numeric-left / label-right layout so zero truncation (`...`) occurs.
-- **Bilingual UI**: Switch between **简体中文** and **English** directly from the main page (persists to `/mnt/hbdebug/sdata/lang.cfg`).
-- **CarPlay Coexistence**: Uses a 3-letter `Plugins/SDP/` directory and connector `<id>0</id>` (matching `wdijahah/bmw-cic-mmi` `CPL`/`AAP` across C0D–C1A), yields the status bar when `/mnt/hbdebug/cpl/route.lock` is active, and keeps all CarPlay files untouched on install/uninstall.
+- **Multilingual UI**: Cycle between **简体中文**, **English**, and **繁體中文** directly from the main page (persists to `/mnt/hbdebug/sdata/lang.cfg`).
+- **CarPlay / Android Auto Coexistence**: Uses a 3-letter `Plugins/SDP/` directory and connector `<id>0</id>` (matching `wdijahah/bmw-cic-mmi` `CPL`/`AAP` across C0D–C1A) with zero XML ID, symbol, or HMI hook overlap; keeps the status bar and splitscreen visible during CarPlay background audio (tracks `/dev/shmem/cpl.route` in diagnostics and honors manual `nobar.off`/`nosplit.off`); never touches `CPL`/`AAP` files on install/uninstall.
 
 ---
 
@@ -87,9 +87,10 @@ By default, leaving `pid_map.ini` commented out (as in `universal_autoprobe.ini`
    - `OPTIONAL_HMI_PROFILES/` in the package holds reference profiles (B0909 is already built in, so no manual copy is needed for B0909).
    - On upgrade, an existing customized `/mnt/hbdebug/sdata/pid_map.ini` is preserved (run the uninstaller first to switch templates), while an explicitly placed `SDATA/hmi_profile.ini` overwrites and updates the installed profile (the previous copy is backed up to `SDATA_EXPORT/`).
 3. With ignition ON and CIC fully booted, insert the USB drive into the **glovebox USB port**.
-4. Wait ~15–20 seconds and unplug (verify `DONE` contains `OK` on a PC if desired).
-5. Hold the CIC volume knob for ~25 seconds to reboot.
-6. Navigate to **Vehicle Information → Sport Data**.
+4. Wait ~15–20 seconds — CIC **automatically reboots** once installed (same as CarPlay; no need to hold the volume knob). Unplug the USB drive anytime after it restarts.
+   - Built-in byte-level verification (`sdata_helper` runs only from `/tmp`, zero NOR/HDD footprint) skips reboot if the USB stays plugged in after restarting (no reboot loop).
+   - To disable auto-reboot, place an empty file named `noreboot.off` inside `SDATA/` (or `SDATA_UNINSTALL/`).
+5. Navigate to **Vehicle Information → Sport Data**.
 
 To remove completely without touching CarPlay or stock BMW files, use `BMW-CIC-SportData-Uninstall.zip`.
 

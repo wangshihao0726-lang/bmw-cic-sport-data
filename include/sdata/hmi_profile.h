@@ -98,12 +98,24 @@ typedef struct sdata_hmi_profile {
     uint32_t off_sc_optlist;
     uint32_t off_bc2_list;
     uint32_t split_cmd_id;
+
+    /* 可选 B1203 原生 CPxyVehicle / CPxyKombiInterface 遥测函数与成员偏移（0 表示关闭） */
+    uint32_t fn_pxy_veh_get;
+    uint32_t fn_pxy_kombi_get;
+    uint32_t fn_engtemp_get;
+    uint32_t fn_engspeed_get;
+    uint32_t fn_fuel_get;
+    uint32_t off_pxy_engtemp;
+    uint32_t off_pxy_engspeed;
+    uint32_t off_pxy_fuel;
+    uint32_t off_pxy_carspeed;
 } sdata_hmi_profile_t;
 
 void sdata_hmi_profile_init_defaults(sdata_hmi_profile_t *p);
 void sdata_hmi_profile_init_b1203_defaults(sdata_hmi_profile_t *p);
 void sdata_hmi_profile_load_builtin_b0909(sdata_hmi_profile_t *p);
 void sdata_hmi_profile_load_builtin_b1203(sdata_hmi_profile_t *p);
+void sdata_hmi_profile_load_builtin_b1203_b105(sdata_hmi_profile_t *p);
 int  sdata_hmi_profile_validate(const sdata_hmi_profile_t *p);
 int  sdata_hmi_profile_matches_syms(const sdata_hmi_profile_t *p, const uint32_t syms11[SDATA_HMI_SYM_COUNT]);
 int  sdata_hmi_profile_parse_and_match(const char *text, size_t len,

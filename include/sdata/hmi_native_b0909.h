@@ -8,16 +8,36 @@
  * 安全红线：
  *   - 严格通过 11 个导出符号指纹匹配外部 /mnt/hbdebug/sdata/hmi_profile.ini 或内置 B0909 Profile
  *   - 未知固件自动安全降级为 SDATA_NATIVE_NO_PROFILE（绝不跳转硬编码地址，主界面 100% 零崩溃可用）
- *   - 严格受 vptr 校验、isVisible 校验、CarPlay route.lock 礼让、10 秒防循环重启熔断锁保护
+ *   - 严格受 vptr 校验、isVisible 校验、nobar.off/nosplit.off 手动保命开关与 65 秒防循环重启熔断锁保护
+ *   - 与 bmw-cic-mmi CarPlay/AA 的独立 L1 图层、多媒体状态栏及分屏娱乐详情零交集共存
  */
 #ifndef SDATA_HMI_NATIVE_B0909_H
 #define SDATA_HMI_NATIVE_B0909_H
+
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 typedef void (*sdata_native_log_fn)(const char *msg);
+
+typedef struct sdata_native_cds_sample {
+    uint32_t seq;
+    uint32_t updated_ms; /* 仅宿主/测试可选，实车由消费方打 sdata_clock_ms() */
+    int      wt_valid;
+    int32_t  wt_c;       /* °C, -40..150 */
+    int      oil_valid;
+    int32_t  oil_c;      /* °C, -40..180 */
+    int      rpm_valid;
+    int32_t  rpm;        /* rpm, 0..9000 */
+    int      fuel_valid;
+    int32_t  fuel_01l;   /* 0.1L 定点, 0..1000 */
+    int      range_valid;
+    int32_t  range_km;   /* km, 0..2000 */
+    int      spd_valid;
+    int32_t  spd_kmh;    /* km/h, 0..320 */
+} sdata_native_cds_sample_t;
 
 enum {
     SDATA_NATIVE_IDLE          = 0, /* 尚未初始化/等待就绪 */
@@ -37,6 +57,13 @@ void sdata_native_publish(const char *top_slot_utf8,
                           int split_enabled,
                           char col1[5][32],
                           char col2[5][16]);
+void sdata_native_publish_split_title(const char *title_utf8);
+int  sdata_native_decode_cds_speed(int spd_valid, uint16_t raw_spd, int32_t *out_kmh);
+int  sdata_native_decode_cds_raw(int temp_valid, uint8_t raw_wt, uint8_t raw_oil,
+                                 int rpm_valid, uint16_t raw_rpm,
+                                 int fuel_valid, uint8_t raw_tank_l, uint16_t raw_range_km,
+                                 sdata_native_cds_sample_t *out);
+int  sdata_native_read_cds(sdata_native_cds_sample_t *out);
 void sdata_native_shutdown(void);
 
 #ifdef SDATA_HOST_TEST
@@ -44,6 +71,8 @@ void sdata_native_get_published(char *top_out, unsigned top_cap,
                                 int *split_en_out,
                                 char col1_out[5][32],
                                 char col2_out[5][16]);
+void sdata_native_get_published_split_title(char *out, unsigned cap);
+void sdata_native_host_inject_cds(const sdata_native_cds_sample_t *s);
 int  sdata_native_host_run_selftests(const char *tmp_dir);
 #endif
 

@@ -30,12 +30,26 @@ typedef void *(*sdata_thread_fn)(void *arg);
 uint32_t sdata_clock_ms(void);
 void     sdata_sleep_ms(uint32_t ms);
 
+/* 连接指定 IPv4 (网络字节序) 与端口，超时单位毫秒；失败返回 SDATA_BAD_SOCK */
+sdata_sock_t sdata_tcp_connect_ipv4(uint32_t ipv4_netorder, uint16_t port, uint32_t timeout_ms);
 /* 仅连接本地回环 127.0.0.1:<port>，超时单位毫秒；失败返回 SDATA_BAD_SOCK */
 sdata_sock_t sdata_tcp_connect_loopback(uint16_t port, uint32_t timeout_ms);
 /* 带超时的读写：返回 >0 字节数，0 超时，-1 错误/断开 */
 int          sdata_tcp_send_all(sdata_sock_t s, const uint8_t *buf, size_t len, uint32_t deadline_ms);
 int          sdata_tcp_recv_some(sdata_sock_t s, uint8_t *buf, size_t cap, uint32_t deadline_ms);
 void         sdata_tcp_close(sdata_sock_t s);
+
+/* 只读 UDP 广播发现接口（仅探针可执行文件 -DSDATA_NO_THREADS 使用） */
+typedef struct sdata_udp_reply {
+    uint32_t src_ipv4_netorder;
+    uint16_t src_port;
+    uint16_t len;
+    uint8_t  data[256];
+} sdata_udp_reply_t;
+
+int sdata_udp_broadcast_probe(uint32_t bind_ipv4_netorder, uint32_t dst_ipv4_netorder,
+                              uint16_t dst_port, const uint8_t *tx, size_t tx_len,
+                              sdata_udp_reply_t *out, size_t max_out, uint32_t wait_ms);
 
 /* 线程与互斥锁 */
 int  sdata_mutex_init(sdata_mutex_t *m);

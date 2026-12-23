@@ -23,8 +23,8 @@
 - **5 项高频核心遥测**：冷却水温（`°C`）、机油温度（`°C`）、引擎转速（`rpm`）、电瓶电压（`V`）、剩余油量（`L`）+ 原厂续航里程（`km`）。
 - **顶栏零闪烁无缝刷新**：实例级克隆 `CGfxLabel` 虚表拦截原厂 `setTime` 清空槽位，支持 6 选 1 单选菜单（关闭 / 水温 / 机油 / 转速 / 电压 / 油量）。
 - **右侧分屏原生集成**：开启后将分屏菜单项（`cmdId=12`）改名为 `Sport Data`，采用左列大号纯数字 + 右列单位标签排版，彻底消除 `...` 截断。
-- **中英双语一键切换**：主页面内置「界面语言 / Language」按钮，实时切换并持久化至 `/mnt/hbdebug/sdata/lang.cfg`。
-- **CarPlay 无冲突共存**：采用 3 字母 `Plugins/SDP/` 目录与连接器 `<id>0</id>`（与 `wdijahah/bmw-cic-mmi` 的 `CPL`/`AAP` 在 C0D~C1A 全系一致）；CarPlay 激活（`/mnt/hbdebug/cpl/route.lock`）时自动礼让顶栏；安装与卸载绝不触碰 CarPlay 文件。
+- **中英繁三语一键切换**：主页面内置「界面语言 / Language / 介面語言」按钮，实时在 **简体中文 / English / 繁體中文** 间循环切换并持久化至 `/mnt/hbdebug/sdata/lang.cfg`。
+- **CarPlay / Android Auto 无冲突共存**：采用 3 字母 `Plugins/SDP/` 目录与连接器 `<id>0</id>`（与 `wdijahah/bmw-cic-mmi` 的 `CPL`/`AAP` 在 C0D~C1A 全系一致），XML ID、导出符号与 HMI Hook 完全零交集；CarPlay 后台听歌切回原车时保留顶栏与右侧分屏（诊断日志准确记录 `/dev/shmem/cpl.route`，手动关闭用 `nobar.off`/`nosplit.off`）；安装与卸载绝不触碰 `CPL`/`AAP` 文件。
 
 ---
 
@@ -67,9 +67,10 @@
    - 安装包根目录的 `OPTIONAL_HMI_PROFILES/` 仅作参考/扩展模板（B0909 已内置，B0909 车主无需手动复制）。
    - 升级时默认保留车机上已自定义的 `pid_map.ini`（如需更换模板请先用卸载盘清理）；若 U 盘中显式放置了 `SDATA/hmi_profile.ini` 则会直接覆盖更新（旧版自动备份至 `SDATA_EXPORT/`）。
 3. 车辆通电等待 CIC 完全启动后，将 U 盘插入**手套箱 USB 口**。
-4. 等待约 15~20 秒后拔盘（可在电脑确认 U 盘生成 `DONE` 且内容为 `OK`）。
-5. 长按音量旋钮约 25 秒重启 CIC。
-6. 进入 iDrive → **车辆信息 → Sport Data** 即可使用！
+4. 等待约 15~20 秒，装完后 CIC 会**自动黑屏重启**（与 CarPlay 相同，无需手动长按音量旋钮 25 秒）；重启后即可拔盘（可选在电脑确认 `DONE` 为 `OK`）。
+   - 内置字节级校验（`sdata_helper` 仅在 `/tmp` 运行，零 NOR/硬盘占用）：若未及时拔盘导致重启后再次扫描，全部一致会自动跳过重启，绝不死循环。
+   - 如希望关闭自动重启，可在 `SDATA/`（或 `SDATA_UNINSTALL/`）中放置空文件 `noreboot.off`。
+5. 进入 iDrive → **车辆信息 → Sport Data** 即可使用！
 
 如需彻底无损卸载（绝不触碰 CarPlay 与原厂文件），使用 `BMW-CIC-SportData-Uninstall.zip` 即可。
 

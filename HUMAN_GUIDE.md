@@ -47,7 +47,7 @@ Grab a regular USB stick (**8 GB – 32 GB** works best; back up anything import
 
 ---
 
-## 3. Install in 6 Super Easy Steps
+## 3. Install in 5 Super Easy Steps
 
 ### Step 1: Download and **unzip directly onto the USB root**
 
@@ -82,18 +82,17 @@ Wait until your BMW screen has **completely finished booting** to the normal mai
 
 > **Very important!** Use the USB port **inside the passenger glovebox** — **NOT** the USB port in the center armrest!
 
-### Step 4: Wait 20 seconds, then unplug
+### Step 4: Wait 15–20 seconds — CIC reboots automatically!
 
 Nothing scary pops up on screen — that's normal.  
-Wait calmly for **20 seconds** (if your USB stick has a blinking light, wait **5 seconds after it stops blinking**), then pull it out.
+Wait calmly for **15–20 seconds**, and the screen will **automatically go black and reboot** (just like CarPlay — no need to hold the volume knob for 25 seconds!).
 
+- You can unplug the USB drive anytime once the BMW logo comes back.
+- *No reboot loop!* Built-in byte-level check automatically skips rebooting if you forget to unplug the USB stick after restarting.
 - *Optional check*: Plug the USB back into your computer. You should see a tiny file called **`DONE`** containing **`OK`**.
+- *Optional manual reboot*: Place an empty file named `noreboot.off` inside `SDATA/` to skip auto-reboot.
 
-### Step 5: Reboot the head unit
-
-Press and **hold the audio volume knob for about 25 seconds** until the screen goes black, then let go. Wait for the BMW logo to boot back up.
-
-### Step 6: Enjoy!
+### Step 5: Enjoy!
 
 Go to: **Vehicle Information → Sport Data**.  
 All 5 live numbers are ready to go!
@@ -112,7 +111,7 @@ All 5 live numbers are ready to go!
 
 - **Status Bar (Top Slot)**: Pick **1 of 6** options (Off / Coolant / Oil / RPM / Voltage / Fuel) to display right next to the clock, flicker-free.
 - **Right Splitscreen**: Turn it ON, then select **Splitscreen content → Sport Data** on the right side of the screen so you can watch temperatures while navigating.
-- **Language / 界面语言**: One-click switch between **English** and **简体中文** (saved automatically).
+- **Language / 界面语言 / 介面語言**: One-click cycle between **简体中文**, **English**, and **繁體中文** (saved automatically).
 - **CarPlay**: Fully compatible — when CarPlay is active, this plugin politely steps aside from the top bar.
 
 ---

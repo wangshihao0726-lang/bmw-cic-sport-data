@@ -46,6 +46,10 @@ extern int shutdown(int s, int how);
 extern int close(int fd);
 #ifdef SDATA_NO_THREADS
 extern int write(int fd, const void *buf, size_t count);
+extern int bind(int s, const void *addr, uint32_t addrlen);
+extern int setsockopt(int s, int level, int optname, const void *optval, uint32_t optlen);
+extern int sendto(int s, const void *buf, size_t len, int flags, const void *to, uint32_t tolen);
+extern int recvfrom(int s, void *buf, size_t len, int flags, void *from, uint32_t *fromlen);
 #endif
 extern int select(int nfds, void *rfds, void *wfds, void *efds, void *timeout);
 extern uint16_t htons(uint16_t hostshort);
@@ -119,7 +123,7 @@ void sdata_sleep_ms(uint32_t ms)
     }
 }
 
-sdata_sock_t sdata_tcp_connect_loopback(uint16_t port, uint32_t timeout_ms)
+sdata_sock_t sdata_tcp_connect_ipv4(uint32_t ipv4_netorder, uint16_t port, uint32_t timeout_ms)
 {
     int s;
     qnx_sockaddr_in_t addr;
@@ -136,14 +140,19 @@ sdata_sock_t sdata_tcp_connect_loopback(uint16_t port, uint32_t timeout_ms)
     addr.sin_len = 16u;
     addr.sin_family = 2u;
     addr.sin_port = htons(port);
-    /* 127.0.0.1 网络字节序（SH-4 小端内存布局 7F 00 00 01） */
-    addr.sin_addr = 0x0100007fu;
+    addr.sin_addr = ipv4_netorder;
 
     if (connect(s, &addr, (uint32_t)sizeof(addr)) != 0) {
         (void)close(s);
         return SDATA_BAD_SOCK;
     }
     return s;
+}
+
+sdata_sock_t sdata_tcp_connect_loopback(uint16_t port, uint32_t timeout_ms)
+{
+    /* 127.0.0.1 网络字节序（SH-4 小端内存布局 7F 00 00 01） */
+    return sdata_tcp_connect_ipv4(0x0100007fu, port, timeout_ms);
 }
 
 int sdata_tcp_send_all(sdata_sock_t s, const uint8_t *buf, size_t len, uint32_t deadline_ms)
@@ -463,3 +472,91 @@ void sdata_qnx_chan_close(sdata_qnx_chan_t *ch)
         ch->tx_coid = -1;
     }
 }
+
+#ifdef SDATA_NO_THREADS
+int sdata_udp_broadcast_probe(uint32_t bind_ipv4_netorder, uint32_t dst_ipv4_netorder,
+                              uint16_t dst_port, const uint8_t *tx, size_t tx_len,
+                              sdata_udp_reply_t *out, size_t max_out, uint32_t wait_ms)
+{
+    int s;
+    int one = 1;
+    qnx_sockaddr_in_t dst;
+    uint32_t deadline_ms;
+    size_t count = 0u;
+
+    if (!tx || tx_len == 0u || !out || max_out == 0u) return -1;
+    /* AF_INET=2, SOCK_DGRAM=2, protocol=0 */
+    s = socket(2, 2, 0);
+    if (s < 0 || s >= 256) {
+        if (s >= 0) (void)close(s);
+        return -1;
+    }
+
+    /* QNX 6.3.2: SOL_SOCKET=0xffff, SO_BROADCAST=0x0020 (verified on real CIC binary) */
+    (void)setsockopt(s, 0xffff, 0x0020, &one, (uint32_t)sizeof(one));
+
+    if (bind_ipv4_netorder != 0u) {
+        qnx_sockaddr_in_t local;
+        memset(&local, 0, sizeof(local));
+        local.sin_len = 16u;
+        local.sin_family = 2u;
+        local.sin_port = 0u;
+        local.sin_addr = bind_ipv4_netorder;
+        if (bind(s, &local, (uint32_t)sizeof(local)) != 0) {
+            (void)close(s);
+            return -1;
+        }
+    }
+
+    memset(&dst, 0, sizeof(dst));
+    dst.sin_len = 16u;
+    dst.sin_family = 2u;
+    dst.sin_port = htons(dst_port);
+    dst.sin_addr = dst_ipv4_netorder;
+
+    if (sendto(s, tx, tx_len, 0, &dst, (uint32_t)sizeof(dst)) < 0) {
+        (void)close(s);
+        return -1;
+    }
+
+    deadline_ms = sdata_clock_ms() + wait_ms;
+    while (count < max_out) {
+        int32_t left = left_ms(deadline_ms);
+        int32_t sec;
+        int32_t rem;
+        qnx_fd_set_t rfds;
+        qnx_timeval_t tv;
+        qnx_sockaddr_in_t from;
+        uint32_t fromlen = (uint32_t)sizeof(from);
+        int r, n;
+
+        if (left <= 0) break;
+        sec = (int32_t)sdata_udiv32((uint32_t)left, 1000u);
+        rem = left - sec * 1000;
+        qnx_fd_zero(&rfds);
+        if (qnx_fd_set(s, &rfds) != 0) break;
+        tv.tv_sec = sec;
+        tv.tv_usec = rem * 1000;
+
+        r = select(s + 1, &rfds, (void *)0, (void *)0, &tv);
+        if (r <= 0) break;
+
+        memset(&from, 0, sizeof(from));
+        memset(&out[count], 0, sizeof(out[count]));
+        n = recvfrom(s, out[count].data, sizeof(out[count].data), 0, &from, &fromlen);
+        if (n < 0) break;
+        out[count].src_ipv4_netorder = from.sin_addr;
+        /* Convert big-endian network port to host uint16_t without helper */
+        {
+            uint8_t pb[2];
+            memcpy(pb, &from.sin_port, 2u);
+            out[count].src_port = (uint16_t)(((uint16_t)pb[0] << 8) | (uint16_t)pb[1]);
+        }
+        out[count].len = (uint16_t)n;
+        ++count;
+    }
+
+    (void)close(s);
+    return (int)count;
+}
+#endif

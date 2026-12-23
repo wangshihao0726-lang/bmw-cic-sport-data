@@ -42,10 +42,21 @@ enum {
     SDATA_CH_COUNT
 };
 
+/* 纯软件热车/暖机状态机 */
+enum {
+    SDATA_THERM_NONE  = 0,
+    SDATA_THERM_COLD  = 1,
+    SDATA_THERM_WARM  = 2,
+    SDATA_THERM_READY = 3,
+    SDATA_THERM_HOT   = 4
+};
+
 /* 单通道状态标志 */
 #define SDATA_SRC_NONE 0u
 #define SDATA_SRC_MOIP 1u
 #define SDATA_SRC_RHMI 2u
+#define SDATA_SRC_CDS  3u
+#define SDATA_SRC_HSFZ 4u
 
 #define SDATA_PID_MAX_RULES 64u
 #define SDATA_PID_MAX_REQ   16u
@@ -117,6 +128,15 @@ typedef struct sdata_telemetry {
     uint8_t             last_raw_rsp[32];
     uint16_t            last_raw_len;
     uint8_t             last_raw_ecu;
+    /* 本次通电行程峰值记录（超时撤回绝不清零） */
+    int                 peak_wt_valid;
+    int32_t             peak_wt;
+    int                 peak_oil_valid;
+    int32_t             peak_oil;
+    int                 peak_rpm_valid;
+    int32_t             peak_rpm;
+    int                 peak_spd_valid;
+    int32_t             peak_spd;
 } sdata_telemetry_t;
 
 void sdata_telemetry_init(sdata_telemetry_t *t, uint32_t timeout_ms);
@@ -218,6 +238,15 @@ void sdata_format_split_rows_lang(const sdata_telemetry_t *t,
                                   int lang,
                                   char col1[5][32],
                                   char col2[5][16]);
+
+/* 纯软件热车状态计算与多语言标签（冷车/暖机/就绪/高温!） */
+int         sdata_thermal_state(const sdata_telemetry_t *t);
+const char *sdata_thermal_label(int state, int lang);
+
+/* 格式化右侧分屏顶部标题栏（例：运动数据 · 暖机 / Sport Data · Ready） */
+void sdata_format_split_title_lang(const sdata_telemetry_t *t,
+                                   int lang,
+                                   char *out, size_t cap);
 
 /* 从 pid_map.ini 文本缓冲区解析规则（支持主机/SH4 无 stdio 解析） */
 int  sdata_pid_map_parse_text(sdata_pid_map_t *map, const char *text, size_t len);

@@ -77,6 +77,11 @@ void sdata_hmi_profile_init_b1203_defaults(sdata_hmi_profile_t *p)
     p->off_sc_optlist       = SDATA_B1203_OFF_SC_OPTLIST;
     p->off_bc2_list         = SDATA_B1203_OFF_BC2_LIST;
     p->split_cmd_id         = SDATA_B1203_SPLIT_CMD_ID;
+
+    p->off_pxy_engtemp      = SDATA_B1203_OFF_PXY_ENGTEMP;
+    p->off_pxy_engspeed     = SDATA_B1203_OFF_PXY_ENGSPEED;
+    p->off_pxy_fuel         = SDATA_B1203_OFF_PXY_FUEL;
+    p->off_pxy_carspeed     = SDATA_B1203_OFF_PXY_CARSPEED;
 }
 
 void sdata_hmi_profile_load_builtin_b0909(sdata_hmi_profile_t *p)
@@ -157,6 +162,58 @@ void sdata_hmi_profile_load_builtin_b1203(sdata_hmi_profile_t *p)
     p->fn_list_set_text     = SDATA_B1203_FN_LIST_SET_TEXT;
     p->fn_listlock_ctor     = SDATA_B1203_FN_LISTLOCK_CTOR;
     p->fn_listlock_dtor     = SDATA_B1203_FN_LISTLOCK_DTOR;
+
+    p->fn_pxy_veh_get       = SDATA_B1203_FN_PXY_VEH_GET;
+    p->fn_pxy_kombi_get     = SDATA_B1203_FN_PXY_KOMBI_GET;
+    p->fn_engtemp_get       = SDATA_B1203_FN_ENGTEMP_GET;
+    p->fn_engspeed_get      = SDATA_B1203_FN_ENGSPEED_GET;
+    p->fn_fuel_get          = SDATA_B1203_FN_FUEL_GET;
+}
+
+void sdata_hmi_profile_load_builtin_b1203_b105(sdata_hmi_profile_t *p)
+{
+    if (!p) return;
+    sdata_hmi_profile_init_b1203_defaults(p);
+    sdata_str_copy(p->name, sizeof(p->name), "B1203-490-1215A-Build105");
+
+    p->sym_active_statusbar   = SDATA_B1203_B105_ZTV_STATUSBAR_CTRL;
+    p->sym_time_ampm_lbl      = SDATA_B1203_B105_ZTV_STATUSBAR_NORMAL;
+    p->sym_navi_ampm_lbl      = SDATA_B1203_B105_ZTV_STATUSBAR_MAP;
+    p->sym_ctrl_dir           = SDATA_B1203_B105_SYM_CTRL_DIR;
+    p->ztv_cgfxlabel          = SDATA_B1203_B105_ZTV_CGFXLABEL;
+    p->ztv_chmilist           = SDATA_B1203_B105_ZTV_CHMILIST;
+    p->ztv_bc2_ctrl           = SDATA_B1203_B105_ZTV_BC2_CTRL;
+    p->ztv_splitscreen_ctrl   = SDATA_B1203_B105_ZTV_SPLITSCREEN_CTRL;
+    p->ztv_local_conn         = SDATA_B1203_B105_ZTV_LOCAL_CONN;
+    p->ztv_local_msgr         = SDATA_B1203_B105_ZTV_GEN_MSGR;
+    p->ztv_chmitimer          = SDATA_B1203_B105_ZTV_CHMITIMER;
+    p->ztv_comm_adapter       = SDATA_B1203_B105_ZTV_COMM_ADAPTER;
+
+    p->fn_hmistr_ctor         = SDATA_B1203_B105_FN_HMISTR_CTOR;
+    p->fn_hmistr_isempty      = SDATA_B1203_B105_FN_HMISTR_ISEMPTY;
+    p->fn_hmistr_dtor         = SDATA_B1203_B105_FN_HMISTR_DTOR;
+    p->fn_hmistr_assign_utf16 = SDATA_B1203_B105_FN_HMISTR_ASSIGN_U16;
+    p->fn_bar_repos_time      = SDATA_B1203_B105_FN_BAR_NORMAL_UPD;
+    p->fn_bar_map_upd_time    = SDATA_B1203_B105_FN_BAR_MAP_UPD;
+    p->fn_bar_trigger_upd     = SDATA_B1203_B105_FN_BAR_TRIGGER_UPD;
+    p->fn_timer_set           = SDATA_B1203_B105_FN_TIMER_SET;
+    p->fn_timer_kill          = SDATA_B1203_B105_FN_TIMER_KILL;
+    p->fn_astr_ctor           = SDATA_B1203_B105_FN_ASTR_CTOR;
+    p->fn_astr_dtor           = SDATA_B1203_B105_FN_ASTR_DTOR;
+    p->fn_ctrldir_find        = SDATA_B1203_B105_FN_CTRLDIR_FIND;
+    p->fn_listcell_ctor       = SDATA_B1203_B105_FN_LISTCELL_CTOR;
+    p->fn_listcell_dtor       = SDATA_B1203_B105_FN_LISTCELL_DTOR;
+
+    p->fn_list_find_cmd       = SDATA_B1203_B105_FN_LIST_FIND_CMD;
+    p->fn_list_set_text       = SDATA_B1203_B105_FN_LIST_SET_TEXT;
+    p->fn_listlock_ctor       = SDATA_B1203_B105_FN_LISTLOCK_CTOR;
+    p->fn_listlock_dtor       = SDATA_B1203_B105_FN_LISTLOCK_DTOR;
+
+    p->fn_pxy_veh_get         = SDATA_B1203_B105_FN_PXY_VEH_GET;
+    p->fn_pxy_kombi_get       = SDATA_B1203_B105_FN_PXY_KOMBI_GET;
+    p->fn_engtemp_get         = SDATA_B1203_B105_FN_ENGTEMP_GET;
+    p->fn_engspeed_get        = SDATA_B1203_B105_FN_ENGSPEED_GET;
+    p->fn_fuel_get            = SDATA_B1203_B105_FN_FUEL_GET;
 }
 
 static int valid_sym_addr(uint32_t addr)
@@ -180,6 +237,12 @@ static int valid_obj_off(uint32_t off)
 {
     /* SH-4 指针成员读写 (mov.l) 必须 4 字节对齐且处于合理结构体上界内 */
     return ((off & 3u) == 0u && off <= SDATA_HMI_MAX_OFF) ? 1 : 0;
+}
+
+static int valid_opt_pxy_off(uint32_t off)
+{
+    /* 大型服务代理对象（如 CPxyVehicle 超过 20 KB）子对象偏移允许 0 或 <= 0x10000 且 4B 对齐 */
+    return (off == 0u || ((off & 3u) == 0u && off <= 0x10000u)) ? 1 : 0;
 }
 
 int sdata_hmi_profile_validate(const sdata_hmi_profile_t *p)
@@ -214,7 +277,18 @@ int sdata_hmi_profile_validate(const sdata_hmi_profile_t *p)
         !valid_opt_fn_addr(p->fn_list_find_cmd) ||
         !valid_opt_fn_addr(p->fn_list_set_text) ||
         !valid_opt_fn_addr(p->fn_listlock_ctor) ||
-        !valid_opt_fn_addr(p->fn_listlock_dtor)) {
+        !valid_opt_fn_addr(p->fn_listlock_dtor) ||
+        !valid_opt_fn_addr(p->fn_pxy_veh_get) ||
+        !valid_opt_fn_addr(p->fn_pxy_kombi_get) ||
+        !valid_opt_fn_addr(p->fn_engtemp_get) ||
+        !valid_opt_fn_addr(p->fn_engspeed_get) ||
+        !valid_opt_fn_addr(p->fn_fuel_get)) {
+        return 0;
+    }
+    if (!valid_opt_pxy_off(p->off_pxy_engtemp) ||
+        !valid_opt_pxy_off(p->off_pxy_engspeed) ||
+        !valid_opt_pxy_off(p->off_pxy_fuel) ||
+        !valid_opt_pxy_off(p->off_pxy_carspeed)) {
         return 0;
     }
     if (p->vt_list_isvis1 == 0u || p->vt_list_isvis1 > 128u ||
@@ -488,6 +562,16 @@ static int apply_kv(sdata_hmi_profile_t *p, const char *key, const char *val, in
     if (sdata_str_eq(key, "off_sc_optlist"))       { if (parse_u32_auto(val, &u) != 0) return -1; p->off_sc_optlist = u; return 0; }
     if (sdata_str_eq(key, "off_bc2_list"))         { if (parse_u32_auto(val, &u) != 0) return -1; p->off_bc2_list = u; return 0; }
     if (sdata_str_eq(key, "split_cmd_id"))         { if (parse_u32_auto(val, &u) != 0) return -1; p->split_cmd_id = u; return 0; }
+
+    if (sdata_str_eq(key, "fn_pxy_veh_get"))       { if (sdata_parse_hex_u32(val, &u) != 0) return -1; p->fn_pxy_veh_get = u; return 0; }
+    if (sdata_str_eq(key, "fn_pxy_kombi_get"))     { if (sdata_parse_hex_u32(val, &u) != 0) return -1; p->fn_pxy_kombi_get = u; return 0; }
+    if (sdata_str_eq(key, "fn_engtemp_get"))       { if (sdata_parse_hex_u32(val, &u) != 0) return -1; p->fn_engtemp_get = u; return 0; }
+    if (sdata_str_eq(key, "fn_engspeed_get"))      { if (sdata_parse_hex_u32(val, &u) != 0) return -1; p->fn_engspeed_get = u; return 0; }
+    if (sdata_str_eq(key, "fn_fuel_get"))          { if (sdata_parse_hex_u32(val, &u) != 0) return -1; p->fn_fuel_get = u; return 0; }
+    if (sdata_str_eq(key, "off_pxy_engtemp"))      { if (parse_u32_auto(val, &u) != 0) return -1; p->off_pxy_engtemp = u; return 0; }
+    if (sdata_str_eq(key, "off_pxy_engspeed"))     { if (parse_u32_auto(val, &u) != 0) return -1; p->off_pxy_engspeed = u; return 0; }
+    if (sdata_str_eq(key, "off_pxy_fuel"))         { if (parse_u32_auto(val, &u) != 0) return -1; p->off_pxy_fuel = u; return 0; }
+    if (sdata_str_eq(key, "off_pxy_carspeed"))     { if (parse_u32_auto(val, &u) != 0) return -1; p->off_pxy_carspeed = u; return 0; }
 
     /* 未知键忽略以保持前向兼容 */
     return 0;

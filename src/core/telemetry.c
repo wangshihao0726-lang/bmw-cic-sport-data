@@ -32,6 +32,29 @@ void sdata_telemetry_set_num(sdata_telemetry_t *t, unsigned ch, int32_t value,
     t->ch[ch].value = value;
     t->ch[ch].updated_ms = now_ms;
     if (t->ch[ch].updates < 99999999u) ++t->ch[ch].updates;
+
+    /* 维护本次通电行程峰值（仅接受合理物理范围，超时撤回绝不清零） */
+    if (ch == SDATA_CH_WT && value >= -40 && value <= 150) {
+        if (!t->peak_wt_valid || value > t->peak_wt) {
+            t->peak_wt_valid = 1;
+            t->peak_wt = value;
+        }
+    } else if (ch == SDATA_CH_OIL && value >= -40 && value <= 180) {
+        if (!t->peak_oil_valid || value > t->peak_oil) {
+            t->peak_oil_valid = 1;
+            t->peak_oil = value;
+        }
+    } else if (ch == SDATA_CH_RPM && value >= 0 && value <= 9000) {
+        if (!t->peak_rpm_valid || value > t->peak_rpm) {
+            t->peak_rpm_valid = 1;
+            t->peak_rpm = value;
+        }
+    } else if (ch == SDATA_CH_SPD && value >= 0 && value <= 320) {
+        if (!t->peak_spd_valid || value > t->peak_spd) {
+            t->peak_spd_valid = 1;
+            t->peak_spd = value;
+        }
+    }
 }
 
 void sdata_telemetry_set_gear(sdata_telemetry_t *t, const char *gear,
@@ -441,6 +464,9 @@ void sdata_pid_map_load_universal_autoprobe(sdata_pid_map_t *map)
     add_u21_rule(map, SDATA_CH_FUEL, SDATA_ECU_KOMBI, 0x0au,      8u, SDATA_ENC_U16_BE,10u,  0u, 10, 128,   0,   0, 1000);
     add_u22_rule(map, SDATA_CH_FUEL, SDATA_ECU_KOMBI, 0xd1u, 0x0du,3u, SDATA_ENC_U16_BE,5u,  6u,  1,  10,   0,   0, 1000);
     add_u22_rule(map, SDATA_CH_FUEL, SDATA_ECU_KOMBI, 0x20u, 0x10u,3u, SDATA_ENC_U16_BE,5u,  6u,  1,   1,   0,   0, 1000);
+
+    /* SPD 实时车速 (km/h, 0..320) — SAE 标准 UDS 22 F4 0D (1B, 精确 4B 响应)，追加在末尾保索引兼容 */
+    add_u22_vendor_rule(map, SDATA_CH_SPD, SDATA_ECU_DME, SDATA_DME_VENDOR_ANY, 0xf4u, 0x0du, 3u, SDATA_ENC_U8, 4u, 4u, 1, 1, 0, 0, 320);
 }
 
 void sdata_pid_map_load_e92_autoprobe(sdata_pid_map_t *map)
@@ -659,6 +685,84 @@ void sdata_format_native_lines(const sdata_telemetry_t *t,
     }
 }
 
+int sdata_thermal_state(const sdata_telemetry_t *t)
+{
+    int wt_ok, oil_ok;
+    int32_t wt, oil;
+
+    if (!t) return SDATA_THERM_NONE;
+    wt_ok  = t->ch[SDATA_CH_WT].valid ? 1 : 0;
+    oil_ok = t->ch[SDATA_CH_OIL].valid ? 1 : 0;
+    if (!wt_ok && !oil_ok) return SDATA_THERM_NONE;
+
+    wt  = t->ch[SDATA_CH_WT].value;
+    oil = t->ch[SDATA_CH_OIL].value;
+
+    if ((wt_ok && wt >= 112) || (oil_ok && oil >= 125)) {
+        return SDATA_THERM_HOT;
+    }
+    if (oil_ok) {
+        if (oil < 50 || (wt_ok && wt < 50)) return SDATA_THERM_COLD;
+        if (oil < 75 || (wt_ok && wt < 75)) return SDATA_THERM_WARM;
+        return SDATA_THERM_READY;
+    }
+    if (wt < 50) return SDATA_THERM_COLD;
+    if (wt < 75) return SDATA_THERM_WARM;
+    return SDATA_THERM_READY;
+}
+
+const char *sdata_thermal_label(int state, int lang)
+{
+    if (lang == SDATA_LANG_EN) {
+        switch (state) {
+        case SDATA_THERM_COLD:  return "Cold";
+        case SDATA_THERM_WARM:  return "Warmup";
+        case SDATA_THERM_READY: return "Ready";
+        case SDATA_THERM_HOT:   return "Hot!";
+        default:                return "";
+        }
+    }
+    if (lang == SDATA_LANG_ZH_TW) {
+        switch (state) {
+        case SDATA_THERM_COLD:  return "\xe5\x86\xb7\xe8\xbb\x8a";         /* 冷車 */
+        case SDATA_THERM_WARM:  return "\xe6\x9a\x96\xe6\xa9\x9f";         /* 暖機 */
+        case SDATA_THERM_READY: return "\xe5\xb0\xb1\xe7\xb7\x92";         /* 就緒 */
+        case SDATA_THERM_HOT:   return "\xe9\xab\x98\xe6\xba\xab!";        /* 高溫! */
+        default:                return "";
+        }
+    }
+    switch (state) {
+    case SDATA_THERM_COLD:  return "\xe5\x86\xb7\xe8\xbd\xa6";         /* 冷车 */
+    case SDATA_THERM_WARM:  return "\xe6\x9a\x96\xe6\x9c\xba";         /* 暖机 */
+    case SDATA_THERM_READY: return "\xe5\xb0\xb1\xe7\xbb\xaa";         /* 就绪 */
+    case SDATA_THERM_HOT:   return "\xe9\xab\x98\xe6\xb8\xa9!";        /* 高温! */
+    default:                return "";
+    }
+}
+
+void sdata_format_split_title_lang(const sdata_telemetry_t *t,
+                                   int lang,
+                                   char *out, size_t cap)
+{
+    int therm;
+    const char *base;
+    if (!out || cap == 0u) return;
+    out[0] = '\0';
+    if (lang == SDATA_LANG_EN) {
+        base = "Sport Data";
+    } else if (lang == SDATA_LANG_ZH_TW) {
+        base = "\xe9\x81\x8b\xe5\x8b\x95\xe6\x95\xb8\xe6\x93\x9a"; /* 運動數據 */
+    } else {
+        base = "\xe8\xbf\x90\xe5\x8a\xa8\xe6\x95\xb0\xe6\x8d\xae"; /* 运动数据 */
+    }
+    sdata_str_append(out, cap, base);
+    therm = sdata_thermal_state(t);
+    if (therm != SDATA_THERM_NONE) {
+        sdata_str_append(out, cap, " \xc2\xb7 "); /* · */
+        sdata_str_append(out, cap, sdata_thermal_label(therm, lang));
+    }
+}
+
 void sdata_format_main_lines_lang(const sdata_telemetry_t *t,
                                   int bar_mode,
                                   int split_enabled,
@@ -668,48 +772,86 @@ void sdata_format_main_lines_lang(const sdata_telemetry_t *t,
 {
     unsigned i;
     int is_en = (lang == SDATA_LANG_EN) ? 1 : 0;
+    int is_tw = (lang == SDATA_LANG_ZH_TW) ? 1 : 0;
     int no_prof = (native_status == SDATA_NATIVE_NO_PROFILE) ? 1 : 0;
+    int therm;
     if (!t || !lines) return;
     for (i = 0u; i < 8u; ++i) lines[i][0] = '\0';
+    therm = sdata_thermal_state(t);
 
-    /* 行 0: WT */
-    sdata_str_append(lines[0], 96u, is_en ? "Coolant Temp  " : "\xe5\x86\xb7\xe5\x8d\xb4\xe6\xb0\xb4\xe6\xb8\xa9      ");
+    /* 行 0: WT (+ 热车状态徽标) */
+    sdata_str_append(lines[0], 96u, is_en ? "Coolant Temp  "
+                                  : is_tw ? "\xe5\x86\xb7\xe5\x8d\xbb\xe6\xb0\xb4\xe6\xba\xab      "
+                                          : "\xe5\x86\xb7\xe5\x8d\xb4\xe6\xb0\xb4\xe6\xb8\xa9      ");
     if (t->ch[SDATA_CH_WT].valid) {
         sdata_append_i32(lines[0], 96u, t->ch[SDATA_CH_WT].value);
         sdata_str_append(lines[0], 96u, " \xc2\xb0" "C");
+        if (therm != SDATA_THERM_NONE) {
+            sdata_str_append(lines[0], 96u, "  [");
+            sdata_str_append(lines[0], 96u, sdata_thermal_label(therm, lang));
+            sdata_str_append(lines[0], 96u, "]");
+        }
     } else {
         sdata_str_append(lines[0], 96u, "--");
     }
 
-    /* 行 1: OIL */
-    sdata_str_append(lines[1], 96u, is_en ? "Oil Temp      " : "\xe6\x9c\xba\xe6\xb2\xb9\xe6\xb8\xa9\xe5\xba\xa6      ");
+    /* 行 1: OIL (+ 行程峰值) */
+    sdata_str_append(lines[1], 96u, is_en ? "Oil Temp      "
+                                  : is_tw ? "\xe6\xa9\x9f\xe6\xb2\xb9\xe6\xba\xab\xe5\xba\xa6      "
+                                          : "\xe6\x9c\xba\xe6\xb2\xb9\xe6\xb8\xa9\xe5\xba\xa6      ");
     if (t->ch[SDATA_CH_OIL].valid) {
         sdata_append_i32(lines[1], 96u, t->ch[SDATA_CH_OIL].value);
         sdata_str_append(lines[1], 96u, " \xc2\xb0" "C");
+        if (t->peak_oil_valid && t->peak_oil > t->ch[SDATA_CH_OIL].value) {
+            sdata_str_append(lines[1], 96u, is_en ? "  (Pk " : "  (\xe5\xb3\xb0 ");
+            sdata_append_i32(lines[1], 96u, t->peak_oil);
+            sdata_str_append(lines[1], 96u, ")");
+        }
     } else {
         sdata_str_append(lines[1], 96u, "--");
     }
 
-    /* 行 2: RPM */
-    sdata_str_append(lines[2], 96u, is_en ? "Engine RPM    " : "\xe5\xbc\x95\xe6\x93\x8e\xe8\xbd\xac\xe9\x80\x9f      ");
+    /* 行 2: RPM (+ 行程峰值) */
+    sdata_str_append(lines[2], 96u, is_en ? "Engine RPM    "
+                                  : is_tw ? "\xe5\xbc\x95\xe6\x93\x8e\xe8\xbd\x89\xe9\x80\x9f      "
+                                          : "\xe5\xbc\x95\xe6\x93\x8e\xe8\xbd\xac\xe9\x80\x9f      ");
     if (t->ch[SDATA_CH_RPM].valid) {
         sdata_append_i32(lines[2], 96u, t->ch[SDATA_CH_RPM].value);
         sdata_str_append(lines[2], 96u, " rpm");
+        if (t->peak_rpm_valid && t->peak_rpm > t->ch[SDATA_CH_RPM].value) {
+            sdata_str_append(lines[2], 96u, is_en ? "  (Pk " : "  (\xe5\xb3\xb0 ");
+            sdata_append_i32(lines[2], 96u, t->peak_rpm);
+            sdata_str_append(lines[2], 96u, ")");
+        }
     } else {
         sdata_str_append(lines[2], 96u, "--");
     }
 
-    /* 行 3: VOLT */
-    sdata_str_append(lines[3], 96u, is_en ? "Battery Volt  " : "\xe7\x94\xb5\xe7\x93\xb6\xe7\x94\xb5\xe5\x8e\x8b      ");
+    /* 行 3: VOLT (+ 车速及峰值，若车速无效则保持原样) */
+    sdata_str_append(lines[3], 96u, is_en ? "Battery Volt  "
+                                  : is_tw ? "\xe9\x9b\xbb\xe7\x93\xb6\xe9\x9b\xbb\xe5\xa3\x93      "
+                                          : "\xe7\x94\xb5\xe7\x93\xb6\xe7\x94\xb5\xe5\x8e\x8b      ");
     if (t->ch[SDATA_CH_VOLT].valid) {
         sdata_append_fixed(lines[3], 96u, t->ch[SDATA_CH_VOLT].value, 1u);
         sdata_str_append(lines[3], 96u, " V");
     } else {
         sdata_str_append(lines[3], 96u, "--");
     }
+    if (t->ch[SDATA_CH_SPD].valid) {
+        sdata_str_append(lines[3], 96u, "  |  ");
+        sdata_append_i32(lines[3], 96u, t->ch[SDATA_CH_SPD].value);
+        sdata_str_append(lines[3], 96u, " km/h");
+        if (t->peak_spd_valid && t->peak_spd > t->ch[SDATA_CH_SPD].value) {
+            sdata_str_append(lines[3], 96u, is_en ? " (Pk " : " (\xe5\xb3\xb0 ");
+            sdata_append_i32(lines[3], 96u, t->peak_spd);
+            sdata_str_append(lines[3], 96u, ")");
+        }
+    }
 
     /* 行 4: FUEL */
-    sdata_str_append(lines[4], 96u, is_en ? "Fuel Level    " : "\xe5\x89\xa9\xe4\xbd\x99\xe6\xb2\xb9\xe9\x87\x8f      ");
+    sdata_str_append(lines[4], 96u, is_en ? "Fuel Level    "
+                                  : is_tw ? "\xe5\x89\xa9\xe9\xa4\x98\xe6\xb2\xb9\xe9\x87\x8f      "
+                                          : "\xe5\x89\xa9\xe4\xbd\x99\xe6\xb2\xb9\xe9\x87\x8f      ");
     if (t->ch[SDATA_CH_FUEL].valid) {
         sdata_append_fixed(lines[4], 96u, t->ch[SDATA_CH_FUEL].value, 1u);
         sdata_str_append(lines[4], 96u, " L");
@@ -729,6 +871,14 @@ void sdata_format_main_lines_lang(const sdata_telemetry_t *t,
             sdata_str_append(lines[5], 96u, "Needs Profile >");
         } else {
             sdata_str_append(lines[5], 96u, sdata_bar_mode_label(bar_mode, SDATA_LANG_EN));
+            sdata_str_append(lines[5], 96u, " >");
+        }
+    } else if (is_tw) {
+        sdata_str_append(lines[5], 96u, "\xe9\xa0\x82\xe6\xac\x84\xe9\xa1\xaf\xe7\xa4\xba      ");
+        if (no_prof) {
+            sdata_str_append(lines[5], 96u, "\xe9\x9c\x80\xe5\x8c\xb9\xe9\x85\x8dProfile >");
+        } else {
+            sdata_str_append(lines[5], 96u, sdata_bar_mode_label(bar_mode, SDATA_LANG_ZH_TW));
             sdata_str_append(lines[5], 96u, " >");
         }
     } else {
@@ -751,6 +901,15 @@ void sdata_format_main_lines_lang(const sdata_telemetry_t *t,
         } else {
             sdata_str_append(lines[6], 96u, "OFF");
         }
+    } else if (is_tw) {
+        sdata_str_append(lines[6], 96u, "\xe5\x8f\xb3\xe5\x81\xb4\xe5\x88\x86\xe5\xb1\x8f      ");
+        if (no_prof) {
+            sdata_str_append(lines[6], 96u, "\xe9\x9c\x80\xe5\x8c\xb9\xe9\x85\x8dProfile");
+        } else if (split_enabled) {
+            sdata_str_append(lines[6], 96u, "\xe5\xb7\xb2\xe9\x96\x8b\xe5\x95\x9f(\xe9\x81\xb8Sport Data)");
+        } else {
+            sdata_str_append(lines[6], 96u, "\xe5\xb7\xb2\xe9\x97\x9c\xe9\x96\x89");
+        }
     } else {
         sdata_str_append(lines[6], 96u, "\xe5\x8f\xb3\xe4\xbe\xa7\xe5\x88\x86\xe5\xb1\x8f      ");
         if (no_prof) {
@@ -765,6 +924,8 @@ void sdata_format_main_lines_lang(const sdata_telemetry_t *t,
     /* 行 7: 语言切换 */
     if (is_en) {
         sdata_str_copy(lines[7], 96u, "Language      English >");
+    } else if (is_tw) {
+        sdata_str_copy(lines[7], 96u, "\xe4\xbb\x8b\xe9\x9d\xa2\xe8\xaa\x9e\xe8\xa8\x80      \xe7\xb9\x81\xe9\xab\x94\xe4\xb8\xad\xe6\x96\x87 >");
     } else {
         sdata_str_copy(lines[7], 96u, "\xe7\x95\x8c\xe9\x9d\xa2\xe8\xaf\xad\xe8\xa8\x80      \xe7\xae\x80\xe4\xbd\x93\xe4\xb8\xad\xe6\x96\x87 >");
     }
@@ -791,6 +952,7 @@ void sdata_format_top_menu_lang(int bar_mode,
 {
     int i;
     int is_en = (lang == SDATA_LANG_EN) ? 1 : 0;
+    int is_tw = (lang == SDATA_LANG_ZH_TW) ? 1 : 0;
     if (!opts || !hint) return;
     for (i = 0; i < 6; ++i) {
         opts[i][0] = '\0';
@@ -804,6 +966,9 @@ void sdata_format_top_menu_lang(int bar_mode,
     hint[0] = '\0';
     if (is_en) {
         sdata_str_copy(hint, 96u, "Show 1 item next to clock; press Back after selecting");
+    } else if (is_tw) {
+        sdata_str_copy(hint, 96u,
+            "\xe9\xa0\x82\xe9\x83\xa8\xe6\x99\x82\xe9\x96\x93\xe6\x97\x81\xe6\x9c\x80\xe5\xa4\x9a\xe9\xa1\xaf\xe7\xa4\xba 1 \xe9\xa0\x85\xef\xbc\x8c\xe9\x81\xb8\xe5\xbe\x8c\xe6\x8c\x89\xe8\xbf\x94\xe5\x9b\x9e\xe9\x8d\xb5\xe7\x94\x9f\xe6\x95\x88");
     } else {
         sdata_str_copy(hint, 96u,
             "\xe9\xa1\xb6\xe9\x83\xa8\xe6\x97\xb6\xe9\x97\xb4\xe6\x97\x81\xe6\x9c\x80\xe5\xa4\x9a\xe6\x98\xbe\xe7\xa4\xba 1 \xe9\xa1\xb9\xef\xbc\x8c\xe9\x80\x89\xe5\x90\x8e\xe6\x8c\x89\xe8\xbf\x94\xe5\x9b\x9e\xe9\x94\xae\xe7\x94\x9f\xe6\x95\x88");
@@ -824,6 +989,7 @@ void sdata_format_split_rows_lang(const sdata_telemetry_t *t,
 {
     unsigned i;
     int is_en = (lang == SDATA_LANG_EN) ? 1 : 0;
+    int is_tw = (lang == SDATA_LANG_ZH_TW) ? 1 : 0;
     if (!t || !col1 || !col2) return;
     for (i = 0u; i < 5u; ++i) {
         col1[i][0] = '\0';
@@ -832,23 +998,33 @@ void sdata_format_split_rows_lang(const sdata_telemetry_t *t,
 
     if (t->ch[SDATA_CH_WT].valid) sdata_append_i32(col1[0], 32u, t->ch[SDATA_CH_WT].value);
     else sdata_str_copy(col1[0], 32u, "--");
-    sdata_str_copy(col2[0], 16u, is_en ? "\xc2\xb0" "C WT" : "\xc2\xb0" "C \xe6\xb0\xb4\xe6\xb8\xa9");
+    sdata_str_copy(col2[0], 16u, is_en ? "\xc2\xb0" "C WT"
+                               : is_tw ? "\xc2\xb0" "C \xe6\xb0\xb4\xe6\xba\xab"
+                                       : "\xc2\xb0" "C \xe6\xb0\xb4\xe6\xb8\xa9");
 
     if (t->ch[SDATA_CH_OIL].valid) sdata_append_i32(col1[1], 32u, t->ch[SDATA_CH_OIL].value);
     else sdata_str_copy(col1[1], 32u, "--");
-    sdata_str_copy(col2[1], 16u, is_en ? "\xc2\xb0" "C OIL" : "\xc2\xb0" "C \xe6\x9c\xba\xe6\xb2\xb9");
+    sdata_str_copy(col2[1], 16u, is_en ? "\xc2\xb0" "C OIL"
+                               : is_tw ? "\xc2\xb0" "C \xe6\xa9\x9f\xe6\xb2\xb9"
+                                       : "\xc2\xb0" "C \xe6\x9c\xba\xe6\xb2\xb9");
 
     if (t->ch[SDATA_CH_RPM].valid) sdata_append_i32(col1[2], 32u, t->ch[SDATA_CH_RPM].value);
     else sdata_str_copy(col1[2], 32u, "--");
-    sdata_str_copy(col2[2], 16u, is_en ? "rpm" : "rpm \xe8\xbd\xac\xe9\x80\x9f");
+    sdata_str_copy(col2[2], 16u, is_en ? "rpm"
+                               : is_tw ? "rpm \xe8\xbd\x89\xe9\x80\x9f"
+                                       : "rpm \xe8\xbd\xac\xe9\x80\x9f");
 
     if (t->ch[SDATA_CH_VOLT].valid) sdata_append_fixed(col1[3], 32u, t->ch[SDATA_CH_VOLT].value, 1u);
     else sdata_str_copy(col1[3], 32u, "--");
-    sdata_str_copy(col2[3], 16u, is_en ? "V BAT" : "V \xe7\x94\xb5\xe5\x8e\x8b");
+    sdata_str_copy(col2[3], 16u, is_en ? "V BAT"
+                               : is_tw ? "V \xe9\x9b\xbb\xe5\xa3\x93"
+                                       : "V \xe7\x94\xb5\xe5\x8e\x8b");
 
     if (t->ch[SDATA_CH_FUEL].valid) sdata_append_fixed(col1[4], 32u, t->ch[SDATA_CH_FUEL].value, 1u);
     else sdata_str_copy(col1[4], 32u, "--");
-    sdata_str_copy(col2[4], 16u, is_en ? "L FUEL" : "L \xe6\xb2\xb9\xe9\x87\x8f");
+    sdata_str_copy(col2[4], 16u, is_en ? "L FUEL"
+                               : is_tw ? "L \xe6\xb2\xb9\xe9\x87\x8f"
+                                       : "L \xe6\xb2\xb9\xe9\x87\x8f");
 }
 
 void sdata_format_v7_split_rows(const sdata_telemetry_t *t,
@@ -1149,6 +1325,18 @@ size_t sdata_telemetry_format_snapshot(const sdata_telemetry_t *t,
     sdata_str_append(out, cap, "rhmi spd="); sdata_append_u32(out, cap, t->rhmi_speed_events);
     sdata_str_append(out, cap, " fuel="); sdata_append_u32(out, cap, t->rhmi_fuel_events);
     sdata_str_append(out, cap, " clk="); sdata_append_u32(out, cap, t->rhmi_clock_events);
+    sdata_str_append(out, cap, "\n");
+
+    sdata_str_append(out, cap, "thermal=");
+    sdata_append_i32(out, cap, sdata_thermal_state(t));
+    sdata_str_append(out, cap, " peak wt=");
+    if (t->peak_wt_valid) sdata_append_i32(out, cap, t->peak_wt); else sdata_str_append(out, cap, "--");
+    sdata_str_append(out, cap, " oil=");
+    if (t->peak_oil_valid) sdata_append_i32(out, cap, t->peak_oil); else sdata_str_append(out, cap, "--");
+    sdata_str_append(out, cap, " rpm=");
+    if (t->peak_rpm_valid) sdata_append_i32(out, cap, t->peak_rpm); else sdata_str_append(out, cap, "--");
+    sdata_str_append(out, cap, " spd=");
+    if (t->peak_spd_valid) sdata_append_i32(out, cap, t->peak_spd); else sdata_str_append(out, cap, "--");
     sdata_str_append(out, cap, "\n");
 
     if (t->last_raw_len > 0u) {

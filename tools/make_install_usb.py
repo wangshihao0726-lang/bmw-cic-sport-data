@@ -28,6 +28,7 @@ ASSETS = ROOT / "assets" / "sdata"
 HMI_PROFILES_DIR = ROOT / "profiles" / "hmi_profiles"
 SHIM_SO = OUT / "build" / "sh4_sd_shim" / "SDPlugin.so"
 CORE_SO = OUT / "build" / "sh4_sd_core" / "libsportdata_core.so"
+HELPER_BIN = OUT / "build" / "sh4_exec" / "sdata_helper"
 
 sys.path.insert(0, str(ROOT / "tools"))
 from encdec_sh import transform  # noqa: E402
@@ -45,9 +46,22 @@ for d in /fs/usb0 /fs/usb1 /fs/usb2; do
   fi
 done
 [ -n "$USB" ] || exit 1
+rm -f /tmp/sdata_need_reboot 2>/dev/null
 /bin/ksh "$USB/SDATA/install.sh" "$USB" > "$USB/SDATA_INSTALL.log" 2>&1
+RC=$?
 /bin/sync 2>/dev/null
 sync 2>/dev/null
+if [ "$RC" -eq 0 ] && [ -f /tmp/sdata_need_reboot ]; then
+  rm -f /tmp/sdata_need_reboot 2>/dev/null
+  if [ -x /tmp/sdata_helper ]; then
+    /tmp/sdata_helper sysreboot 3 >/dev/null 2>&1
+  else
+    sleep 3 2>/dev/null
+    /bin/sync 2>/dev/null
+    sync 2>/dev/null
+    shutdown -b 2>/dev/null || reboot 2>/dev/null || true
+  fi
+fi
 exit 0
 """
 
@@ -63,7 +77,13 @@ EFS_DIR="$PLUG/SDP"
 LEGACY_EFS_DIR="$PLUG/SDATA"
 HDD_DIR="/mnt/hbdebug/sdata"
 EXPORT_DIR="$USB/SDATA_EXPORT"
+HELPER="/tmp/sdata_helper"
+REBOOT_FLAG="/tmp/sdata_need_reboot"
+HAS_HELPER=0
+CHANGED=0
 EFS_RW=0
+
+rm -f "$REBOOT_FLAG" "$HELPER" 2>/dev/null || true
 
 flush() {
   /bin/sync 2>/dev/null
@@ -74,6 +94,7 @@ remount_rw() {
   mount -uw /mnt/EFS_RO 2>/dev/null && return 0
   mount -u -o rw /mnt/EFS_RO 2>/dev/null && return 0
   mount -uw -o noatime /mnt/EFS_RO 2>/dev/null && return 0
+  mount -u -w /dev/fs0p3 /mnt/EFS_RO 2>/dev/null && return 0
   return 1
 }
 
@@ -81,6 +102,7 @@ remount_ro() {
   mount -ur /mnt/EFS_RO 2>/dev/null && return 0
   mount -u -o ro /mnt/EFS_RO 2>/dev/null && return 0
   mount -ur -o noatime /mnt/EFS_RO 2>/dev/null && return 0
+  mount -u -r /dev/fs0p3 /mnt/EFS_RO 2>/dev/null && return 0
   return 1
 }
 
@@ -162,11 +184,23 @@ get_efs_avail_kb() {
   }
 }
 
+files_match() {
+  if [ "$HAS_HELPER" -eq 1 ] && [ -f "$1" ] && [ -f "$2" ]; then
+    "$HELPER" verify "$1" "$2" >/dev/null 2>&1 && return 0
+  fi
+  return 1
+}
+
 inst_file() {
   ISRC="$1"
   IDST="$2"
   IMODE="$3"
   ALLOW_LOWSPACE="$4"
+
+  if files_match "$IDST" "$ISRC"; then
+    echo "SAME: $IDST"
+    return 0
+  fi
 
   rm -f "$IDST.new"
   if cp "$ISRC" "$IDST.new" && [ -s "$IDST.new" ]; then
@@ -176,6 +210,11 @@ inst_file() {
       return 1
     }
     [ -s "$IDST" ] || return 1
+    if [ "$HAS_HELPER" -eq 1 ]; then
+      "$HELPER" verify "$IDST" "$ISRC" >/dev/null 2>&1 || return 1
+    fi
+    CHANGED=1
+    echo "UPDATED: $IDST"
     return 0
   fi
   rm -f "$IDST.new"
@@ -186,6 +225,11 @@ inst_file() {
     cp "$ISRC" "$IDST" || return 1
     chmod "$IMODE" "$IDST" || return 1
     [ -s "$IDST" ] || return 1
+    if [ "$HAS_HELPER" -eq 1 ]; then
+      "$HELPER" verify "$IDST" "$ISRC" >/dev/null 2>&1 || return 1
+    fi
+    CHANGED=1
+    echo "UPDATED: $IDST"
     return 0
   fi
   return 1
@@ -243,8 +287,6 @@ if [ -d "$HDD_DIR" ]; then
       echo "EXPORTED: $f"
     fi
   done
-  rm -f "$HDD_DIR/shim.log" "$HDD_DIR/native_try.lock"
-  echo "INFO: cleared old shim.log & native_try.lock for fresh boot (kept user configs)"
 fi
 
 # 2. Validate package integrity
@@ -253,6 +295,18 @@ for f in SDPlugin.so SDPlugin.manifest SDPlugin.xml libsportdata_core.so pid_map
     fail "FAIL_MISSING_$f" "missing or empty $SRC/$f"
   fi
 done
+
+if [ -s "$SRC/sdata_helper" ]; then
+  if cp "$SRC/sdata_helper" "$HELPER" 2>/dev/null && chmod 755 "$HELPER" 2>/dev/null && "$HELPER" ping >/dev/null 2>&1 && "$HELPER" verify "$HELPER" "$SRC/sdata_helper" >/dev/null 2>&1; then
+    HAS_HELPER=1
+    echo "INFO: sdata_helper verified in /tmp"
+  else
+    rm -f "$HELPER" 2>/dev/null || true
+    echo "WARN: sdata_helper self-test failed, continuing without byte-verify"
+  fi
+else
+  echo "WARN: sdata_helper not found on USB"
+fi
 
 # 3. Check CarPlay coexistence & log existing pluginAppConnector <id> values (diagnostic only)
 if [ -d "$PLUG/CPL" ]; then
@@ -340,24 +394,44 @@ fi
 flush
 
 # 5. Deploy thin shim to NOR Flash (/mnt/EFS_RO/Hmi/data/ro/Plugins/SDP)
-remount_rw || fail "FAIL_REMOUNT_RW" "cannot remount /mnt/EFS_RO read-write"
-EFS_RW=1
-[ -d "$PLUG" ] || mkdir "$PLUG" || fail "FAIL_MKDIR_PLUGINS" "cannot create $PLUG"
-[ -d "$EFS_DIR" ] || mkdir "$EFS_DIR" || fail "FAIL_MKDIR_SDP" "cannot create $EFS_DIR"
-inst_file "$SRC/SDPlugin.so" "$EFS_DIR/SDPlugin.so" 555 1 || rollback_efs_and_fail "FAIL_COPY_SHIM_SO" "failed to install SDPlugin.so"
-inst_file "$MANIFEST_SRC" "$EFS_DIR/SDPlugin.manifest" 555 1 || rollback_efs_and_fail "FAIL_COPY_MANIFEST" "failed to install SDPlugin.manifest"
-inst_file "$SRC/SDPlugin.xml" "$EFS_DIR/SDPlugin.xml" 555 1 || rollback_efs_and_fail "FAIL_COPY_XML" "failed to install SDPlugin.xml"
-# Migrate & remove legacy 5-letter Plugins/SDATA only after all SDP files succeeded
-if [ -d "$LEGACY_EFS_DIR" ]; then
-  rm -rf "$LEGACY_EFS_DIR" && echo "INFO: migrated & removed legacy $LEGACY_EFS_DIR" || echo "WARN: failed to remove legacy $LEGACY_EFS_DIR"
+NEED_NOR=0
+if [ ! -d "$EFS_DIR" ] || [ -d "$LEGACY_EFS_DIR" ]; then
+  NEED_NOR=1
+elif ! files_match "$EFS_DIR/SDPlugin.so" "$SRC/SDPlugin.so"; then
+  NEED_NOR=1
+elif ! files_match "$EFS_DIR/SDPlugin.manifest" "$MANIFEST_SRC"; then
+  NEED_NOR=1
+elif ! files_match "$EFS_DIR/SDPlugin.xml" "$SRC/SDPlugin.xml"; then
+  NEED_NOR=1
 fi
-flush
-if remount_ro; then
-  EFS_RW=0
+
+if [ "$NEED_NOR" -eq 1 ]; then
+  remount_rw || fail "FAIL_REMOUNT_RW" "cannot remount /mnt/EFS_RO read-write"
+  EFS_RW=1
+  [ -d "$PLUG" ] || mkdir "$PLUG" || fail "FAIL_MKDIR_PLUGINS" "cannot create $PLUG"
+  [ -d "$EFS_DIR" ] || mkdir "$EFS_DIR" || fail "FAIL_MKDIR_SDP" "cannot create $EFS_DIR"
+  inst_file "$SRC/SDPlugin.so" "$EFS_DIR/SDPlugin.so" 555 1 || rollback_efs_and_fail "FAIL_COPY_SHIM_SO" "failed to install SDPlugin.so"
+  inst_file "$MANIFEST_SRC" "$EFS_DIR/SDPlugin.manifest" 555 1 || rollback_efs_and_fail "FAIL_COPY_MANIFEST" "failed to install SDPlugin.manifest"
+  inst_file "$SRC/SDPlugin.xml" "$EFS_DIR/SDPlugin.xml" 555 1 || rollback_efs_and_fail "FAIL_COPY_XML" "failed to install SDPlugin.xml"
+  # Migrate & remove legacy 5-letter Plugins/SDATA only after all SDP files succeeded
+  if [ -d "$LEGACY_EFS_DIR" ]; then
+    if rm -rf "$LEGACY_EFS_DIR"; then
+      CHANGED=1
+      echo "INFO: migrated & removed legacy $LEGACY_EFS_DIR"
+    else
+      echo "WARN: failed to remove legacy $LEGACY_EFS_DIR"
+    fi
+  fi
+  flush
+  if remount_ro; then
+    EFS_RW=0
+  else
+    echo "WARN: remount_ro returned non-zero (cleanup will retry)"
+  fi
+  flush
 else
-  echo "WARN: remount_ro returned non-zero (cleanup will retry)"
+  echo "INFO: NOR Flash Plugins/SDP already up to date -> skipping remount_rw"
 fi
-flush
 
 # 6. Compatibility sync for custom-remapped region plugin directories (/mnt/hbuser/*/ro/Plugins)
 # Note: Stock B0909 HmiMain scans /usr/Hmi/data/ro/Plugins only; this branch only aids remapped setups.
@@ -373,7 +447,12 @@ for ALT in /mnt/hbuser/*/ro/Plugins; do
   if [ "$ALT_OK" -eq 1 ]; then
     echo "INFO: synced alt plugin dir $ALT/SDP"
     if [ -d "$ALT/SDATA" ]; then
-      rm -rf "$ALT/SDATA" && echo "INFO: removed legacy $ALT/SDATA" || echo "WARN: failed to remove legacy $ALT/SDATA"
+      if rm -rf "$ALT/SDATA"; then
+        CHANGED=1
+        echo "INFO: removed legacy $ALT/SDATA"
+      else
+        echo "WARN: failed to remove legacy $ALT/SDATA"
+      fi
     fi
   fi
 done
@@ -386,6 +465,20 @@ for vf in "$EFS_DIR/SDPlugin.so" "$EFS_DIR/SDPlugin.manifest" "$EFS_DIR/SDPlugin
   fi
 done
 
+if [ "$EFS_RW" -eq 1 ]; then
+  sleep 1 2>/dev/null || true
+  if remount_ro; then
+    EFS_RW=0
+  else
+    echo "WARN: remount_ro retry failed before reboot gate"
+  fi
+fi
+
+if [ "$CHANGED" -eq 1 ]; then
+  rm -f "$HDD_DIR/shim.log" "$HDD_DIR/native_try.lock"
+  echo "INFO: cleared old shim.log & native_try.lock for fresh boot (kept user configs)"
+fi
+
 echo "--- Plugins dir after ---"
 ls -la "$PLUG" 2>/dev/null || true
 echo "--- SDP NOR after ---"
@@ -397,7 +490,22 @@ df -kP /mnt/EFS_RO /mnt/hbdebug 2>/dev/null || df -k /mnt/EFS_RO /mnt/hbdebug 2>
 
 echo "OK" > "$USB/DONE"
 flush
-echo "=== INSTALL COMPLETE: Safe to unplug USB and reboot CIC (hold volume knob 25s) ==="
+
+if [ -f "$SRC/noreboot.off" ]; then
+  echo "NO_REBOOT_FLAG"
+  echo "=== INSTALL COMPLETE: noreboot.off detected -> unplug USB and hold volume knob 25s ==="
+elif [ "$CHANGED" -eq 0 ]; then
+  echo "UP_TO_DATE_NO_REBOOT"
+  echo "=== INSTALL COMPLETE: Already up to date -> skipping auto-reboot (safe to unplug USB) ==="
+elif [ "$EFS_RW" -ne 0 ]; then
+  echo "WARN: /mnt/EFS_RO still RW -> skipping auto-reboot for safety"
+  echo "=== INSTALL COMPLETE: Please reboot CIC manually after checking log ==="
+else
+  echo "1" > "$REBOOT_FLAG"
+  flush
+  echo "INSTALLED_REBOOTING"
+  echo "=== INSTALL COMPLETE: Auto-rebooting CIC in 3s (safe to unplug USB anytime) ==="
+fi
 """
 
 UNINSTALL_COPIE = r"""#!/bin/ksh
@@ -413,9 +521,22 @@ for d in /fs/usb0 /fs/usb1 /fs/usb2; do
   fi
 done
 [ -n "$USB" ] || exit 1
+rm -f /tmp/sdata_need_reboot 2>/dev/null
 /bin/ksh "$USB/SDATA_UNINSTALL/uninstall.sh" "$USB" > "$USB/SDATA_UNINSTALL.log" 2>&1
+RC=$?
 /bin/sync 2>/dev/null
 sync 2>/dev/null
+if [ "$RC" -eq 0 ] && [ -f /tmp/sdata_need_reboot ]; then
+  rm -f /tmp/sdata_need_reboot 2>/dev/null
+  if [ -x /tmp/sdata_helper ]; then
+    /tmp/sdata_helper sysreboot 3 >/dev/null 2>&1
+  else
+    sleep 3 2>/dev/null
+    /bin/sync 2>/dev/null
+    sync 2>/dev/null
+    shutdown -b 2>/dev/null || reboot 2>/dev/null || true
+  fi
+fi
 exit 0
 """
 
@@ -425,12 +546,19 @@ export PATH
 umask 022
 
 USB="$1"
+SRC="$USB/SDATA_UNINSTALL"
 PLUG="/mnt/EFS_RO/Hmi/data/ro/Plugins"
 EFS_DIR="$PLUG/SDP"
 LEGACY_EFS_DIR="$PLUG/SDATA"
 HDD_DIR="/mnt/hbdebug/sdata"
 EXPORT_DIR="$USB/SDATA_EXPORT"
+HELPER="/tmp/sdata_helper"
+REBOOT_FLAG="/tmp/sdata_need_reboot"
+HAS_HELPER=0
+CHANGED=0
 EFS_RW=0
+
+rm -f "$REBOOT_FLAG" "$HELPER" 2>/dev/null || true
 
 flush() {
   /bin/sync 2>/dev/null
@@ -441,6 +569,7 @@ remount_rw() {
   mount -uw /mnt/EFS_RO 2>/dev/null && return 0
   mount -u -o rw /mnt/EFS_RO 2>/dev/null && return 0
   mount -uw -o noatime /mnt/EFS_RO 2>/dev/null && return 0
+  mount -u -w /dev/fs0p3 /mnt/EFS_RO 2>/dev/null && return 0
   return 1
 }
 
@@ -448,6 +577,7 @@ remount_ro() {
   mount -ur /mnt/EFS_RO 2>/dev/null && return 0
   mount -u -o ro /mnt/EFS_RO 2>/dev/null && return 0
   mount -ur -o noatime /mnt/EFS_RO 2>/dev/null && return 0
+  mount -u -r /dev/fs0p3 /mnt/EFS_RO 2>/dev/null && return 0
   return 1
 }
 
@@ -477,6 +607,16 @@ echo "=== BMW CIC Sport Data Clean Uninstaller ==="
 date 2>/dev/null || true
 uname -a 2>/dev/null || true
 
+if [ -s "$SRC/sdata_helper" ]; then
+  if cp "$SRC/sdata_helper" "$HELPER" 2>/dev/null && chmod 755 "$HELPER" 2>/dev/null && "$HELPER" ping >/dev/null 2>&1 && "$HELPER" verify "$HELPER" "$SRC/sdata_helper" >/dev/null 2>&1; then
+    HAS_HELPER=1
+    echo "INFO: sdata_helper verified in /tmp"
+  else
+    rm -f "$HELPER" 2>/dev/null || true
+    echo "WARN: sdata_helper self-test failed, continuing"
+  fi
+fi
+
 # 1. Backup logs & configs to USB before removing
 if [ -d "$HDD_DIR" ]; then
   [ -d "$EXPORT_DIR" ] || mkdir "$EXPORT_DIR" 2>/dev/null || true
@@ -494,10 +634,12 @@ if [ -d "$EFS_DIR" ] || [ -d "$LEGACY_EFS_DIR" ]; then
   EFS_RW=1
   if [ -d "$EFS_DIR" ]; then
     rm -rf "$EFS_DIR" || fail "FAIL_REMOVE_EFS" "failed to remove $EFS_DIR"
+    CHANGED=1
     echo "REMOVED: $EFS_DIR"
   fi
   if [ -d "$LEGACY_EFS_DIR" ]; then
     rm -rf "$LEGACY_EFS_DIR" || fail "FAIL_REMOVE_EFS" "failed to remove $LEGACY_EFS_DIR"
+    CHANGED=1
     echo "REMOVED: $LEGACY_EFS_DIR"
   fi
   flush
@@ -511,28 +653,64 @@ fi
 # 3. Clean alternate region plugin dirs
 for ALT in /mnt/hbuser/*/ro/Plugins; do
   if [ -d "$ALT/SDP" ]; then
-    rm -rf "$ALT/SDP" || echo "WARN: failed to remove $ALT/SDP"
-    echo "REMOVED: $ALT/SDP"
+    if rm -rf "$ALT/SDP"; then
+      CHANGED=1
+      echo "REMOVED: $ALT/SDP"
+    else
+      echo "WARN: failed to remove $ALT/SDP"
+    fi
   fi
   if [ -d "$ALT/SDATA" ]; then
-    rm -rf "$ALT/SDATA" || echo "WARN: failed to remove $ALT/SDATA"
-    echo "REMOVED: $ALT/SDATA"
+    if rm -rf "$ALT/SDATA"; then
+      CHANGED=1
+      echo "REMOVED: $ALT/SDATA"
+    else
+      echo "WARN: failed to remove $ALT/SDATA"
+    fi
   fi
 done
 
 # 4. Remove only /mnt/hbdebug/sdata (never touches /mnt/hbdebug/cpl)
 if [ -d "$HDD_DIR" ]; then
   rm -rf "$HDD_DIR" || fail "FAIL_REMOVE_HDD" "failed to remove $HDD_DIR"
+  CHANGED=1
   echo "REMOVED: $HDD_DIR"
+fi
+
+if [ "$EFS_RW" -eq 1 ]; then
+  sleep 1 2>/dev/null || true
+  if remount_ro; then
+    EFS_RW=0
+  else
+    echo "WARN: remount_ro retry failed before reboot gate"
+  fi
 fi
 
 if [ -d "$PLUG/CPL" ]; then
   echo "VERIFIED: CarPlay Plugins/CPL untouched"
 fi
+if [ -d "$PLUG/AAP" ]; then
+  echo "VERIFIED: Android Auto Plugins/AAP untouched"
+fi
 
 echo "OK" > "$USB/DONE"
 flush
-echo "=== UNINSTALL COMPLETE: Safe to unplug USB and reboot CIC ==="
+
+if [ -f "$SRC/noreboot.off" ]; then
+  echo "NO_REBOOT_FLAG"
+  echo "=== UNINSTALL COMPLETE: noreboot.off detected -> unplug USB and hold volume knob 25s ==="
+elif [ "$CHANGED" -eq 0 ]; then
+  echo "ALREADY_CLEAN_NO_REBOOT"
+  echo "=== UNINSTALL COMPLETE: Already clean -> skipping auto-reboot (safe to unplug USB) ==="
+elif [ "$EFS_RW" -ne 0 ]; then
+  echo "WARN: /mnt/EFS_RO still RW -> skipping auto-reboot for safety"
+  echo "=== UNINSTALL COMPLETE: Please reboot CIC manually after checking log ==="
+else
+  echo "1" > "$REBOOT_FLAG"
+  flush
+  echo "UNINSTALLED_REBOOTING"
+  echo "=== UNINSTALL COMPLETE: Auto-rebooting CIC in 3s (safe to unplug USB anytime) ==="
+fi
 """
 
 README_INSTALL = """BMW CIC Sport Data - Universal Installer / 通用内建安装包
@@ -554,14 +732,16 @@ README_INSTALL = """BMW CIC Sport Data - Universal Installer / 通用内建安�
   * Placing SDATA/hmi_profile.ini on the USB overwrites the existing profile (previous copy backed up to SDATA_EXPORT/).
 - Strictly read-only diagnostic allowlist (1A / 21 / 22 / 2C10 / 2C01|03(F2xx/F3xx) / 3E only). 0x14 & writes blocked.
 - Coexists safely with CarPlay (Plugins/CPL) & Android Auto (Plugins/AAP): uses 3-letter Plugins/SDP dir & connector <id>0</id> for C0D..C1A compatibility.
-- Language toggle (English / 简体中文) built into the main page (persists to lang.cfg).
+- Language toggle (简体中文 / English / 繁體中文) built into the main page (persists to lang.cfg).
 
 Install steps:
 1. Copy all files in this folder to the root of a FAT32 USB drive.
 2. Turn ignition ON, let CIC finish booting, plug into the GLOVEBOX USB port.
-3. Wait 15-20 seconds, then unplug (confirm DONE contains OK on a PC).
-4. Hold the CIC volume knob for ~25 seconds to reboot.
-5. Open iDrive -> Vehicle Information -> Sport Data!
+3. Wait 15-20 seconds — CIC will automatically reboot once finished (same as CarPlay;
+   no need to hold the volume knob). Unplug the USB drive anytime after it restarts.
+   * Built-in byte-level check skips reboot if the USB stays plugged in (no reboot loop).
+   * To disable auto-reboot, place an empty file named noreboot.off inside SDATA/.
+4. Open iDrive -> Vehicle Information -> Sport Data!
 
 [简体中文]
 - 直接写入 CIC 内部持久运行（装完即可拔掉 U 盘，把原车手套箱 USB 口空出来接 CarPlay）。
@@ -578,14 +758,15 @@ Install steps:
   * 手动放入 SDATA/hmi_profile.ini 会直接覆盖更新车机配置（旧版自动备份至 SDATA_EXPORT/）。
 - 严格只读诊断白名单（仅 1A/21/22/2C10/2C01|03(F2xx/F3xx)/3E），永久禁绝 0x14 清码与一切写/刷写服务。
 - 使用 3 字母插件目录 Plugins/SDP 与连接器 <id>0</id> 兼容早期 C0D 与后期 C1A，与 CarPlay (Plugins/CPL) 及 Android Auto (Plugins/AAP) 零冲突共存。
-- 主页面内置「界面语言」按钮，支持简体中文 / English 一键切换并持久化。
+- 主页面内置「界面语言」按钮，支持简体中文 / English / 繁體中文 三语一键循环切换并持久化。
 
 安装步骤：
 1. 将本目录下所有文件拷贝到 FAT32 格式 U 盘根目录。
 2. 车辆通电启动 CIC 后，插入手套箱 USB 口。
-3. 等待 15~20 秒后拔盘（可在电脑确认 U 盘生成 DONE 且内容为 OK）。
-4. 长按音量旋钮约 25 秒重启 CIC。
-5. 在 iDrive 进入「车辆信息 -> Sport Data」即可使用！
+3. 等待约 15~20 秒，装完后 CIC 会自动黑屏重启（与 CarPlay 一样，无需手动长按音量旋钮 25 秒），重启后即可拔盘。
+   * 内置字节级校验：若未及时拔盘导致重启后再次扫描，全部一致会自动跳过重启，绝不死循环。
+   * 如希望关闭自动重启，可在 SDATA/ 目录下放一个空文件 noreboot.off。
+4. 在 iDrive 进入「车辆信息 -> Sport Data」即可使用！
 
 License: MITNC-NC-1.0 (Non-Commercial, see LICENSE)
 """
@@ -596,14 +777,15 @@ README_UNINSTALL = """BMW CIC Sport Data - Clean Uninstaller / 独立一键无�
 [EN]
 1. Copy all files in this folder to the root of a FAT32 USB drive.
 2. Turn ignition ON, let CIC boot, insert into the GLOVEBOX USB port (~15 seconds).
-3. Confirm DONE (OK), unplug (logs/configs are backed up to SDATA_EXPORT/), and reboot CIC.
+3. Logs/configs are backed up to SDATA_EXPORT/, DONE is set to OK, and CIC automatically reboots
+   (if already clean, reboot is skipped to prevent loops; place noreboot.off in SDATA_UNINSTALL/ to disable).
    Never touches CarPlay (Plugins/CPL, /mnt/hbdebug/cpl) or stock BMW files.
 
 [中文]
 1. 将本目录下所有文件拷贝到 FAT32 格式 U 盘根目录。
 2. 车辆通电启动 CIC 后插入手套箱 USB 口，等待约 15 秒。
-3. 确认 U 盘生成 DONE (OK) 后拔盘（原日志与配置自动备份至 SDATA_EXPORT/），长按音量旋钮约 25 秒重启 CIC。
-   绝不触碰 CarPlay (Plugins/CPL、/mnt/hbdebug/cpl) 或任何原厂文件。
+3. 原日志与配置自动备份至 SDATA_EXPORT/、写入 DONE (OK) 后 CIC 会自动重启（已卸载干净时自动跳过重启防循环；
+   可在 SDATA_UNINSTALL/ 放置空文件 noreboot.off 关闭自动重启），绝不触碰 CarPlay 或任何原厂文件。
 
 License: MITNC-NC-1.0 (Non-Commercial, see LICENSE)
 """
@@ -697,7 +879,7 @@ def make_zip(src_dir: Path, zip_path: Path):
 
 
 def build_packages():
-    if not SHIM_SO.exists() or not CORE_SO.exists():
+    if not SHIM_SO.exists() or not CORE_SO.exists() or not HELPER_BIN.exists():
         raise SystemExit("Missing SH-4 binaries. Run `python3 tools/build.py --all` first.")
     verify_xml_and_ids()
     lic = ROOT / "LICENSE"
@@ -719,6 +901,7 @@ def build_packages():
     pay.mkdir(parents=True, exist_ok=True)
     shutil.copy2(SHIM_SO, pay / "SDPlugin.so")
     shutil.copy2(CORE_SO, pay / "libsportdata_core.so")
+    shutil.copy2(HELPER_BIN, pay / "sdata_helper")
     shutil.copy2(ASSETS / "SDPlugin.manifest", pay / "SDPlugin.manifest")
     shutil.copy2(ASSETS / "SDPlugin.xml", pay / "SDPlugin.xml")
     shutil.copy2(ASSETS / "pid_map.ini", pay / "pid_map.ini")
@@ -741,6 +924,7 @@ def build_packages():
         shutil.rmtree(usb_uninst)
     upay = usb_uninst / "SDATA_UNINSTALL"
     upay.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(HELPER_BIN, upay / "sdata_helper")
     (upay / "uninstall.sh").write_bytes(UNINSTALL_SH.replace("\r\n", "\n").encode("utf-8"))
     write_encoded_script(usb_uninst, UNINSTALL_COPIE, upay / "copie_scr_plain.ksh")
     (usb_uninst / "README.txt").write_bytes(README_UNINSTALL.replace("\r\n", "\n").encode("utf-8"))
@@ -752,6 +936,7 @@ def build_packages():
     sums = [
         f"{sha256_file(pay / 'SDPlugin.so')}  SDATA/SDPlugin.so ({(pay / 'SDPlugin.so').stat().st_size} B)",
         f"{sha256_file(pay / 'libsportdata_core.so')}  SDATA/libsportdata_core.so ({(pay / 'libsportdata_core.so').stat().st_size} B)",
+        f"{sha256_file(pay / 'sdata_helper')}  SDATA/sdata_helper ({(pay / 'sdata_helper').stat().st_size} B)",
         f"{sha256_file(usb_inst / 'copie_scr.sh')}  usb_install/copie_scr.sh",
         f"{sha256_file(inst_zip)}  BMW-CIC-SportData-Install.zip ({inst_zip.stat().st_size} B)",
         f"{sha256_file(usb_uninst / 'copie_scr.sh')}  usb_uninstall/copie_scr.sh",

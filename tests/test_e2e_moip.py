@@ -694,6 +694,142 @@ def main():
             finally:
                 gsrv_b.stop()
 
+    # 10. F18 无 MOST 诊断场景：原生 CDS + 本机 Mock HSFZ 6801 (0x63 22 17 0C) 全链路验证
+    if sd_bin:
+        hsfz_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        hsfz_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        hsfz_sock.bind(("127.0.0.1", 0))
+        hsfz_sock.listen(4)
+        hsfz_port = hsfz_sock.getsockname()[1]
+        hsfz_stop = threading.Event()
+        hsfz_state = {"reqs": 0, "alive_ok": False}
+
+        def serve_hsfz():
+            while not hsfz_stop.is_set():
+                try:
+                    hsfz_sock.settimeout(0.3)
+                    c, _ = hsfz_sock.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                try:
+                    c.settimeout(2.0)
+                    rx = c.recv(32)
+                    if rx == bytes.fromhex("000000050001F46322170C"):
+                        hsfz_state["reqs"] += 1
+                        # 先回 ACK + ALIVE，验证客户端正确应答 ALIVE 后继续收 DATA
+                        c.sendall(bytes.fromhex("000000050002F46322170C"))
+                        c.sendall(bytes.fromhex("0000000200120000"))
+                        alive_rsp = c.recv(16)
+                        if alive_rsp == bytes.fromhex("00000002001200F4"):
+                            hsfz_state["alive_ok"] = True
+                        # 63 F4 62 17 0C 38 BA = 14522 mV => 14.5V
+                        c.sendall(bytes.fromhex("00000007000163F462170C38BA"))
+                except OSError:
+                    pass
+                finally:
+                    try:
+                        c.close()
+                    except OSError:
+                        pass
+
+        hth = threading.Thread(target=serve_hsfz, daemon=True)
+        hth.start()
+        try:
+            with tempfile.TemporaryDirectory() as f18_td:
+                rf18 = subprocess.run(
+                    [sd_bin, "--f18", str(hsfz_port), f18_td],
+                    capture_output=True, text=True, timeout=15
+                )
+                print(rf18.stdout)
+                if rf18.returncode != 0:
+                    raise SystemExit(f"test_sd_plugin_host --f18 failed ({rf18.returncode}):\n{rf18.stderr}\n{rf18.stdout}")
+                if hsfz_state["reqs"] < 1 or not hsfz_state["alive_ok"]:
+                    raise SystemExit(f"HSFZ mock check failed: {hsfz_state}")
+        finally:
+            hsfz_stop.set()
+            try:
+                hsfz_sock.close()
+            except OSError:
+                pass
+            hth.join(timeout=2.0)
+
+    # 11. F18 全超时场景：验证 probe_hits.txt 的 TO 日志限流 (<= 32 行且含 TO_SUPPRESSED)
+    if sd_bin:
+        to_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        to_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        to_sock.bind(("127.0.0.1", 0))
+        to_sock.listen(4)
+        to_port = to_sock.getsockname()[1]
+        to_stop = threading.Event()
+
+        def serve_all_to():
+            while not to_stop.is_set():
+                try:
+                    to_sock.settimeout(0.3)
+                    c, _ = to_sock.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                try:
+                    c.settimeout(1.0)
+                    while not to_stop.is_set():
+                        hdr = c.recv(2)
+                        if len(hdr) < 2:
+                            break
+                        flen = struct.unpack(">H", hdr)[0]
+                        if flen < 4:
+                            break
+                        rest = b""
+                        while len(rest) < flen - 2:
+                            ch = c.recv(flen - 2 - len(rest))
+                            if not ch:
+                                break
+                            rest += ch
+                        fr = hdr + rest
+                        if fr[2] == 0x06:
+                            c.sendall(bytes.fromhex("000806DB00010002"))
+                        elif fr[2] == 0x01 and fr[3] == 0x09:
+                            c.sendall(bytes.fromhex("00040304"))
+                            reg_body = bytes([0x02, 0xDB, 0x00, 0x00, 0x02, 0x00, 0x0A, 0x01, 0x0C, 0x00, 0x06, 0xF7])
+                            c.sendall(struct.pack(">H", len(reg_body) + 2) + reg_body)
+                        # 所有诊断请求一律静默不回包，模拟 F18 mtp03 全超时
+                except OSError:
+                    pass
+                finally:
+                    try:
+                        c.close()
+                    except OSError:
+                        pass
+
+        tth = threading.Thread(target=serve_all_to, daemon=True)
+        tth.start()
+        try:
+            with tempfile.TemporaryDirectory() as to_td:
+                # 预创建 enable_wide_scan=false 并让探测轮询快速触发 >32 条 TO
+                rto = subprocess.run(
+                    [sd_bin, "--to-cap", str(to_port), to_td],
+                    capture_output=True, text=True, timeout=90
+                )
+                print(rto.stdout)
+                if rto.returncode != 0:
+                    raise SystemExit(f"test_sd_plugin_host --to-cap failed ({rto.returncode}):\n{rto.stderr}\n{rto.stdout}")
+                hits_txt = (Path(to_td) / "probe_hits.txt").read_text()
+                to_lines = [ln for ln in hits_txt.splitlines() if ln.startswith("TO ecu=")]
+                if len(to_lines) != 32:
+                    raise SystemExit(f"expected exactly 32 TO ecu= lines, got {len(to_lines)}:\n{hits_txt}")
+                if "TO_SUPPRESSED limit=32" not in hits_txt:
+                    raise SystemExit(f"missing TO_SUPPRESSED marker:\n{hits_txt}")
+        finally:
+            to_stop.set()
+            try:
+                to_sock.close()
+            except OSError:
+                pass
+            tth.join(timeout=2.0)
+
     print("ALL E2E MOIP 1.2 + B0909 GMTP V1 TESTS PASSED.")
 
 

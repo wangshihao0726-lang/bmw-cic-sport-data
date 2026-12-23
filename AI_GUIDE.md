@@ -46,7 +46,7 @@ HmiMain (SH-4 QNX 6.3.2)
 | `src/plugin/sd_plugin_exports.map` / `sd_core_exports.map` / `exports.map` | Linker version scripts enforcing exact single-symbol exports. |
 | `src/core/moip_ro.c` & `include/sdata/moip_ro.h` | **Strictly read-only** GMTP v1 (`mtp03`) & MOIP 1.2 (TCP `10200`) transport, frame builder/parser, heartbeat auto-reply, diagnostic allowlist gate (`sdata_diag_allowed`), broadcast address blocker (`sdata_ecu_addr_allowed`). |
 | `src/core/telemetry.c` & `include/sdata/telemetry.h` | Telemetry state, fixed-point decoder, `pid_map.ini` parser, built-in `sdata_pid_map_load_universal_autoprobe()`, lock/unlock + 15s cooldown channel revival (`sdata_autoprobe_maybe_revive()`). |
-| `src/core/hmi_native_b0909.c` & `include/sdata/hmi_native_b0909.h` | GUI main-thread `CHmiTimer` (500ms) bridge supporting **B0909** (14 symbols, `CGfxLabel` vtable hook, 3-level `vptr` chain) and **B1203 / CIC.C1A** (11+1 symbols, `CPeerL6StatusbarNormal/Map` `slot[22]/slot[28]` vtable hook + `SStatusbarTimeData` swap, 4-level `vptr` chain, 12B `CListLock`, 24B `CHmiListCellData`), 65s `native_try.lock` boot-guard, CarPlay yield. |
+| `src/core/hmi_native_b0909.c` & `include/sdata/hmi_native_b0909.h` | GUI main-thread `CHmiTimer` (500ms) bridge supporting **B0909** (14 symbols, `CGfxLabel` vtable hook, 3-level `vptr` chain) and **B1203 / CIC.C1A** (11+1 symbols, `CPeerL6StatusbarNormal/Map` `slot[22]/slot[28]` + `sub4[2]` vtable hook + `SStatusbarTimeData` swap, 4-level `vptr` chain, 12B `CListLock`, 24B `CHmiListCellData`), 65s `native_try.lock` boot-guard, zero-overlap `bmw-cic-mmi` coexistence. |
 | `src/core/hmi_profile.c` & `include/sdata/hmi_profile.h` | Streaming `hmi_profile.ini` parser (`arch=b0909|b1203`), alignment/bounds validator (`SDATA_HMI_MAX_OFF=8192`), built-in `B0909-500-0920E-Build84` & `B1203-490-1143A-Build72` profiles. |
 | `src/core/statusbar_b0909.c` & `include/sdata/statusbar_b0909.h` | B0909 & B1203 address constants & status-bar slot formatter/selection persistence. |
 | `src/core/ui_model.c` & `include/sdata/ui_model.h` | Bilingual (`ZH`/`EN`) text model formatting. |
@@ -89,7 +89,7 @@ HmiMain (SH-4 QNX 6.3.2)
    - Written **before** `CHmiTimer::setTimer` (if write fails, abort `arm`).
    - Cleared (`unlink`) **only after** `g_nat.native_op_done == 1` **and** `ok_ticks >= SDATA_NATIVE_STABLE_TICKS` (`130u` × 500ms = **65 seconds**, guaranteeing survival across at least one full-minute OEM `setTime` callback).
    - `SDATA_NATIVE_GUARD_MAX_FAILS = 2u`: 2 incomplete starts (or empty/corrupt lock file, fail-closed) trigger `SDATA_NATIVE_GUARD_TRIPPED` **before dereferencing any internal offset**. Reset by deleting `/mnt/hbdebug/sdata/native_try.lock`.
-4. **Cooperative yield**: Honors `/mnt/hbdebug/sdata/nobar.off`, `/mnt/hbdebug/sdata/nosplit.off`, and `/mnt/hbdebug/cpl/route.lock` (CarPlay active).
+4. **Manual flags & `bmw-cic-mmi` coexistence**: Honors `/mnt/hbdebug/sdata/nobar.off` and `/mnt/hbdebug/sdata/nosplit.off`. Records `/dev/shmem/cpl.route` (legacy `/mnt/hbdebug/cpl/route.lock`) as `carplay_route=ACTIVE` in `snapshot.txt`, **without** hiding the status bar or splitscreen during CarPlay background audio (CarPlay uses an independent L1 hardware plane and non-overlapping HMI hooks).
 5. **Never patch `HmiMain`** and never touch `/mnt/hbdebug/cpl/` during install/uninstall.
 
 ### D. Privacy & Repo Hygiene
