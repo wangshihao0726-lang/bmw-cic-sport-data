@@ -141,6 +141,10 @@ Every SH-4 artifact is strictly audited by `tools/verify_sh4_elf.py` (no libgcc 
 
 ---
 
+## Contributors
+
+- [@apolzhang-xiaokele](https://github.com/apolzhang-xiaokele) tested Sport Data on a BMW F18 523Li (N52) and documented the vehicle configuration and missing readings in [Issue #1](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/issues/1).
+
 ## Safety & Disclaimer
 
 - This project is strictly **read-only** toward vehicle ECUs. It does not clear fault codes, modify emissions, flash ECUs, or alter safety systems.

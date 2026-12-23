@@ -119,6 +119,10 @@ QNX_ROOT=/path/to/qnx-sh4-toolchain python3 tools/build.py --all
 
 ---
 
+## 贡献者
+
+- [@apolzhang-xiaokele](https://github.com/apolzhang-xiaokele) 在宝马 F18 523Li（N52）上进行了实车测试，并在 [Issue #1](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/issues/1) 中详细记录了车辆配置和五项数据均未显示的问题。
+
 ## 安全声明与致谢
 
 - 本项目对车辆 ECU **严格只读**，不具备清故障码、屏蔽排放、刷写或控制执行器功能。
