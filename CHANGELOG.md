@@ -2,6 +2,9 @@
 
 ## v1.1.1 (2026-12-23) — Splitscreen focus and trip display / 分屏焦点与旅程电脑恢复
 
+- **热修 1** 修复了选中 Sport Data 并退回左侧后右侧仍显示旅程电脑的问题。现在会检查选择菜单的父控件是否可见。已安装早期 v1.1.1 的车主请重新下载安装包并直接覆盖，无需卸载。待实车验证。
+- **Hotfix 1** checks the visibility of the chooser's parent so a hidden menu no longer blocks Sport Data when focus returns to the left. If you installed the earlier v1.1.1, download the installer again and install over it. In-car verification is pending.
+
 - 分屏修复待实车验证。右推或选择内容时暂停写入遥测，关闭插件分屏时请求原厂旅程电脑重绘五行数据。手动从关闭切到开启时请求打开原厂选择菜单。仅四个已核对的内置固件布局启用此功能，其他布局保留原厂分屏。
 - The splitscreen fix awaits in-car testing. Telemetry yields to iDrive while the right pane or chooser has focus. Switching the overlay off requests a redraw of all five trip rows. Manually switching it back on requests the stock chooser. Only the four checked built-in firmware layouts enable the overlay. Other layouts keep the stock panel.
 

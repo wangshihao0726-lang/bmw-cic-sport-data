@@ -1,5 +1,7 @@
 # BMW CIC Sport Data — Universal for E & F-Series（E/F 底盘通用）
 
+> **[v1.1.1 Hotfix 1](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/releases/tag/v1.1.1)** addresses the right pane staying on Trip computer after selecting Sport Data and moving left. If you installed the original v1.1.1, download the ZIP again and install over it. In-car verification is pending.
+
 > **E/F 底盘通用（Universal for BMW E-Series & F-Series CIC）** — Free, source-available (non-commercial, excluding Anthropic / Claude), strictly read-only native live telemetry plugin for BMW CIC head units.
 > No external OBD dongle, no phone mirroring, no permanent USB stick required — runs natively inside `HmiMain` and coexists cleanly with `bmw-cic-mmi` CarPlay.
 

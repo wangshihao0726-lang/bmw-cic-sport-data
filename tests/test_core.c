@@ -23,6 +23,56 @@
 
 #include "../src/core/hmi_split.h"
 
+/* A menu may be dismissed by hiding its container. The child list keeps
+ * its own visible bit even while iDrive focus has returned to the left. */
+struct test_chooser {
+    void **methods;
+    int local, parent;
+};
+
+static int test_visible_in_tree(void *obj)
+{
+    struct test_chooser *chooser = (struct test_chooser *)obj;
+    return chooser->local && chooser->parent;
+}
+
+static int test_local_only(void *obj)
+{
+    return ((struct test_chooser *)obj)->local;
+}
+
+static void test_split_hidden_chooser(void)
+{
+    unsigned slot;
+    for (slot = 23u; slot <= 24u; ++slot) {
+        void *vt[26] = {0};
+        struct test_chooser menu = {vt, 1, 1};
+        uintptr_t tree = (uintptr_t)test_visible_in_tree;
+        split_rows_t rows = {0};
+        char v[5][32] = {"12", "15", "0", "12.2", "22.0"};
+        char u[5][16] = {"C", "C", "rpm", "V", "L"};
+        int open;
+        vt[slot] = (void *)test_visible_in_tree;
+        vt[slot + 1u] = (void *)test_local_only;
+        open = split_selector_visible(&menu, slot, tree);
+        assert(open == 1 && split_plan(&rows, 1, 1, open, v, u) == SPLIT_IDLE);
+        menu.parent = 0;
+        open = split_selector_visible(&menu, slot, tree);
+        assert(open == 0 && split_plan(&rows, 1, 1, open, v, u) == SPLIT_PAINT);
+        split_painted(&rows, v, u);
+        menu.parent = 1;
+        open = split_selector_visible(&menu, slot, tree);
+        assert(open == 1 && split_plan(&rows, 1, 1, open, v, u) == SPLIT_RESTORE);
+        menu.local = 0;
+        assert(split_selector_visible(&menu, slot, tree) == 0);
+        vt[slot] = (void *)test_local_only;
+        assert(split_selector_visible(&menu, slot, tree) < 0);
+        vt[slot] = NULL;
+        assert(split_selector_visible(&menu, slot, tree) < 0);
+    }
+    puts("[PASS] test_split_hidden_chooser");
+}
+
 static void test_split_handoff(void)
 {
     split_rows_t s = {0};
@@ -1877,6 +1927,7 @@ int main(void)
     test_autoprobe_and_utf16();
     test_v7_topbar_menu_and_split();
     test_split_handoff();
+    test_split_hidden_chooser();
     test_hmi_profile_i18n_and_pid_templates();
     test_bosch_mevd17_and_vendor_isolation();
     test_b1203_b105_and_cds_decode();

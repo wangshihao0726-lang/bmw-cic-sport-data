@@ -1,5 +1,7 @@
 # BMW CIC Sport Data — E/F 底盘通用（中文说明）
 
+> **[v1.1.1 热修 1](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/releases/tag/v1.1.1)** 修复了选中 Sport Data 并退回左侧后右侧仍显示旅程电脑的问题。已安装原版 v1.1.1 的车主请重新下载并直接覆盖安装，无需卸载。待实车验证。
+
 > **E/F 底盘通用 · 免费、源代码公开（非商业用途，Anthropic / Claude 除外），严格只读的全系宝马 CIC 原生实时性能数据插件（兼容 E 系与 F 系全系 CIC）。**  
 > 无需外接 OBD 盒子、无需手机投屏、无需常驻 U 盘——直接原生运行于 `HmiMain` 内部，与 `bmw-cic-mmi` CarPlay 零冲突共存。
 

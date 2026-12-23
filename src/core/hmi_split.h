@@ -14,6 +14,18 @@ typedef struct {
 
 enum split_action { SPLIT_IDLE, SPLIT_PAINT, SPLIT_RESTORE };
 
+/* The caller already verified the live CHmiList and its local visibility.
+ * Only call the parent-aware getter at the exact address for this build.
+ * A negative result means the bridge must leave the native pane alone. */
+static int split_selector_visible(void *list, unsigned slot, uintptr_t expected)
+{
+    typedef int (*visible_fn)(void *);
+    void **methods = *(void ***)list;
+    if (!expected || (slot != 23u && slot != 24u) ||
+        (uintptr_t)methods[slot] != expected) return -1;
+    return ((visible_fn)methods[slot])(list) != 0;
+}
+
 /* Hidden lists must not be locked. Preserve a pending restore across a hide,
  * and let the native focus/selection UI own the panel until focus returns. */
 static enum split_action split_plan(split_rows_t *s, int enabled, int visible,

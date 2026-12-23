@@ -432,6 +432,8 @@ typedef struct sdata_native_state {
     int                 split_opt_was_vis;
     int                 split_opt_logged;
     int                 split_opt_miss_logged;
+    int                 split_hidden_logged;
+    int                 split_visibility_miss;
     char                last_split_title_applied[48];
     int                 split_title_renamed;
     int                 split_list_was_vis;
@@ -1633,19 +1635,21 @@ typedef struct {
     uint32_t bc2, sc, model, units;
     uint32_t show_selector;
     unsigned sc_model, model_focus;
+    unsigned tree_slot;
+    uintptr_t tree_visible;
 } split_layout_t;
 
 static const split_layout_t *split_layout(void)
 {
     static const split_layout_t layouts[] = {
         { SDATA_B0909_ZTV_BC2_CTRL, SDATA_B0909_ZTV_SPLITSCREEN_CTRL,
-          0x08c42bd0u, 0x084e7054u, 0x087570b4u, 44u, 216u },
+          0x08c42bd0u, 0x084e7054u, 0x087570b4u, 44u, 216u, 23u, 0x086d0588u },
         { SDATA_B1009_ZTV_BC2_CTRL, SDATA_B1009_ZTV_SPLITSCREEN_CTRL,
-          0x08f1bae8u, 0x085f240cu, 0x088e92ccu, 44u, 112u },
+          0x08f1bae8u, 0x085f240cu, 0x088e92ccu, 44u, 112u, 24u, 0x0883d8a4u },
         { SDATA_B1203_ZTV_BC2_CTRL, SDATA_B1203_ZTV_SPLITSCREEN_CTRL,
-          0x091f5260u, 0x0868b264u, 0x089b70dcu, 48u, 112u },
+          0x091f5260u, 0x0868b264u, 0x089b70dcu, 48u, 112u, 24u, 0x088ff3f8u },
         { SDATA_B1203_B105_ZTV_BC2_CTRL, SDATA_B1203_B105_ZTV_SPLITSCREEN_CTRL,
-          0x091f6b0cu, 0x0868b464u, 0x089b75e4u, 48u, 112u }
+          0x091f6b0cu, 0x0868b464u, 0x089b75e4u, 48u, 112u, 24u, 0x088ff6bcu }
     };
     unsigned i;
     for (i = 0; i < sizeof(layouts)/sizeof(layouts[0]); ++i) {
@@ -2099,15 +2103,29 @@ static const char *trip_name(int lang)
 
 /* The selector is populated by CIC on demand. Lock only a visible, populated
  * selector once per opening. Never hold a list lock during a stock callback. */
-static int split_option_tick(void *sc, int enabled, int lang)
+static int split_option_tick(void *sc, const split_layout_t *layout, int enabled, int lang)
 {
     void *list = *(void **)((char *)sc + g_nat.prof.off_sc_optlist);
-    int row;
+    int row, visible;
     uint32_t lock[4];
     if (!is_valid_hmi_ptr(list) || *(void ***)list != (void **)(g_nat.ztv_chmilist + 8u) ||
         !((obj_is_vis_fn)g_nat.fn_list_isvis2)(list)) {
         g_nat.split_opt_was_vis = 0;
         return 0;
+    }
+    /* The list can stay locally visible after its enclosing chooser closes.
+     * Check ancestors before looking up commands, taking a lock or yielding. */
+    visible = split_selector_visible(list, layout->tree_slot, layout->tree_visible);
+    if (visible <= 0) {
+        g_nat.split_opt_was_vis = 0;
+        if (visible < 0 && !g_nat.split_visibility_miss) {
+            g_nat.split_visibility_miss = 1;
+            nat_log("native: split selector visibility mismatch; retaining factory panel");
+        } else if (!visible && !g_nat.split_hidden_logged) {
+            g_nat.split_hidden_logged = 1;
+            nat_log("native: split chooser hidden by parent");
+        }
+        return visible;
     }
     if (g_nat.split_opt_list != list) {
         g_nat.split_opt_list = list; /* identity only, never dereference cached objects */
@@ -2190,7 +2208,8 @@ static void split_tick(int enabled, int request, int lang, const char *title,
     }
     focus = (const uint32_t *)((const char *)model + l->model_focus);
     if (focus[0] > 1u || focus[1] > 1u) return;
-    selector = split_option_tick(sc, enabled, lang);
+    selector = split_option_tick(sc, l, enabled, lang);
+    if (selector < 0) return;
     /* A manual OFF -> ON also provides a route to the stock chooser when
      * the normal right-focus button is absent. All four button wrappers
      * ignore the sender and forward directly to the native selection UI.
@@ -2667,6 +2686,7 @@ void sdata_native_try_arm(void)
         g_nat.armed = 1;
         g_nat.status = SDATA_NATIVE_ACTIVE;
         nat_log("native: HMI main-thread 500ms timer armed");
+        nat_log("native: v1.1.1 split chooser hotfix 1");
     } else {
         guard_rollback_lock(SD_NATIVE_TRY_LOCK, prev_fails);
         if (!g_nat.arm_fail_logged) {
