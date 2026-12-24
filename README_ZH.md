@@ -27,7 +27,8 @@
 - **右侧分屏原生集成**：**v1.1.1** 右推时交还 iDrive 控制，关闭时请求刷新旅程电脑，手动重新开启时请求打开原厂选择菜单。以上改动待实车验证。开启后将分屏菜单项（`cmdId=12`）改名为 `Sport Data`，采用左列大号纯数字 + 右列单位标签排版，彻底消除 `...` 截断。
 - **后台数据采集**默认开启，供顶栏和分屏使用。每批采集完成后会短暂释放诊断连接。若两个显示都已关闭，退出 Sport Data 后会停止采集。
 - **中英繁三语一键切换**：主页面内置「界面语言 / Language / 介面語言」按钮，实时在 **简体中文 / English / 繁體中文** 间循环切换并持久化至 `/mnt/hbdebug/sdata/lang.cfg`。
-- **CarPlay / Android Auto 无冲突共存**：采用 3 字母 `Plugins/SDP/` 目录与连接器 `<id>0</id>`（与 `wdijahah/bmw-cic-mmi` 的 `CPL`/`AAP` 在 C0D~C1A 全系一致），XML ID、导出符号与 HMI Hook 完全零交集；CarPlay 后台听歌切回原车时保留顶栏与右侧分屏（诊断日志准确记录 `/dev/shmem/cpl.route`，手动关闭用 `nobar.off`/`nosplit.off`）；安装与卸载绝不触碰 `CPL`/`AAP` 文件。
+- **自动选择 MOST 连接器**。完整解压安装包，`B0909-500-0920E Build 84` 用 `17`，其他或无法识别的版本用 `0`。覆盖安装也会重新判断，车机 `Plugins/SDP/` 里只安装一份配置。可在 `SDATA_INSTALL.log` 查看识别来源、版本和所选 ID。若检测到其他插件占用 17，安装会停止，`DONE` 写入 `FAIL_ID17_IN_USE`。
+- **CarPlay 和 Android Auto 共存**。安装与卸载保留 `CPL` 和 `AAP` 文件。CarPlay 后台听歌切回原车时保留顶栏与右侧分屏，诊断日志记录 `/dev/shmem/cpl.route`。可用 `nobar.off` 和 `nosplit.off` 手动关闭。
 
 ---
 

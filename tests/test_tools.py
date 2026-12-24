@@ -91,9 +91,10 @@ def _sandbox_install_script(raw_script: str, sb: Path) -> str:
     s = s.replace("/mnt/hbdebug", str(sb / "mnt" / "hbdebug"))
     s = s.replace("/mnt/hbuser", str(sb / "mnt" / "hbuser"))
     s = s.replace("/usr/Hmi/data/rw", str(sb / "usr" / "Hmi" / "data" / "rw"))
-    s = s.replace("/usr/Hmi/bin/HmiMain", str(sb / "usr" / "Hmi" / "bin" / "HmiMain"))
+    s = re.sub(r"(?<!\S)/usr/Hmi/bin/HmiMain", str(sb / "usr/Hmi/bin/HmiMain"), s)
     s = s.replace("/etc/L6Version.txt", str(sb / "etc" / "L6Version.txt"))
     s = s.replace("/mnt/hbdata/.version", str(sb / "mnt" / "hbdata" / ".version"))
+    s = re.sub(r"/dev/fs0\b", str(sb / "dev/fs0"), s)
     s = s.replace("/opt/bin/codingtool", str(sb / "bin" / "codingtool"))
     s = s.replace("/tmp/sdata_helper", str(sb / "tmp" / "sdata_helper"))
     s = s.replace("/tmp/sdata_need_reboot", str(sb / "tmp" / "sdata_need_reboot"))
@@ -177,6 +178,8 @@ exec "{real_cp}" "$@"
     (pay / "SDPlugin.so").write_bytes(b"\x7fELF" + b"\x00" * 64)
     (pay / "libsportdata_core.so").write_bytes(b"\x7fELF" + b"\x00" * 128)
     shutil.copy2(ROOT / "assets" / "sdata" / "SDPlugin.manifest", pay / "SDPlugin.manifest")
+    (pay / "SDPlugin_0920E.manifest").write_bytes(
+        (pay / "SDPlugin.manifest").read_bytes().replace(b"<id>0</id>", b"<id>17</id>"))
     shutil.copy2(ROOT / "assets" / "sdata" / "SDPlugin.xml", pay / "SDPlugin.xml")
     shutil.copy2(ROOT / "assets" / "sdata" / "pid_map.ini", pay / "pid_map.ini")
     host_helper = _get_host_sdata_helper(sb)
@@ -298,6 +301,104 @@ class TestLiveKshInstallerAndDumper(unittest.TestCase):
                 else:
                     self.assertNotEqual(r.returncode, 0)
                     self.assertFalse(mount_log.exists(), f"{label}: should abort before remount_rw")
+
+    def test_auto_connector_overlay_and_repeat(self):
+        with tempfile.TemporaryDirectory() as td:
+            sb = Path(td)
+            mounts = _create_sandbox_base(sb, "/dev/fs0p3 32768 26830 5938 82% /mnt/EFS_RO")
+            alt = sb / "mnt/hbuser/eu/ro/Plugins"
+            alt.mkdir(parents=True)
+            primary = sb / "mnt/EFS_RO/Hmi/data/ro/Plugins"
+            hmi = sb / "usr/Hmi/bin/HmiMain"
+            hmi.parent.mkdir(parents=True)
+            script = _sandbox_install_script(inst_mod.INSTALL_SH, sb)
+            hdd = sb / "mnt/hbdebug/sdata"
+            for release, connector, changed in (
+                ("", 0, True),
+                ("B0909-500-0920E Build 84", 17, True),
+                ("B0909-500-0920E Build 84", 17, False),
+                ("B1203-490-1215A Build 105", 0, True),
+                ("B0909-500-0920E Build 840", 0, False),
+                ("B1203-490-1143A Build 84", 0, False),
+            ):
+                with self.subTest(release=release, changed=changed):
+                    if release:
+                        hmi.write_bytes(b"\x00" * 4093 + b"CIC_L6_Release " +
+                                        release.encode() + b" - Rev:12345\x00")
+                    if mounts.exists():
+                        mounts.unlink()
+                    r = self._run_sandboxed(script, sb)
+                    self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                    self.assertIn(f"connector id={connector}", r.stdout)
+                    for place in (primary, alt):
+                        manifests = list((place / "SDP").glob("*.manifest"))
+                        self.assertEqual(manifests, [place / "SDP/SDPlugin.manifest"])
+                        self.assertEqual(ET.parse(manifests[0]).findtext(".//pluginAppConnector/id"),
+                                         str(connector))
+                    self.assertEqual(mounts.exists(), changed)
+                    self.assertEqual((sb / "tmp/sdata_need_reboot").exists(), changed)
+                    if not release:
+                        (hdd / "poll_bg.cfg").write_bytes(b"0\n")
+                    self.assertEqual((hdd / "poll_bg.cfg").read_bytes(), b"0\n")
+
+    def test_auto_connector_hidden_hmi_and_version_priority(self):
+        for source, expected in (("pair", 17), ("partial", 0), ("different", 0),
+                                 ("fs0", 17), ("direct", 0), ("other_fs0", 0)):
+            with self.subTest(source=source), tempfile.TemporaryDirectory() as td:
+                sb = Path(td)
+                _create_sandbox_base(sb, "/dev/fs0p3 32768 26830 5938 82% /mnt/EFS_RO")
+                (sb / "etc").mkdir()
+                (sb / "etc/L6Version.txt").write_bytes(b" H09451A\r\n")
+                if source not in ("partial", "fs0"):
+                    (sb / "mnt/hbdata").mkdir()
+                    hb = b"LxH_A_H09252A_CL13681_asn|3.11.3"
+                    (sb / "mnt/hbdata/.version").write_bytes(
+                        hb + (b"0" if source == "different" else b"") + b"\r\n")
+                if source == "pair":
+                    (sb / "usb/SDATA/sdata_helper").unlink()
+                older = b"CIC_L6_Release B0909-500-0920E Build 84 - Rev:29470(+LC)\0"
+                newer = b"CIC_L6_1203_Release B1203-490-1143A Build 72 - Rev:66393\0"
+                if source in ("fs0", "direct", "other_fs0"):
+                    (sb / "dev").mkdir()
+                    (sb / "dev/fs0").write_bytes(newer if source == "other_fs0" else older)
+                if source == "direct":
+                    hmi = sb / "mnt/EFS_RO/usr/Hmi/bin/HmiMain"
+                    hmi.parent.mkdir(parents=True)
+                    hmi.write_bytes(newer)
+                r = self._run_sandboxed(_sandbox_install_script(inst_mod.INSTALL_SH, sb), sb)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                mf = sb / "mnt/EFS_RO/Hmi/data/ro/Plugins/SDP/SDPlugin.manifest"
+                self.assertEqual(ET.parse(mf).findtext(".//pluginAppConnector/id"), str(expected),
+                                 r.stdout)
+
+    def test_auto_connector_preflight(self):
+        for reason in ("conflict", "second_conflict", "missing", "wrong", "truncated"):
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as td:
+                sb = Path(td)
+                mounts = _create_sandbox_base(sb, "/dev/fs0p3 32768 26830 5938 82% /mnt/EFS_RO")
+                hmi = sb / "usr/Hmi/bin/HmiMain"
+                hmi.parent.mkdir(parents=True)
+                hmi.write_bytes(b"CIC_L6_Release B0909-500-0920E Build 84\0")
+                mf = sb / "usb/SDATA/SDPlugin_0920E.manifest"
+                if reason.endswith("conflict"):
+                    other = sb / "mnt/hbuser/us/ro/Plugins/XYZ/Other.manifest"
+                    other.parent.mkdir(parents=True)
+                    ids = [" 17 "] if reason == "conflict" else ["0", "\n  017\n"]
+                    other.write_text("".join("<pluginAppConnector><type>MOST</type>"
+                                             f"<id>{mid}</id></pluginAppConnector>" for mid in ids))
+                elif reason == "missing":
+                    mf.unlink()
+                elif reason == "truncated":
+                    mf.write_bytes(mf.read_bytes().split(b"</pluginAppConnector>")[0])
+                else:
+                    shutil.copy2(sb / "usb/SDATA/SDPlugin.manifest", mf)
+                r = self._run_sandboxed(_sandbox_install_script(inst_mod.INSTALL_SH, sb), sb)
+                self.assertNotEqual(r.returncode, 0, r.stdout)
+                self.assertEqual((sb / "usb/DONE").read_text().strip(),
+                                 "FAIL_ID17_IN_USE" if reason.endswith("conflict") else "FAIL_MANIFEST_ID")
+                self.assertFalse(mounts.exists())
+                self.assertFalse((sb / "mnt/hbdebug/sdata").exists())
+                self.assertFalse((sb / "tmp/sdata_need_reboot").exists())
 
     def test_connector_id_state_machine_and_hbuser_scan(self):
         with tempfile.TemporaryDirectory() as td:
@@ -717,6 +818,9 @@ class TestGenHmiProfileAndVerifyElf(unittest.TestCase):
             p = Path(val)
             self.assertTrue(p.exists(), f"{env_key} does not exist: {p}")
             with tempfile.TemporaryDirectory() as td:
+                build = subprocess.run([_get_host_sdata_helper(Path(td)), "hmi-build", p],
+                                       capture_output=True, text=True, check=True)
+                self.assertEqual(build.stdout.strip(), "B0909-500-0920E-Build84")
                 out_ini = Path(td) / "out.ini"
                 r = subprocess.run(
                     [sys.executable, str(ROOT / "tools/gen_hmi_profile.py"),
@@ -832,6 +936,10 @@ class TestPackagingAndCompliance(unittest.TestCase):
                     self.assertIn("copie_scr.sh", names, f"{zname} missing copie_scr.sh")
                     if zname == "BMW-CIC-SportData-Install.zip":
                         self.assertIn("SDATA/sdata_helper", names)
+                        default = zf.read("SDATA/SDPlugin.manifest")
+                        self.assertEqual(default.count(b"<id>0</id>"), 1)
+                        self.assertEqual(zf.read("SDATA/SDPlugin_0920E.manifest"),
+                                         default.replace(b"<id>0</id>", b"<id>17</id>"))
                     elif zname == "BMW-CIC-SportData-Uninstall.zip":
                         self.assertIn("SDATA_UNINSTALL/sdata_helper", names)
                     readme = zf.read("README.txt").decode("utf-8")

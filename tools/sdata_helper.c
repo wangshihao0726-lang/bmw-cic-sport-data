@@ -8,6 +8,7 @@
  *   ping                   Print SDATA_HELPER_OK and exit 0 (self-test).
  *   verify <fileA> <fileB> Byte-for-byte compare; exit 0 iff both are
  *                          readable, non-empty, and identical.
+ *   hmi-build <file>       Print a CIC release key from HmiMain or fs0, read-only.
  *   sysreboot [delay_sec]  sync -> sleep(delay) -> sync -> sysmgr_reboot().
  *                          Delay defaults to 3s and is clamped to 0..10s.
  *                          On non-QNX hosts, prints HOST_DRY_RUN_SYSREBOOT
@@ -126,6 +127,95 @@ static int cmd_verify(const char *path_a, const char *path_b)
     return saw_bytes ? 0 : 1;
 }
 
+/* Read only the version from a CIC_L6_[series_]Release banner. Never print
+ * unvalidated bytes from flash or depend on strings/grep on the target. */
+static int is_digit(char c)
+{
+    return c >= '0' && c <= '9';
+}
+
+static int print_release(char *s)
+{
+    char *label = s, *version, *build, *p;
+    unsigned int i;
+    while (*s && *s != ' ') {
+        if (!is_digit(*s) && !(*s >= 'A' && *s <= 'Z') &&
+            !(*s >= 'a' && *s <= 'z') && *s != '_') {
+            return 0;
+        }
+        s++;
+    }
+    if (!*s || s - label < 7) {
+        return 0;
+    }
+    *s = '\0';
+    if (!str_eq(s - 7, "Release")) return 0;
+    version = ++s;
+    if (*s++ != 'B') {
+        return 0;
+    }
+    for (i = 0; i < 13; ++i) {
+        if (i == 4 || i == 8) {
+            if (*s != '-') return 0;
+        } else if (!is_digit(*s)) {
+            return 0;
+        }
+        ++s;
+    }
+    while ((*s >= 'A' && *s <= 'Z') || is_digit(*s)) ++s;
+    if (*s != ' ') return 0;
+    *s++ = '\0';
+    p = s;
+    while (*s && *s != ' ') ++s;
+    if (!*s) return 0;
+    *s++ = '\0';
+    if (!str_eq(p, "Build") || !is_digit(*s)) return 0;
+    build = s;
+    while (is_digit(*s)) ++s;
+    if (*s != ' ' && *s != '\0') return 0;
+    *s = '\0';
+    write_str(version);
+    write_str("-Build");
+    write_str(build);
+    write_str("\n");
+    return 1;
+}
+
+static int cmd_hmi_build(const char *path)
+{
+    static const char prefix[] = "CIC_L6_";
+    char banner[128];
+    size_t used = 0;
+    unsigned int blocks;
+    qnx_FILE *f = fopen(path, "rb");
+    if (!f) return 1;
+    /* A complete CIC fs0 image is 128 MiB. Keep a partial banner across reads. */
+    for (blocks = 0; blocks < (128U * 1024U * 1024U) / sizeof(g_buf_a); ++blocks) {
+        size_t i, count = fread(g_buf_a, 1, sizeof(g_buf_a), f);
+        if (!count) break;
+        for (i = 0; i < count; ++i) {
+            unsigned char c = g_buf_a[i];
+            if (used < sizeof(prefix) - 1) {
+                if (c == prefix[used]) ++used;
+                else used = c == 'C' ? 1U : 0U;
+            } else if (c == 0 || c == '\n' || c == '\r') {
+                banner[used] = '\0';
+                if (print_release(banner + sizeof(prefix) - 1)) {
+                    (void)fclose(f);
+                    return 0;
+                }
+                used = 0;
+            } else if (used < sizeof(banner) - 1 && c >= ' ' && c <= '~') {
+                banner[used++] = (char)c;
+            } else {
+                used = 0;
+            }
+        }
+    }
+    (void)fclose(f);
+    return 1;
+}
+
 static int cmd_sysreboot(unsigned int delay_sec)
 {
 #ifdef __QNXNTO__
@@ -148,12 +238,15 @@ static int cmd_sysreboot(unsigned int delay_sec)
 int main(int argc, char **argv)
 {
     if (argc < 2) {
-        write_str("usage: sdata_helper <ping|verify <a> <b>|sysreboot [0..10]>\n");
+        write_str("usage: sdata_helper <ping|verify <a> <b>|hmi-build <file>|sysreboot [0..10]>\n");
         return 2;
     }
     if (str_eq(argv[1], "ping")) {
         write_str("SDATA_HELPER_OK\n");
         return 0;
+    }
+    if (str_eq(argv[1], "hmi-build")) {
+        return argc == 3 ? cmd_hmi_build(argv[2]) : 2;
     }
     if (str_eq(argv[1], "verify")) {
         if (argc != 4) {
@@ -169,6 +262,6 @@ int main(int argc, char **argv)
         }
         return cmd_sysreboot(delay);
     }
-    write_str("usage: sdata_helper <ping|verify <a> <b>|sysreboot [0..10]>\n");
+    write_str("usage: sdata_helper <ping|verify <a> <b>|hmi-build <file>|sysreboot [0..10]>\n");
     return 2;
 }

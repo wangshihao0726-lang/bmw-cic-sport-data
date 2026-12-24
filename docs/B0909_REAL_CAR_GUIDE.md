@@ -3,7 +3,7 @@
 > [!NOTE]
 > **历史 CFW 兼容参考文档**：本文档记录早期 CFW 模块（`package/sport-data/libsportdata.so`）与 `moip_probe` 在 E92 B0909 实车上的初步摸底与标定步骤。
 >
-> **现行默认安装路径为全系通用原生 RHMI 双层插件**（`SDPlugin.so` + `libsportdata_core.so`，默认 `SDPlugin.manifest` connector `<id>17</id>` 并自动避让 CarPlay 及其他插件占用，顶栏时间旁框与右侧分屏已通过 11 符号指纹匹配 + 65 秒防循环重启熔断锁在 B0909 上实车验证启用）。日常安装与跨固件适配请直接参阅根目录 [README_ZH.md](../README_ZH.md) / [README.md](../README.md)。
+> 通用安装器使用原生 RHMI 双层插件  `SDPlugin.so` 和 `libsportdata_core.so`。只有识别到 `B0909-500-0920E Build 84` 时才选 MOST ID `17`，其他版本默认 `0`。若检测到 17 已被其他插件占用，安装在写入前停止。详见 [中文说明](../README_ZH.md) 或 [英文说明](../README.md)。
 
 本指南针对早期实测提取信息编写：
 - **车型**：BMW E92 330i（中国版）· N52 · MSV80 (`0x12`) · GS1912 (`0x18`) · KOMBI (`0x60`) · JBE (`0x00`)

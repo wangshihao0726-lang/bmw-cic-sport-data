@@ -27,7 +27,8 @@
 - **Right Splitscreen Integration**: In **v1.1.1**, moving focus right hands control to iDrive. Switching the overlay off requests a trip display refresh. Manually switching it back on opens the chooser on supported builds. In-car verification is pending. The plugin renames the splitscreen trip-computer entry (`cmdId=12`) to `Sport Data` when enabled, with numeric-left / label-right layout so zero truncation (`...`) occurs.
 - **Background polling** defaults to **On** for the status bar and split pane. Between batches the diagnostic connection closes briefly. With both displays off, leaving Sport Data stops polling in either mode.
 - **Multilingual UI**: Cycle between **简体中文**, **English**, and **繁體中文** directly from the main page (persists to `/mnt/hbdebug/sdata/lang.cfg`).
-- **CarPlay / Android Auto Coexistence**: Uses a 3-letter `Plugins/SDP/` directory and connector `<id>0</id>` (matching `wdijahah/bmw-cic-mmi` `CPL`/`AAP` across C0D–C1A) with zero XML ID, symbol, or HMI hook overlap; keeps the status bar and splitscreen visible during CarPlay background audio (tracks `/dev/shmem/cpl.route` in diagnostics and honors manual `nobar.off`/`nosplit.off`); never touches `CPL`/`AAP` files on install/uninstall.
+- **Automatic MOST connector selection** uses ID `17` for `B0909-500-0920E Build 84` and ID `0` for all other or unidentified builds. Extract the complete installer each time. Only one manifest is installed in `Plugins/SDP/`. Check `SDATA_INSTALL.log` for the build, detection source and selected ID. The installer stops with `FAIL_ID17_IN_USE` if it detects a conflict.
+- **CarPlay and Android Auto** keep their own `CPL` and `AAP` files. Sport Data keeps the status bar and splitscreen visible during CarPlay background audio, records `/dev/shmem/cpl.route` in diagnostics and honors `nobar.off` and `nosplit.off`.
 
 ---
 
@@ -37,7 +38,7 @@
 HmiMain (SH-4 QNX 6.3.2)
  ├── /mnt/EFS_RO/Hmi/data/ro/Plugins/SDP/     (~15–20 KB NOR Flash thin shim; 3-letter dir for C1A)
  │     ├── SDPlugin.so                        (exports 20-byte pluginAppInfo)
- │     ├── SDPlugin.manifest                  (connector id 0, matches CPL/AAP coexistence)
+ │     ├── SDPlugin.manifest                  (MOST ID 17 on 0920E Build 84, otherwise 0)
  │     └── SDPlugin.xml                       (pure ASCII, VehicleInformation -> Sport Data)
  └── /mnt/hbdebug/sdata/                      (internal HDD core engine & configs)
        ├── libsportdata_core.so               (native mtp03 GMTP v1 + TCP MOIP 1.2 fallback)

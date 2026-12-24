@@ -82,14 +82,15 @@ Wait until your BMW screen has **completely finished booting** to the normal mai
 
 > **Very important!** Use the USB port **inside the passenger glovebox** — **NOT** the USB port in the center armrest!
 
-### Step 4: Wait 15–20 seconds — CIC reboots automatically!
+### Step 4. Wait for firmware detection and installation
 
 Nothing scary pops up on screen — that's normal.  
-Wait calmly for **15–20 seconds**, and the screen will **automatically go black and reboot** (just like CarPlay — no need to hold the volume knob for 25 seconds!).
+Keep power stable. Some early systems take longer to identify the firmware. The CIC reboots if files changed and skips the reboot if the installation is already up to date.
 
 - You can unplug the USB drive anytime once the BMW logo comes back.
 - *No reboot loop!* Built-in byte-level check automatically skips rebooting if you forget to unplug the USB stick after restarting.
-- *Optional check*: Plug the USB back into your computer. You should see a tiny file called **`DONE`** containing **`OK`**.
+- Check the USB drive on a computer. `OK` in `DONE` confirms the file checks passed. Confirm the menu entry on the CIC.
+- Look for `HMI build=` in `SDATA_INSTALL.log`. Expect `connector id=17` on `B0909-500-0920E Build 84` and `0` on all other or unknown builds. If `DONE` contains `FAIL_ID17_IN_USE`, the log identifies the other plugin.
 - *Optional manual reboot*: Place an empty file named `noreboot.off` inside `SDATA/` to skip auto-reboot.
 
 ### Step 5: Enjoy!

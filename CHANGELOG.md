@@ -1,5 +1,10 @@
 # Changelog / 更新日志
 
+## Unreleased / 未发布
+
+- 通用安装包自动为 `B0909-500-0920E Build 84` 选择 MOST 连接器 17，其他或未知版本沿用 0。覆盖安装时也会检查 ID。
+- The universal installer selects MOST connector 17 for `B0909-500-0920E Build 84` and 0 for all other or unknown builds, including on reinstall.
+
 ## v1.1.3 (2026-12-24) — Live readings / 实时读数
 
 - [#2](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/issues/2) 去掉油温、引擎转速和车速后的行程峰值，快照不再记录峰值。保留水温旁的「冷车」「暖机」「就绪」「高温！」状态、实时车速和续航里程。

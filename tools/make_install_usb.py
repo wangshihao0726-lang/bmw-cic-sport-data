@@ -11,7 +11,7 @@ Safety:
   - Only writes /mnt/EFS_RO/Hmi/data/ro/Plugins/SDP/ (~20 KB thin shim; 3-letter dir for C1A compatibility)
   - Only writes /mnt/hbdebug/sdata/ (core engine, configs, optional hmi_profile.ini & logs)
   - Checks /mnt/EFS_RO free space before fresh install and migrates legacy Plugins/SDATA only after SDP succeeds
-  - Uses connector <id>0</id> (coexists cleanly with CarPlay CPL & Android Auto AAP on C0D..C1A)
+  - Uses MOST connector 17 on B0909-500-0920E Build 84, otherwise 0.
   - Never touches CarPlay Plugins/CPL, Android Auto Plugins/AAP, /mnt/hbdebug/cpl, HmiMain, or dvd_dm642.bin
   - trap ensures sync and remount -ur /mnt/EFS_RO on every exit path
 """
@@ -308,7 +308,54 @@ else
   echo "WARN: sdata_helper not found on USB"
 fi
 
-# 3. Check CarPlay coexistence & log existing pluginAppConnector <id> values (diagnostic only)
+# 3. Identify the current HMI before any live file changes. Old logs and
+# optional status-bar profiles may refer to previous firmware.
+HMI_BUILD=""
+HMI_SOURCE="unknown"
+if [ "$HAS_HELPER" -eq 1 ]; then
+  for cand in /usr/Hmi/bin/HmiMain /mnt/EFS_RO/Hmi/bin/HmiMain /mnt/EFS_RO/usr/Hmi/bin/HmiMain /mnt/hbuser/Hmi/bin/HmiMain /dev/fs0; do
+    if detected=$("$HELPER" hmi-build "$cand" 2>/dev/null) && [ -n "$detected" ]; then
+      HMI_BUILD="$detected"
+      HMI_SOURCE="$cand"
+      break
+    fi
+  done
+fi
+
+# Early IFS2 units can hide HmiMain. Only use the known pair of live
+# version files if neither the binary nor flash yielded a release banner.
+read_version() {
+  value=""
+  [ -r "$1" ] || return 1
+  read -r value < "$1" || true
+  echo "${value%[[:cntrl:]]}"
+}
+if [ -z "$HMI_BUILD" ]; then
+  if [ "$(read_version /etc/L6Version.txt)" = "H09451A" ] &&
+     [ "$(read_version /mnt/hbdata/.version)" = "LxH_A_H09252A_CL13681_asn|3.11.3" ]; then
+    HMI_BUILD="B0909-500-0920E-Build84"
+    HMI_SOURCE="L6Version+hbdata"
+  else
+    HMI_BUILD="unknown"
+  fi
+fi
+case "$HMI_BUILD" in
+  B0909-500-0920E-Build84)
+    CONNECTOR_ID=17
+    MANIFEST_SRC="$SRC/SDPlugin_0920E.manifest"
+    ;;
+  *)
+    CONNECTOR_ID=0
+    MANIFEST_SRC="$SRC/SDPlugin.manifest"
+    ;;
+esac
+echo "INFO: HMI build=$HMI_BUILD source=$HMI_SOURCE connector id=$CONNECTOR_ID"
+case "$(cat "$MANIFEST_SRC" 2>/dev/null)" in
+  *"<plugin>"*"<name>SDPlugin</name>"*"<pluginAppConnector>"*"<type>MOST</type>"*"<id>$CONNECTOR_ID</id>"*"</pluginAppConnector>"*"</plugin>"*) ;;
+  *) fail "FAIL_MANIFEST_ID" "missing or wrong connector id in $MANIFEST_SRC" ;;
+esac
+
+# Check other plugins before installing the selected manifest.
 if [ -d "$PLUG/CPL" ]; then
   echo "INFO: CarPlay Plugins/CPL detected -> keeping untouched"
 fi
@@ -321,46 +368,32 @@ for mf in "$PLUG"/*/*.manifest /mnt/hbuser/*/ro/Plugins/*/*.manifest; do
   case "$mf" in
     *"/SDP/"*|*"/SDATA/"*) continue ;;
   esac
-  MID=""
-  IN_CONN=0
-  while IFS= read -r line || [ -n "$line" ]; do
-    work="$line"
-    if [ "$IN_CONN" -eq 0 ]; then
-      case "$work" in
-        *"<pluginAppConnector>"*)
-          IN_CONN=1
-          work="${work#*<pluginAppConnector>}"
-          ;;
-      esac
-    fi
-    if [ "$IN_CONN" -eq 1 ]; then
-      seg="$work"
-      case "$seg" in
-        *"</pluginAppConnector>"*)
-          seg="${seg%%</pluginAppConnector>*}"
-          IN_CONN=0
-          ;;
-      esac
-      case "$seg" in
-        *"<id>"*"</id>"*)
-          tmp_id="${seg#*<id>}"
-          tmp_id="${tmp_id%%</id>*}"
-          case "$tmp_id" in
-            ''|*[!0-9]*) ;;
-            *) MID="$tmp_id"; break ;;
-          esac
-          ;;
-      esac
-    fi
-  done < "$mf"
-  if [ -n "$MID" ]; then
+  # Inspect every connector, including compact and multiline XML.
+  rest=$(cat "$mf" 2>/dev/null) || continue
+  while :; do
+    start="${rest#*<pluginAppConnector>}"
+    [ "$start" != "$rest" ] || break
+    rest="${start#*</pluginAppConnector>}"
+    [ "$start" != "$rest" ] || break
+    IN_CONN="${start%%</pluginAppConnector>*}"
+    id_tail="${IN_CONN#*<id>}"
+    [ "$id_tail" != "$IN_CONN" ] || continue
+    MID="${id_tail%%</id>*}"
+    [ "$MID" != "$id_tail" ] || continue
+    MID="${MID#"${MID%%[![:space:]]*}"}"
+    MID="${MID%"${MID##*[![:space:]]}"}"
+    case "$MID" in
+      ''|*[!0-9]*) continue ;;
+    esac
+    while [ "${MID#0}" != "$MID" ] && [ "$MID" != 0 ]; do
+      MID="${MID#0}"
+    done
     echo "INFO: existing plugin $mf uses connector id=$MID"
-  fi
+    if [ "$CONNECTOR_ID" = 17 ] && [ "$MID" = 17 ]; then
+      fail "FAIL_ID17_IN_USE" "connector id=17 already used by $mf"
+    fi
+  done
 done
-
-# C1A compatibility: always deploy SDPlugin.manifest verbatim with <id>0</id> and Plugins/SDP/
-# (matches bmw-cic-mmi CPPlugin & AAPlugin coexistence convention across C0D..C1A).
-MANIFEST_SRC="$SRC/SDPlugin.manifest"
 
 # 3b. Ensure /usr/Hmi/data/rw/hmigen exists
 if [ -d /usr/Hmi/data/rw ] && [ ! -d /usr/Hmi/data/rw/hmigen ]; then
@@ -721,7 +754,8 @@ README_INSTALL = """BMW CIC Sport Data - Universal Installer / 通用内建安�
   Unplug the USB after install to keep your glovebox USB free for CarPlay!
 - Prerequisite: CIC coding must have REMOTE_HMI = aktiv (same as bmw-cic-mmi CarPlay).
 - Universal across CIC firmware versions (C08..C1A):
-  * Main Sport Data page works safely on ALL CIC firmware versions.
+  * The installer selects MOST ID 17 on B0909-500-0920E Build 84 and ID 0 on other or unknown builds.
+    Copy both manifests. The installer chooses one on each run, even over an existing v1.1.3 install.
   * Status-bar clock slot & Splitscreen auto-match hmi_profile.ini (built-in: B0909/CIC.C0D, B1009/K10234C, B1203 Build 72 & Build 105).
     On unknown firmware, they automatically downgrade safely (zero crash / zero bootloop).
   * v1.1.3 shows live oil temperature, RPM and speed without peak values. Coolant status including Ready remains.
@@ -739,14 +773,17 @@ README_INSTALL = """BMW CIC Sport Data - Universal Installer / 通用内建安�
   * Existing customized pid_map.ini on CIC is preserved on upgrade (uninstall first to switch templates).
   * Placing SDATA/hmi_profile.ini on the USB overwrites the existing profile (previous copy backed up to SDATA_EXPORT/).
 - Strictly read-only diagnostic allowlist (1A / 21 / 22 / 2C10 / 2C01|03(F2xx/F3xx) / 3E only). 0x14 & writes blocked.
-- Coexists safely with CarPlay (Plugins/CPL) & Android Auto (Plugins/AAP): uses 3-letter Plugins/SDP dir & connector <id>0</id> for C0D..C1A compatibility.
+- Only the selected manifest is installed in Plugins/SDP. The installer leaves CPL and AAP files untouched.
+  Check SDATA_INSTALL.log for the HMI build, detection source and connector id.
+  FAIL_ID17_IN_USE means another plugin has ID 17. FAIL_MANIFEST_ID means the selected file is missing or incorrect.
+  Both checks stop installation before changing any installed plugin.
 - Language toggle (简体中文 / English / 繁體中文) built into the main page (persists to lang.cfg).
 
 Install steps:
 1. Copy all files in this folder to the root of a FAT32 USB drive.
 2. Turn ignition ON, let CIC finish booting, plug into the GLOVEBOX USB port.
-3. Wait 15-20 seconds — CIC will automatically reboot once finished (same as CarPlay;
-   no need to hold the volume knob). Unplug the USB drive anytime after it restarts.
+3. Keep power stable while the installer checks the firmware. Reading flash can take extra time.
+   CIC reboots after changes. Unplug after the restart. An unchanged install skips the reboot.
    * Built-in byte-level check skips reboot if the USB stays plugged in (no reboot loop).
    * To disable auto-reboot, place an empty file named noreboot.off inside SDATA/.
 4. Open iDrive -> Vehicle Information -> Sport Data!
@@ -755,7 +792,8 @@ Install steps:
 - 直接写入 CIC 内部持久运行（装完即可拔掉 U 盘，把原车手套箱 USB 口空出来接 CarPlay）。
 - 前置条件：CIC 编码需为 REMOTE_HMI = aktiv（与 bmw-cic-mmi CarPlay 相同）。
 - 全系 CIC 通用（C08~C1A）：
-  * 主页面「车辆信息 -> Sport Data」在所有 CIC 固件版本安全通用。
+  * 安装时自动匹配 MOST 连接器。B0909-500-0920E Build 84 用 17，其他版本及识别不到的版本用 0。
+    两份 manifest 都要复制到 U 盘。即使车上已装 v1.1.3，覆盖安装时也会重新匹配。
   * 顶部时间旁框与右侧分屏通过 11 符号指纹动态匹配 hmi_profile.ini（内置实车已验 B0909/CIC.C0D、B1009/K10234C、B1203 Build 72 与 Build 105）。
     未知固件自动静默降级关闭顶栏/分屏，保证主页面 100% 零崩溃可用。
   * v1.1.3 去掉油温、转速、车速后的峰值，保留水温旁的就绪等状态提示。
@@ -773,13 +811,16 @@ Install steps:
   * 升级时默认保留车机上已自定义的 pid_map.ini（如需更换模板请先用卸载盘清理）。
   * 手动放入 SDATA/hmi_profile.ini 会直接覆盖更新车机配置（旧版自动备份至 SDATA_EXPORT/）。
 - 严格只读诊断白名单（仅 1A/21/22/2C10/2C01|03(F2xx/F3xx)/3E），永久禁绝 0x14 清码与一切写/刷写服务。
-- 使用 3 字母插件目录 Plugins/SDP 与连接器 <id>0</id> 兼容早期 C0D 与后期 C1A，与 CarPlay (Plugins/CPL) 及 Android Auto (Plugins/AAP) 零冲突共存。
+- 只把选中的配置装进 Plugins/SDP，不改动 CarPlay 和 Android Auto 文件。
+  在 SDATA_INSTALL.log 里查 HMI build、source 和 connector id 可确认识别结果。
+  DONE 为 FAIL_ID17_IN_USE 表示其他插件已占用 17，FAIL_MANIFEST_ID 表示所选配置缺失或 ID 不符。
+  遇到这两种情况，安装器都会在改动车机插件前停止。
 - 主页面内置「界面语言」按钮，支持简体中文 / English / 繁體中文 三语一键循环切换并持久化。
 
 安装步骤：
 1. 将本目录下所有文件拷贝到 FAT32 格式 U 盘根目录。
 2. 车辆通电启动 CIC 后，插入手套箱 USB 口。
-3. 等待约 15~20 秒，装完后 CIC 会自动黑屏重启（与 CarPlay 一样，无需手动长按音量旋钮 25 秒），重启后即可拔盘。
+3. 识别固件期间保持供电，读取闪存时可能稍久。安装有变化时会自动重启，重启后即可拔盘。内容一致会跳过重启。
    * 内置字节级校验：若未及时拔盘导致重启后再次扫描，全部一致会自动跳过重启，绝不死循环。
    * 如希望关闭自动重启，可在 SDATA/ 目录下放一个空文件 noreboot.off。
 4. 在 iDrive 进入「车辆信息 -> Sport Data」即可使用！
@@ -921,6 +962,10 @@ def build_packages():
     shutil.copy2(CORE_SO, pay / "libsportdata_core.so")
     shutil.copy2(HELPER_BIN, pay / "sdata_helper")
     shutil.copy2(ASSETS / "SDPlugin.manifest", pay / "SDPlugin.manifest")
+    manifest = (pay / "SDPlugin.manifest").read_bytes()
+    if manifest.count(b"<id>0</id>") != 1:
+        raise SystemExit("Expected exactly one default MOST connector in SDPlugin.manifest")
+    (pay / "SDPlugin_0920E.manifest").write_bytes(manifest.replace(b"<id>0</id>", b"<id>17</id>"))
     shutil.copy2(ASSETS / "SDPlugin.xml", pay / "SDPlugin.xml")
     shutil.copy2(ASSETS / "pid_map.ini", pay / "pid_map.ini")
     if HMI_PROFILES_DIR.exists():
@@ -964,8 +1009,8 @@ def build_packages():
     print("=== USB Install & Uninstall Packages Built ===")
     for s in sums:
         print(" ", s)
-    nor_total = sum((pay / fn).stat().st_size for fn in ("SDPlugin.so", "SDPlugin.manifest", "SDPlugin.xml"))
-    print(f"NOR Flash footprint (/mnt/EFS_RO/Hmi/data/ro/Plugins/SDP): {nor_total} bytes")
+    nor_total = sum((pay / fn).stat().st_size for fn in ("SDPlugin.so", "SDPlugin_0920E.manifest", "SDPlugin.xml"))
+    print(f"Max NOR Flash footprint (/mnt/EFS_RO/Hmi/data/ro/Plugins/SDP): {nor_total} bytes")
 
 
 if __name__ == "__main__":
