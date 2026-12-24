@@ -1330,6 +1330,61 @@ static void test_bosch_mevd17_and_vendor_isolation(void)
     printf("[PASS] test_bosch_mevd17_and_vendor_isolation\n");
 }
 
+static void test_retry_interrupted_readings(void)
+{
+    uint8_t frame[47] = { 0x62u, 0x40u, 0x00u };
+    sdata_autoprobe_t ap;
+    sdata_pid_map_t map;
+    sdata_telemetry_t tel;
+    const uint32_t start = 0xffffffc0u;
+    uint32_t i;
+    frame[19] = 187u;
+    sdata_pid_map_load_universal_autoprobe(&map);
+    sdata_autoprobe_init(&ap);
+    sdata_telemetry_init(&tel, 15000u);
+    /* Cold start with all Siemens rules exhausted. Ineligible Bosch
+     * entries must not keep the Siemens channel from entering cooldown. */
+    for (i = 0; i < map.count; ++i) {
+        if (map.rules[i].channel == SDATA_CH_WT &&
+            sdata_pid_rule_vendor_matches(&map.rules[i], SDATA_DME_VENDOR_SIEMENS)) {
+            sdata_autoprobe_mark_miss(&ap, i);
+            sdata_autoprobe_mark_miss(&ap, i);
+        }
+    }
+    sdata_autoprobe_prepare_round(&ap, &map, 0u, SDATA_DME_VENDOR_SIEMENS);
+    assert(ap.ch_all_dead[SDATA_CH_WT]);
+    sdata_autoprobe_prepare_round(&ap, &map, 14999u, SDATA_DME_VENDOR_SIEMENS);
+    assert(ap.rule_dead[1]);
+    sdata_autoprobe_prepare_round(&ap, &map, 15000u, SDATA_DME_VENDOR_SIEMENS);
+    assert(!ap.rule_dead[1] && !ap.locked[SDATA_CH_WT]);
+    assert(!tel.ch[SDATA_CH_WT].valid);
+
+    /* A formerly good block gets a single bounded retry even while a
+     * different rule remains eligible. Check wraparound of the ms clock. */
+    assert(sdata_autoprobe_try_lock(&ap, &map, 1u, frame, sizeof(frame), &tel, start));
+    for (i = 0; i < SDATA_AUTOPROBE_UNLOCK_FAILS; ++i)
+        sdata_autoprobe_note_locked_fail(&ap, &map, SDATA_CH_WT, 1u);
+    sdata_autoprobe_prepare_round(&ap, &map, start + 1999u, SDATA_DME_VENDOR_SIEMENS);
+    assert(ap.rule_dead[1]);
+    sdata_autoprobe_prepare_round(&ap, &map, start + 2000u, SDATA_DME_VENDOR_BOSCH);
+    assert(ap.rule_dead[1]);
+    sdata_autoprobe_prepare_round(&ap, &map, start + 2000u, SDATA_DME_VENDOR_SIEMENS);
+    assert(!ap.rule_dead[1] && !ap.locked[SDATA_CH_WT]);
+    sdata_autoprobe_mark_miss(&ap, 1u);
+    assert(ap.rule_dead[1]);
+    sdata_autoprobe_prepare_round(&ap, &map, start + 3999u, SDATA_DME_VENDOR_SIEMENS);
+    assert(ap.rule_dead[1] && tel.ch[SDATA_CH_WT].updated_ms == start);
+    sdata_telemetry_expire(&tel, start + 15000u);
+    sdata_autoprobe_prepare_round(&ap, &map, start + 15000u, SDATA_DME_VENDOR_SIEMENS);
+    assert(!ap.rule_dead[1] && !tel.ch[SDATA_CH_WT].valid);
+    frame[19] = 191u;
+    assert(sdata_autoprobe_try_lock(&ap, &map, 1u, frame, sizeof(frame), &tel, start + 15001u));
+    assert(tel.ch[SDATA_CH_WT].value == 95 && ap.locked[SDATA_CH_WT]);
+    sdata_autoprobe_reset(&ap);
+    assert(ap.last_good[SDATA_CH_WT] == 0u);
+    puts("[PASS] test_retry_interrupted_readings");
+}
+
 static void test_dde606_measurements(void)
 {
     uint8_t id[60] = { 0x5au, 0x80u, 0, 0, 0x07u, 0x81u, 0x11u, 0x51u };
@@ -2100,6 +2155,7 @@ int main(void)
     test_split_hidden_chooser();
     test_hmi_profile_i18n_and_pid_templates();
     test_bosch_mevd17_and_vendor_isolation();
+    test_retry_interrupted_readings();
     test_dde606_measurements();
     test_b1203_b105_and_cds_decode();
     test_thermal_live_values_and_split_title();

@@ -10,7 +10,8 @@ import tempfile
 import time
 import unittest
 
-from test_e2e_moip import FakeGmtpB0909Server, FakeMoipServer
+from test_e2e_moip import (FakeGmtpB0909Server, FakeMoipServer, _make_shared_ecu_reply,
+                           make_gmtp_diag_reply, make_gmtp_fblock_error)
 
 HOST = Path(__file__).resolve().parents[1] / "out/build/host/test_sd_plugin_host"
 
@@ -61,6 +62,70 @@ class Moip(Observed, FakeMoipServer):
 
 class Gmtp(Observed, FakeGmtpB0909Server):
     pass
+
+
+class GmtpRouteFailure(Gmtp):
+    """The local CIC keeps responding when both vehicle routes fail."""
+    broken = False
+
+    def __init__(self):
+        super().__init__()
+        self.msv80_real_only = True
+
+    def _read_frame(self, conn):
+        while True:
+            f = super()._read_frame(conn)
+            if not f or len(f) < 15 or f[2] != 2 or f[8:10] != b"\x00\x50":
+                return f
+            tester, ecu = f[12], f[13]
+            if self.broken and self.accept_count == 1 and ecu in (0x12, 0x60):
+                conn.sendall(make_gmtp_fblock_error(0x0100, tester))
+            elif ecu == 0x60 and f[14:] == b"\x21\x21":
+                conn.sendall(make_gmtp_diag_reply(0x0100, tester, ecu,
+                                                  b"\x7f\x21\x31"))
+            elif ecu == 0x12 and f[14:] == b"\x22\x40\x00" and self.accept_count > 1:
+                block = bytearray(_make_shared_ecu_reply(ecu, f[14:]))
+                block[19] = 191
+                conn.sendall(make_gmtp_diag_reply(0x0100, tester, ecu, bytes(block)))
+            else:
+                return f
+
+
+class IntermittentCar(Moip):
+    """Only the Siemens block, KOMBI fuel and local CIC voltage work."""
+    state = "idle"
+
+    def _make_ecu_reply(self, ecu, req):
+        key = req.hex()
+        if ecu == 0x63 and key == "22170c":
+            return bytes.fromhex("62 17 0C 39 6C")  # Local 14.7 V
+        if ecu == 0x12 and key == "1a80":
+            ident = bytearray(31)
+            ident[:2] = bytes.fromhex("5A80")
+            ident[18] = 4
+            return bytes(ident)
+        if ecu not in (0x12, 0x60) or key == "1a80":
+            return super()._make_ecu_reply(ecu, req)
+        if self.state == "stuck":
+            if self.accept_count == 1:
+                return None  # The socket and the CIC voltage service still work.
+            self.state = "back"
+        if self.state == "engine_silent" and ecu == 0x12:
+            return None
+        if self.state == "gap":
+            return bytes((127, req[0], 0x22))
+        if ecu == 0x12 and key == "224000":
+            block = bytearray(super()._make_ecu_reply(ecu, req))
+            if self.state == "back":
+                block[19], block[30] = 191, 186  # 95 C and 91 C
+                block[10:12] = bytes.fromhex("06A4")  # 1700 rpm
+            return bytes(block)
+        if ecu == 0x60 and key == "210a":
+            block = bytearray(super()._make_ecu_reply(ecu, req))
+            if self.state == "back":
+                block[8:10] = bytes.fromhex("0700")  # 14.0 L
+            return bytes(block)
+        return bytes((127, req[0], 0x31))
 
 
 class M57(Moip):
@@ -170,6 +235,85 @@ class Polling(unittest.TestCase):
     def quiet(self, srv, expected):
         time.sleep(0.52)
         self.assertEqual((srv.accept_count, srv.active), (expected, 0))
+
+    def test_recover_after_lost_readings(self):
+        srv = self.server(IntermittentCar)
+        (self.path / "top_bar.cfg").write_bytes(b"2\n")
+        (self.path / "split_bar.cfg").write_bytes(b"1\n")
+        with self.plugin(srv) as send:
+            send("F")
+            send("R")
+            self.wait(lambda: "92 °C" in send()[3] and "14.8 L" in send("D")[3],
+                      "initial block and fuel")
+            self.assertEqual(send()[1:3], ["88°C", "1"])
+            start = len(srv.requests_seen)
+            srv.state = "gap"
+            # Wait for the two alternate fuel reads after losing the lock.
+            self.wait(lambda: srv.requests_seen[start:].count((0x60, "22D10D")) >= 2,
+                      "lost locks", 5)
+            self.assertIn("14.7 V", send("D")[2])
+            self.assertIn("210 km", send("D")[3])
+            srv.state = "back"
+            self.wait(lambda: "95 °C" in send()[3] and "14.0 L" in send("D")[3],
+                      "new coolant and fuel after the interruption", 5)
+            oil, rpm, volt, fuel = send("D")
+            self.assertIn("91 °C", oil)
+            self.assertIn("1700 rpm", rpm)
+            self.assertIn("14.7 V", volt)
+            self.assertIn("210 km", fuel)
+            self.assertEqual(send()[1:3], ["91°C", "1"])
+            self.assertEqual(send("S"), ["95", "91", "1700", "14.0"])
+            self.assertEqual(srv.accept_count, 1)
+            self.assertFalse(srv.forbidden_seen)
+            self.assertFalse(any(req == "225805" for _, req in srv.requests_seen))
+
+    def test_recover_silent_session(self):
+        srv = self.server(IntermittentCar)
+        with self.plugin(srv) as send:
+            send("F")
+            self.wait(lambda: "92 °C" in send()[3] and "14.8 L" in send("D")[3],
+                      "initial connected car")
+            srv.state = "stuck"
+            self.wait(lambda: "95 °C" in send()[3] and "14.0 L" in send("D")[3],
+                      "new session after sustained engine and cluster silence", 12)
+            self.assertEqual(srv.accept_count, 2)
+            self.assertIn("1700 rpm", send("D")[1])
+            self.assertFalse(srv.forbidden_seen)
+
+    def test_recover_gmtp_vehicle_route(self):
+        srv = self.server(GmtpRouteFailure)
+        with self.plugin(srv) as send:
+            send("F")
+            self.wait(lambda: "92 °C" in send()[3] and "14.8 L" in send("D")[3],
+                      "initial GMTP readings")
+            self.assertIn("14.2 V", send("D")[2])
+            start = len(srv.reads)
+            srv.broken = True
+            self.wait(lambda: "95 °C" in send()[3], "new GMTP diagnostic route", 7)
+            self.assertEqual(srv.accept_count, 2)
+            # A route failure should be handled before ten misses unlock
+            # the known MSV80 block and cause another full PID search.
+            lost = [r for n, r in srv.reads[start:] if n == 1]
+            self.assertLess(lost.count(bytes.fromhex("224000")), 10)
+            self.assertIn("reopening diagnostic session", (self.path / "sdata.log").read_text())
+            self.assertFalse(srv.forbidden_seen)
+            self.assertFalse(srv.bad_ctrl_seen)
+
+    def test_one_silent_ecu_keeps_other_readings(self):
+        srv = self.server(IntermittentCar)
+        with self.plugin(srv) as send:
+            send("F")
+            self.wait(lambda: "92 °C" in send()[3] and "14.8 L" in send("D")[3],
+                      "initial connected car")
+            start = len(srv.requests_seen)
+            srv.state = "engine_silent"
+            self.wait(lambda: srv.requests_seen[start:].count((0x60, "210A")) >= 5,
+                      "cluster while engine unavailable", 9)
+            self.assertIn("14.7 V", send("D")[2])
+            self.assertIn("14.8 L", send("D")[3])
+            srv.state = "back"
+            self.wait(lambda: "95 °C" in send()[3], "resumed on same session")
+            self.assertEqual(srv.accept_count, 1)
 
     def test_issue9_m57(self):
         srv = self.server(M57)

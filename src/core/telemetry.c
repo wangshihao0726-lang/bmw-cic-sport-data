@@ -731,8 +731,8 @@ void sdata_autoprobe_note_locked_fail(sdata_autoprobe_t *ap, const sdata_pid_map
     }
 }
 
-int sdata_autoprobe_maybe_revive(sdata_autoprobe_t *ap, const sdata_pid_map_t *map,
-                                 uint32_t now_ms, uint32_t revive_ms)
+static int revive_candidates(sdata_autoprobe_t *ap, const sdata_pid_map_t *map,
+                             uint32_t now_ms, uint32_t revive_ms, uint8_t vendor)
 {
     uint32_t eff_ms;
     unsigned ch;
@@ -749,7 +749,8 @@ int sdata_autoprobe_maybe_revive(sdata_autoprobe_t *ap, const sdata_pid_map_t *m
             continue;
         }
         for (i = 0u; i < map->count && i < SDATA_PID_MAX_RULES; ++i) {
-            if (map->rules[i].enabled && map->rules[i].channel == (uint8_t)ch) {
+            if (map->rules[i].enabled && map->rules[i].channel == (uint8_t)ch &&
+                sdata_pid_rule_vendor_matches(&map->rules[i], vendor)) {
                 ++total;
                 if (!ap->rule_dead[i]) ++alive;
             }
@@ -760,7 +761,8 @@ int sdata_autoprobe_maybe_revive(sdata_autoprobe_t *ap, const sdata_pid_map_t *m
                 ap->ch_dead_since_ms[ch] = now_ms;
             } else if ((uint32_t)(now_ms - ap->ch_dead_since_ms[ch]) >= eff_ms) {
                 for (i = 0u; i < map->count && i < SDATA_PID_MAX_RULES; ++i) {
-                    if (map->rules[i].enabled && map->rules[i].channel == (uint8_t)ch) {
+                    if (map->rules[i].enabled && map->rules[i].channel == (uint8_t)ch &&
+                        sdata_pid_rule_vendor_matches(&map->rules[i], vendor)) {
                         ap->rule_dead[i] = 0u;
                         ap->rule_misses[i] = 0u;
                     }
@@ -778,6 +780,36 @@ int sdata_autoprobe_maybe_revive(sdata_autoprobe_t *ap, const sdata_pid_map_t *m
     return revived;
 }
 
+int sdata_autoprobe_maybe_revive(sdata_autoprobe_t *ap, const sdata_pid_map_t *map,
+                                 uint32_t now_ms, uint32_t revive_ms)
+{
+    return revive_candidates(ap, map, now_ms, revive_ms, SDATA_DME_VENDOR_ANY);
+}
+
+void sdata_autoprobe_prepare_round(sdata_autoprobe_t *ap, const sdata_pid_map_t *map,
+                                   uint32_t now_ms, uint8_t vendor)
+{
+    unsigned ch;
+    if (!ap || !map) return;
+    /* A Siemens car never tries Bosch-only entries (and vice versa).
+     * They cannot count as viable alternatives to a lost measurement. */
+    (void)revive_candidates(ap, map, now_ms, SDATA_AUTOPROBE_REVIVE_MS, vendor);
+    for (ch = 0; ch < SDATA_CH_COUNT; ++ch) {
+        uint32_t i;
+        if (ap->locked[ch] || !ap->last_good[ch]) continue;
+        i = (uint32_t)ap->last_good[ch] - 1u;
+        if (i >= map->count || i >= SDATA_PID_MAX_RULES || !ap->rule_dead[i] ||
+            !map->rules[i].enabled || map->rules[i].channel != ch ||
+            !sdata_pid_rule_vendor_matches(&map->rules[i], vendor)) continue;
+        if ((uint32_t)(now_ms - ap->last_try_ms[ch]) < SDATA_AUTOPROBE_RETRY_MS) continue;
+        /* Permit one attempt with the known working request. Another miss
+         * returns it to cooldown. Only a decoded reply can restore a value. */
+        ap->rule_dead[i] = 0u;
+        ap->rule_misses[i] = 1u;
+        ap->last_try_ms[ch] = now_ms;
+    }
+}
+
 int sdata_autoprobe_try_lock(sdata_autoprobe_t *ap, const sdata_pid_map_t *map,
                              uint32_t rule_idx, const uint8_t *rsp, size_t len,
                              sdata_telemetry_t *t, uint32_t now_ms)
@@ -791,6 +823,8 @@ int sdata_autoprobe_try_lock(sdata_autoprobe_t *ap, const sdata_pid_map_t *map,
     }
     ap->locked[r->channel] = 1u;
     ap->locked_rule[r->channel] = (uint8_t)rule_idx;
+    ap->last_good[r->channel] = (uint8_t)(rule_idx + 1u);
+    ap->last_try_ms[r->channel] = now_ms;
     ap->locked_fails[r->channel] = 0u;
     ap->ch_all_dead[r->channel] = 0u;
     ap->ch_dead_since_ms[r->channel] = 0u;

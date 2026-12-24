@@ -43,6 +43,8 @@ void sd_core_set_test_cfg(const sd_core_test_cfg_t *cfg);
  * to finish before making room for other diagnostic clients. */
 #define SD_BG_BATCH_MS 5000u
 #define SD_BG_GAP_MS   2000u
+#define SD_SILENT_ROUNDS 3u
+#define SD_REOPEN_COOLDOWN_MS 30000u
 enum { POLL_IDLE, POLL_BACKGROUND, POLL_FOREGROUND };
 
 typedef struct sd_core_state {
@@ -85,6 +87,11 @@ typedef struct sd_core_state {
     int               hits_logged;
     int               consec_io_errs;
     int               consec_most_errs;
+    uint8_t           silent_rounds;
+    uint8_t           reopen_attempted;
+    uint8_t           recovery_logs;
+    uint8_t           retrying;
+    uint32_t          last_reopen_ms;
     uint32_t          qnx_open_fails;
     uint32_t          open_fail_logged;
     int               qnx_allowed;
@@ -1245,6 +1252,7 @@ static void mark_session_connected(const sdata_moip_cfg_t *cfg, int use_qnx_chan
     }
     g_sd.consec_io_errs = 0;
     g_sd.consec_most_errs = 0;
+    g_sd.silent_rounds = 0u;
     g_sd.f303_oil_defined = 0;
     /* 仅原生 QNX 通道成功时清零 qnx_open_fails；TCP 回退成功后绝不盲清，避免重连空等 */
     if (use_qnx_chan) {
@@ -1590,16 +1598,48 @@ typedef struct sd_req_cache_entry {
 #define SD_ROUND_CACHE_CAP 24u
 static sd_req_cache_entry_t g_round_cache[SD_ROUND_CACHE_CAP];
 
+/* Only the polling worker records these transitions. Avoid a log write per
+ * query during extended outages or repeated background connections. */
+static void recovery_log(const char *msg)
+{
+    if (g_sd.recovery_logs >= 16u) return;
+    ++g_sd.recovery_logs;
+    core_log(msg);
+}
+
+/* The head unit can answer its own voltage request even when the vehicle
+ * route has stopped delivering responses. An NRC is a real reply, and a
+ * single missing ECU or an unsupported probe must not force a reconnect. */
+static int vehicle_session_silent(int dme_failed, int kombi_failed, int replied)
+{
+    uint32_t now;
+    if (replied || !dme_failed || !kombi_failed) {
+        g_sd.silent_rounds = 0u;
+        return 0;
+    }
+    if (g_sd.silent_rounds < SD_SILENT_ROUNDS) ++g_sd.silent_rounds;
+    if (g_sd.silent_rounds < SD_SILENT_ROUNDS) return 0;
+    now = sdata_clock_ms();
+    if (g_sd.reopen_attempted &&
+        (uint32_t)(now - g_sd.last_reopen_ms) < SD_REOPEN_COOLDOWN_MS) return 0;
+    g_sd.reopen_attempted = 1u;
+    g_sd.last_reopen_ms = now;
+    g_sd.silent_rounds = 0u;
+    g_sd.retrying = 1u;
+    recovery_log("Telemetry: DME and KOMBI unavailable, reopening diagnostic session");
+    return 1;
+}
+
 static void poll_rules_round(void)
 {
     uint32_t i;
     uint32_t nrules = g_sd.map.count;
     uint32_t cache_n = 0u;
     int transport_lost = 0;
+    int dme_failed = 0, kombi_failed = 0, vehicle_replied = 0;
 
-    /* 每轮开始前检查是否存在所有候选均已死亡的通道，冷却满 15 秒自动复活重探 */
     sdata_mutex_lock(&g_sd_mtx);
-    (void)sdata_autoprobe_maybe_revive(&g_sd.ap, &g_sd.map, sdata_clock_ms(), SDATA_AUTOPROBE_REVIVE_MS);
+    sdata_autoprobe_prepare_round(&g_sd.ap, &g_sd.map, sdata_clock_ms(), g_sd.dme_vendor);
     sdata_mutex_unlock(&g_sd_mtx);
 
     for (i = 0u; i < nrules && !poll_cancelled(); ++i) {
@@ -1619,8 +1659,10 @@ static void poll_rules_round(void)
         if (!g_sd.ap.locked[r->channel] && g_sd.ap.rule_dead[i]) {
             continue;
         }
-        /* 若已知 4-ECU 在线列表已建立且目标 ECU 离线（如手动挡无 0x18 EGS），未锁定时直接跳过 */
-        if (!g_sd.ap.locked[r->channel] && g_sd.ecu_online_count > 0 &&
+        /* A missed identity reply after reconnect must not permanently
+         * exclude an ECU that already supplied this reading. */
+        if (!g_sd.ap.locked[r->channel] && g_sd.ap.last_good[r->channel] != i + 1u &&
+            g_sd.ecu_online_count > 0 &&
             is_known_4ecu(r->ecu) && !is_ecu_online(r->ecu)) {
             continue;
         }
@@ -1691,6 +1733,15 @@ static void poll_rules_round(void)
             }
         }
 
+        /* Count distinct previously responsive ECUs, not the number of
+         * channels decoded from a shared engine block. */
+        if (r->ecu == SDATA_ECU_DME || r->ecu == SDATA_ECU_KOMBI) {
+            if (rc == 0 || rc == 1) vehicle_replied = 1;
+            if ((rc == 2 || rc == 3) && g_sd.ap.last_good[r->channel] == i + 1u) {
+                if (r->ecu == SDATA_ECU_DME) dme_failed = 1;
+                else kombi_failed = 1;
+            }
+        }
         if (rc == 0) {
             uint32_t now_ms = sdata_clock_ms();
             int locked_ok;
@@ -1830,6 +1881,11 @@ static void poll_rules_round(void)
             transport_lost = 1;
             break;
         }
+    }
+
+    if (!transport_lost && !poll_cancelled() &&
+        vehicle_session_silent(dme_failed, kombi_failed, vehicle_replied)) {
+        transport_lost = 1;
     }
 
     /* F 系汽油机 (MSV90 / MSD87 / MEVD172 / MEVD1724) UDS 22 40 00 与动态块 2C F303 机油温度采集 */
@@ -2013,6 +2069,20 @@ static void poll_rules_round(void)
         g_sd.tel.moip_state = 4;
         g_sd.f303_oil_defined = 0;
         sdata_mutex_unlock(&g_sd_mtx);
+    } else if (!poll_cancelled()) {
+        int missing = 0, failed = 0;
+        for (i = 0u; i < SDATA_CH_COUNT; ++i) {
+            if (!g_sd.ap.last_good[i]) continue;
+            if (!g_sd.ap.locked[i]) missing = 1;
+            if (g_sd.ap.locked_fails[i]) failed = 1;
+        }
+        if (g_sd.retrying && !missing && !failed && vehicle_replied) {
+            recovery_log("Telemetry: previously available readings restored");
+            g_sd.retrying = 0u;
+        } else if (missing && !g_sd.retrying) {
+            recovery_log("Telemetry: lost measurement lock, retrying last valid request");
+            g_sd.retrying = 1u;
+        }
     }
 }
 
@@ -2284,6 +2354,7 @@ static int resume_batch(sdata_moip_cfg_t *cfg, uint16_t tx_dev)
         return -1;
     g_sd.moip.tx_dev_id = tx_dev;
     sdata_mutex_lock(&g_sd_mtx);
+    g_sd.silent_rounds = 0u;
     g_sd.tel.moip_state = 2;
     g_sd.tel.moip_connected = 1;
     sdata_mutex_unlock(&g_sd_mtx);
@@ -2712,8 +2783,8 @@ const sd_core_ops_t *sd_core_bind(const sd_host_ops_t *host)
     sdata_str_copy(g_sd.hint, sizeof(g_sd.hint), "Connecting mtp03...");
     sdata_mutex_unlock(&g_sd_mtx);
 
-    core_log("v1.1.5");
-    core_log(g_sd.poll_background ? "v1.1.5 background polling on" : "v1.1.5 foreground only");
+    core_log("v1.1.5-Recovery-Test1");
+    core_log(g_sd.poll_background ? "v1.1.5-Recovery-Test1 background polling on" : "v1.1.5-Recovery-Test1 foreground only");
     core_log(loaded_custom_map ? "Loaded custom pid_map.ini"
                                : "Loaded built-in universal BMW CIC autoprobe table");
 

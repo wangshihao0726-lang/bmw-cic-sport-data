@@ -563,6 +563,11 @@ static int polling_driver(uint16_t port, const char *dir, uint16_t hsfz_port)
         case 'R': ops->on_rhmi_data(SD_DATA_TANKRANGE, "210"); break;
         case '>': sdata_native_host_set_split_busy(1); break;
         case '<': sdata_native_host_set_split_busy(0); break;
+        case 'S':
+            sdata_native_get_published(top, sizeof(top), &split, col1, col2);
+            printf("%s|%s|%s|%s\n", col1[0], col1[1], col1[2], col1[4]);
+            fflush(stdout);
+            continue;
         case 'D': {
             char oil[128], rpm[128], volt[128], fuel[128], *p;
             get_model(SD_MODEL_LINE_OIL, oil, sizeof(oil));

@@ -187,12 +187,15 @@ void sdata_pid_map_load_e92_autoprobe(sdata_pid_map_t *map);
 
 #define SDATA_AUTOPROBE_UNLOCK_FAILS 10u
 #define SDATA_AUTOPROBE_REVIVE_MS    15000u
+#define SDATA_AUTOPROBE_RETRY_MS      2000u
 
 /* 自动探测锁存器：为每个通道选择首个返回正响应且数值合法的候选规则并锁定 */
 typedef struct sdata_autoprobe {
     uint8_t  locked[SDATA_CH_COUNT];       /* 1 表示该通道已锁存规则 */
     uint8_t  locked_rule[SDATA_CH_COUNT];  /* 锁存的 map->rules 索引 */
     uint8_t  locked_fails[SDATA_CH_COUNT]; /* 已锁通道连续失败计数，达到阈值自动解锁重探 */
+    uint8_t  last_good[SDATA_CH_COUNT];    /* Last validated rule index + 1, zero until a hit */
+    uint32_t last_try_ms[SDATA_CH_COUNT];  /* Last hit or targeted retry, not a sample timestamp */
     uint8_t  ch_all_dead[SDATA_CH_COUNT];  /* 1 表示该通道所有启用候选均已死锁等待冷却复活 */
     uint32_t ch_dead_since_ms[SDATA_CH_COUNT];
     uint8_t  rule_dead[SDATA_PID_MAX_RULES];/* 连续 NRC/不支持的候选自动跳过 */
@@ -209,6 +212,8 @@ void sdata_autoprobe_note_locked_fail(sdata_autoprobe_t *ap, const sdata_pid_map
                                       uint8_t ch, uint32_t rule_idx);
 int  sdata_autoprobe_maybe_revive(sdata_autoprobe_t *ap, const sdata_pid_map_t *map,
                                   uint32_t now_ms, uint32_t revive_ms);
+void sdata_autoprobe_prepare_round(sdata_autoprobe_t *ap, const sdata_pid_map_t *map,
+                                   uint32_t now_ms, uint8_t vendor);
 int  sdata_autoprobe_try_lock(sdata_autoprobe_t *ap, const sdata_pid_map_t *map,
                               uint32_t rule_idx, const uint8_t *rsp, size_t len,
                               sdata_telemetry_t *t, uint32_t now_ms);
