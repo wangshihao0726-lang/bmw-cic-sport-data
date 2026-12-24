@@ -280,7 +280,7 @@ progress() {
   echo "$1" >> "$USB/SD114.TXT"
 }
 
-progress "=== BMW CIC Sport Data v1.1.4 USB Installer SD114 ==="
+progress "=== BMW CIC Sport Data v1.1.4-RightFocus-Test1 USB Installer SD114 ==="
 date 2>/dev/null || true
 uname -a 2>/dev/null || true
 echo "USB=$USB"
@@ -786,8 +786,17 @@ else
 fi
 """
 
-README_INSTALL = """BMW CIC Sport Data v1.1.4 - USB Installer / 通用安装包
+README_INSTALL = """BMW CIC Sport Data v1.1.4-RightFocus-Test1 / 右推修复测试包
 =========================================================
+
+本包仅供停车实测，可直接覆盖 v1.1.4。原车「分屏显示内容」里选「旅程电脑」。
+保持原车分屏开启，先在 Sport Data 中关闭右侧显示，再开启，再关闭。
+每一步都从 Sport Data 和原车主菜单右推、左推，并试一次打开菜单再退出。
+预期能直接返回刚才的页面，开启时回到左侧约一秒内显示五项数据。标题保持原车名称。
+若仍卡住，用之前可用的快捷键退出。保留日志，覆盖安装原 v1.1.4 正式包即可回退。
+Local test build. Use the stock Trip computer item. Verify right and left navigation before
+enabling the overlay, while enabled and after disabling it. Return to the original page each time.
+Reinstall the original v1.1.4 package to roll back.
 
 将同一包的 copie_scr.sh 和整个 SDATA 文件夹直接复制到空白 FAT32 U 盘根目录。
 停好车并等 CIC 完全启动，再插入手套箱 USB 口。保持供电，等写入和重启完成再拔盘。
@@ -825,8 +834,8 @@ If no new record appears, check the USB root, format, write access and glovebox 
     Your preference survives a reboot. Tested in simulation, pending F10 535d verification.
   * This build keeps iDrive in control of the right pane. OFF restores the visible trip display.
     ON resumes an already selected trip pane without opening the chooser. If another view is
-    selected, move right and choose Splitscreen content -> Sport Data, then move left.
-    An in-car test confirmed that OFF restores trip data and ON brings the five readings back.
+    selected, move right and choose Splitscreen content -> Trip computer, then move left.
+    This test build leaves the stock title and picker untouched. In-car verification is pending.
     The overlay requires one of the four built-in layouts. Other builds retain the stock split pane.
   * To prepare a status-bar profile for another firmware, dump HmiMain using the
     read-only dumper USB and run tools/gen_hmi_profile.py -> place hmi_profile.ini in SDATA/.
@@ -865,8 +874,8 @@ Install steps:
     重启后保留设置。已完成模拟测试，F10 535d 实车待验证。
   * 关闭右侧分屏时恢复原车旅程电脑。重新开启时保留原车焦点，取消自动弹出菜单。
     若右侧已选旅程电脑，开启后直接显示 Sport Data，无需重选。若右侧是地图等其他内容，
-    右推旋钮，在「分屏显示内容」里选择 Sport Data，然后左推返回。
-    实车测试中，关闭后恢复原车旅程数据，重新开启后五项实时读数再次出现。
+    右推旋钮，在「分屏显示内容」里选择「旅程电脑」，然后左推返回。
+    测试版保留原车标题和菜单名称。右推卡死问题仍需实车验证。
     仅支持四种内置分屏布局，其他固件保留原厂分屏。
   * 如需在其他固件适配顶栏，用只读提取盘导出 HmiMain（或 fs0.img）并运行 tools/gen_hmi_profile.py，
     将生成的 hmi_profile.ini 放入 SDATA/ 目录即可。

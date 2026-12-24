@@ -1083,7 +1083,10 @@ class TestPackagingAndCompliance(unittest.TestCase):
                         self.assertEqual(len(names), len(zf.namelist()))
                         self.assertEqual(zf.read("SDATA/install.sh"), inst_mod.INSTALL_SH.encode())
                         self.assertEqual(encdec_sh.transform(zf.read("copie_scr.sh")), inst_mod.INSTALL_COPIE.encode())
-                        self.assertIn(b"v1.1.4", zf.read("SDATA/README.txt"))
+                        for item in ("SDATA/README.txt", "SDATA/install.sh"):
+                            self.assertIn(b"v1.1.4-RightFocus-Test1", zf.read(item))
+                        self.assertIn("旅程电脑", zf.read("SDATA/README.txt").decode())
+                        self.assertNotIn("Splitscreen content -> Sport Data", inst_mod.README_INSTALL)
                         for script in (inst_mod.INSTALL_COPIE, inst_mod.INSTALL_SH, inst_mod.README_INSTALL):
                             self.assertIn("SD114.TXT", script)
                             self.assertNotIn("SD113R2", script)

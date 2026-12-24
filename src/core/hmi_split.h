@@ -16,6 +16,21 @@ typedef struct {
 
 enum split_action { SPLIT_IDLE, SPLIT_PAINT, SPLIT_RESTORE };
 
+/* A normal pane and its content picker use separate focus callbacks. The
+ * first clear sample between callbacks is not proof of a return to the left. */
+enum split_phase { SPLIT_LEFT, SPLIT_RIGHT, SPLIT_PICKER, SPLIT_SETTLING, SPLIT_UNKNOWN };
+
+static enum split_phase split_phase_next(enum split_phase last, uint32_t pane,
+                                          uint32_t picker, int picker_visible)
+{
+    if (pane > 1u || picker > 1u || picker_visible < 0) return SPLIT_UNKNOWN;
+    if (picker || picker_visible) return SPLIT_PICKER;
+    if (pane) return SPLIT_RIGHT;
+    if (last == SPLIT_RIGHT || last == SPLIT_PICKER || last == SPLIT_UNKNOWN)
+        return SPLIT_SETTLING;
+    return SPLIT_LEFT;
+}
+
 /* Never ask a newly created trip controller to undo the previous list's
  * overlay. Hiding the same instance, however, keeps the restore pending. */
 static int split_bind_trip(split_rows_t *s, const void *ctrl, const void *list)
@@ -41,11 +56,11 @@ static int split_list_visible(void *list, unsigned slot, uintptr_t expected)
     return ((visible_fn)methods[slot])(list) != 0;
 }
 
-/* During a chooser transition the trip list can still look visible. Leave
- * it entirely to iDrive until the chooser is known to have closed. */
-static int split_trip_blocked(split_rows_t *s, int chooser, int enabled, int title_owned)
+/* Do not dereference the trip controller at all while iDrive owns the
+ * pane. Once OFF has restored the rows there is no more work to do. */
+static int split_trip_blocked(split_rows_t *s, int interacting, int enabled)
 {
-    if (chooser == 0 && (enabled || s->painted || title_owned)) return 0;
+    if (!interacting && (enabled || s->painted)) return 0;
     s->visible_last = 0;
     return 1;
 }
@@ -56,9 +71,13 @@ static enum split_action split_plan(split_rows_t *s, int enabled, int visible,
                                     int interacting, char values[5][32], char units[5][16])
 {
     int i;
-    if (visible != 1 || interacting || !enabled) {
+    if (visible != 1 || interacting) {
         s->visible_last = 0;
-        return visible == 1 && s->painted ? SPLIT_RESTORE : SPLIT_IDLE;
+        return SPLIT_IDLE;
+    }
+    if (!enabled) {
+        s->visible_last = 0;
+        return s->painted ? SPLIT_RESTORE : SPLIT_IDLE;
     }
     if (!s->visible_last || !s->painted || ++s->ticks >= 4u) return SPLIT_PAINT;
     for (i = 0; i < 5; ++i) {
@@ -68,6 +87,11 @@ static enum split_action split_plan(split_rows_t *s, int enabled, int visible,
     return SPLIT_IDLE;
 }
 
+static int split_full_refresh(const split_rows_t *s)
+{
+    return !s->visible_last || !s->painted || s->ticks >= 4u;
+}
+
 static void split_painted(split_rows_t *s, char values[5][32], char units[5][16])
 {
     int i;
@@ -75,8 +99,8 @@ static void split_painted(split_rows_t *s, char values[5][32], char units[5][16]
         sdata_str_copy(s->values[i], sizeof(s->values[i]), values[i]);
         sdata_str_copy(s->units[i], sizeof(s->units[i]), units[i]);
     }
+    if (split_full_refresh(s)) s->ticks = 0u;
     s->painted = 1;
     s->visible_last = 1;
-    s->ticks = 0u;
 }
 #endif

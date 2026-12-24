@@ -55,22 +55,21 @@ static void test_split_hidden_chooser(void)
         vt[slot] = (void *)test_visible_in_tree;
         vt[slot + 1u] = (void *)test_local_only;
         open = split_list_visible(&menu, slot, tree);
-        assert(open == 1 && split_trip_blocked(&rows, open, 1, 0));
+        assert(open == 1 && split_trip_blocked(&rows, open, 1));
         menu.parent = 0;
         open = split_list_visible(&menu, slot, tree);
-        assert(open == 0 && !split_trip_blocked(&rows, open, 1, 0));
+        assert(open == 0 && !split_trip_blocked(&rows, open, 1));
         assert(split_plan(&rows, 1, 1, 0, v, u) == SPLIT_PAINT);
         split_painted(&rows, v, u);
         menu.parent = 1;
         open = split_list_visible(&menu, slot, tree);
-        assert(open == 1 && split_trip_blocked(&rows, open, 0, 1));
+        assert(open == 1 && split_trip_blocked(&rows, open, 0));
         assert(rows.painted && !rows.visible_last);
-        assert(split_trip_blocked(&rows, -1, 1, 1));
-        assert(!split_trip_blocked(&rows, 0, 0, 1));
+        assert(split_trip_blocked(&rows, -1, 1));
+        assert(!split_trip_blocked(&rows, 0, 0));
         assert(split_plan(&rows, 0, 1, 0, v, u) == SPLIT_RESTORE);
         rows.painted = 0;
-        assert(split_trip_blocked(&rows, 0, 0, 0));
-        assert(!split_trip_blocked(&rows, 0, 0, 1));
+        assert(split_trip_blocked(&rows, 0, 0));
         menu.local = 0;
         assert(split_list_visible(&menu, slot, tree) == 0);
         vt[slot] = (void *)test_local_only;
@@ -118,6 +117,36 @@ static void test_split_off_on_visible_trip(void)
     puts("[PASS] test_split_off_on_visible_trip");
 }
 
+static void test_split_focus_transitions(void)
+{
+    enum split_phase p = SPLIT_LEFT;
+    int i;
+    assert(split_phase_next(p, 0, 0, 0) == SPLIT_LEFT);
+    for (i = 0; i < 250; ++i) {
+        p = split_phase_next(p, 1, 0, 0);
+        assert(p == SPLIT_RIGHT);
+    }
+    /* The pane can drop focus a tick before its chooser is visible. */
+    p = split_phase_next(p, 0, 0, 0);
+    assert(p == SPLIT_SETTLING);
+    p = split_phase_next(p, 0, 1, 0);
+    assert(p == SPLIT_PICKER);
+    p = split_phase_next(p, 0, 0, 1);
+    assert(p == SPLIT_PICKER);
+    p = split_phase_next(p, 0, 0, 0);
+    assert(p == SPLIT_SETTLING);
+    p = split_phase_next(p, 1, 0, 0);
+    assert(p == SPLIT_RIGHT);
+    p = split_phase_next(p, 0, 0, 0);
+    assert(p == SPLIT_SETTLING);
+    assert(split_phase_next(p, 0, 0, 0) == SPLIT_LEFT);
+    assert(split_phase_next(p, 0, 0, -1) == SPLIT_UNKNOWN);
+    assert(split_phase_next(p, 2, 0, 0) == SPLIT_UNKNOWN);
+    assert(split_phase_next(p, 0, 2, 0) == SPLIT_UNKNOWN);
+    assert(split_phase_next(p, 1, 1, 0) != SPLIT_LEFT);
+    puts("[PASS] test_split_focus_transitions");
+}
+
 static void test_split_handoff(void)
 {
     split_rows_t s = {0};
@@ -132,10 +161,19 @@ static void test_split_handoff(void)
     strcpy(v[2], "709");
     assert(split_plan(&s, 1, 1, 0, v, u) == SPLIT_PAINT);
     split_painted(&s, v, u);
-    /* Video: push right, use the stock selector, return left, then switch off. */
-    assert(split_plan(&s, 1, 1, 1, v, u) == SPLIT_RESTORE);
+    /* A right push must not call the trip controller, even once, while
+     * the focus outline is moving. A deferred OFF must survive that gap. */
+    for (i = 0; i < 24; ++i) {
+        assert(split_plan(&s, i < 12, 1, 1, v, u) == SPLIT_IDLE);
+        assert(s.painted && !s.visible_last);
+    }
+    assert(split_plan(&s, 0, 1, 0, v, u) == SPLIT_RESTORE);
     s.painted = 0;
-    for (i = 0; i < 12; ++i) assert(split_plan(&s, 1, 1, 1, v, u) == SPLIT_IDLE);
+    assert(split_plan(&s, 0, 1, 0, v, u) == SPLIT_IDLE);
+    assert(split_plan(&s, 1, 1, 0, v, u) == SPLIT_PAINT);
+    split_painted(&s, v, u);
+    assert(split_plan(&s, 1, 1, 1, v, u) == SPLIT_IDLE);
+    assert(s.painted && !s.visible_last);
     assert(split_plan(&s, 1, 1, 0, v, u) == SPLIT_PAINT);
     split_painted(&s, v, u);
     assert(split_plan(&s, 0, 1, 0, v, u) == SPLIT_RESTORE);
@@ -148,6 +186,16 @@ static void test_split_handoff(void)
     split_painted(&s, v, u);
     assert(split_plan(&s, 0, 0, 0, v, u) == SPLIT_IDLE);
     assert(split_plan(&s, 0, 1, 0, v, u) == SPLIT_RESTORE);
+    /* A constantly changing RPM must not prevent periodic repair of cells
+     * independently refreshed by the factory trip computer. */
+    assert(split_plan(&s, 1, 1, 0, v, u) == SPLIT_PAINT);
+    split_painted(&s, v, u);
+    for (i = 0; i < 3; ++i) {
+        v[2][0] = (char)('1' + i);
+        assert(split_plan(&s, 1, 1, 0, v, u) == SPLIT_PAINT);
+        split_painted(&s, v, u);
+    }
+    assert(split_plan(&s, 1, 1, 0, v, u) == SPLIT_PAINT);
     puts("[PASS] test_split_handoff");
 }
 
@@ -1988,6 +2036,7 @@ int main(void)
     test_autoprobe_and_utf16();
     test_v7_topbar_menu_and_split();
     test_split_handoff();
+    test_split_focus_transitions();
     test_split_off_on_visible_trip();
     test_split_hidden_chooser();
     test_hmi_profile_i18n_and_pid_templates();

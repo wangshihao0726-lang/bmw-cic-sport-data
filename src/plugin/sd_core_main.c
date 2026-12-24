@@ -52,6 +52,7 @@ typedef struct sd_core_state {
     volatile int      rescan_req;
     volatile int      snapshot_req;
     int               page_focused;
+    int               page_focus_seen;
     int               poll_background;
     volatile int      poll_mode;
     int               no_bar, no_split;
@@ -327,6 +328,21 @@ static void save_lang_cfg(void)
     (void)sdata_file_write_all(g_sd.path_lang_cfg, v, 3u);
 }
 
+/* updateModel can synchronously deliver a focus change. Stop the current
+ * batch at that boundary. Never hold either mutex across a host call.
+ * Keep initial publication for hosts without usable page notifications. */
+static int publish_model(uint32_t id, const char *text)
+{
+    int visible;
+    if (!g_sd.running || !g_sd.host.update_text_utf8) return 0;
+    sdata_mutex_lock(&g_sd_mtx);
+    visible = g_sd.running && (!g_sd.page_focus_seen || g_sd.page_focused);
+    sdata_mutex_unlock(&g_sd_mtx);
+    if (!visible || sdata_native_split_busy()) return 0;
+    g_sd.host.update_text_utf8(g_sd.host.user, id, text);
+    return 1;
+}
+
 #if defined(__GNUC__)
 __attribute__((noinline))
 #endif
@@ -338,9 +354,9 @@ static void push_top_menu_models(int bar_mode, int lang)
     if (!g_sd.running || !g_sd.host.update_text_utf8) return;
     sdata_format_top_menu_lang(bar_mode, lang, opts, hint);
     for (i = 0; i < 6; ++i) {
-        g_sd.host.update_text_utf8(g_sd.host.user, (uint32_t)(SD_MODEL_OPT_OFF + (uint32_t)i), opts[i]);
+        if (!publish_model(SD_MODEL_OPT_OFF + (uint32_t)i, opts[i])) return;
     }
-    g_sd.host.update_text_utf8(g_sd.host.user, SD_MODEL_OPT_HINT, hint);
+    (void)publish_model(SD_MODEL_OPT_HINT, hint);
 }
 
 #if defined(__GNUC__)
@@ -353,7 +369,7 @@ static void push_ui(void)
     char split_title[48];
     char col1[5][32];
     char col2[5][16];
-    int bar_mode, split_en, lang, nat_st;
+    int bar_mode, split_en, lang, nat_st, i;
     const char *poll_text;
     uint32_t now_ms = sdata_clock_ms();
 
@@ -386,18 +402,11 @@ static void push_ui(void)
     sdata_native_publish_split_title(split_title);
     sdata_mutex_unlock(&g_sd_mtx);
 
-    if (!g_sd.running || !g_sd.host.update_text_utf8) return;
-
-    /* 主界面 5 行实时数据 + 顶栏二级菜单入口 + 右侧分屏开关 + 语言切换 */
-    g_sd.host.update_text_utf8(g_sd.host.user, SD_MODEL_LINE_WT,   lines[0]);
-    g_sd.host.update_text_utf8(g_sd.host.user, SD_MODEL_LINE_OIL,  lines[1]);
-    g_sd.host.update_text_utf8(g_sd.host.user, SD_MODEL_LINE_RPM,  lines[2]);
-    g_sd.host.update_text_utf8(g_sd.host.user, SD_MODEL_LINE_VOLT, lines[3]);
-    g_sd.host.update_text_utf8(g_sd.host.user, SD_MODEL_LINE_FUEL, lines[4]);
-    g_sd.host.update_text_utf8(g_sd.host.user, SD_MODEL_BTN_TOP,   lines[5]);
-    g_sd.host.update_text_utf8(g_sd.host.user, SD_MODEL_BTN_SPLIT, lines[6]);
-    g_sd.host.update_text_utf8(g_sd.host.user, SD_MODEL_BTN_LANG,  lines[7]);
-    g_sd.host.update_text_utf8(g_sd.host.user, SD_MODEL_BTN_BG,    poll_text);
+    /* The eight formatted main rows are consecutive models 590..597. */
+    for (i = 0; i < 8; ++i) {
+        if (!publish_model(SD_MODEL_LINE_WT + (uint32_t)i, lines[i])) return;
+    }
+    if (!publish_model(SD_MODEL_BTN_BG, poll_text)) return;
 
     push_top_menu_models(bar_mode, lang);
 }
@@ -2525,6 +2534,7 @@ static void on_page_focus(int focused)
         return;
     }
     g_sd.page_focused = focused != 0;
+    if (focused) g_sd.page_focus_seen = 1;
     update_poll_mode_locked();
     sdata_mutex_unlock(&g_sd_mtx);
     push_ui();
@@ -2677,6 +2687,7 @@ const sd_core_ops_t *sd_core_bind(const sd_host_ops_t *host)
     sdata_str_copy(g_sd.hint, sizeof(g_sd.hint), "Connecting mtp03...");
     sdata_mutex_unlock(&g_sd_mtx);
 
+    core_log("v1.1.4-RightFocus-Test1");
     core_log(g_sd.poll_background ? "v1.1.4 background polling on" : "v1.1.4 foreground only");
     core_log(loaded_custom_map ? "Loaded custom pid_map.ini"
                                : "Loaded built-in universal BMW CIC autoprobe table");

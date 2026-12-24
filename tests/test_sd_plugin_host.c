@@ -38,14 +38,22 @@ static pthread_mutex_t g_mtx = PTHREAD_MUTEX_INITIALIZER;
 static char g_models[640][128];
 static uint32_t g_last_event = 0u;
 static uint32_t g_event_count = 0u;
+static uint32_t g_model_updates = 0u;
+static pthread_t g_interrupt_thread;
+static int g_interrupting, g_after_right;
 
 static void mock_update_utf8(void *user, uint32_t model_id, const char *utf8)
 {
+    int right = 0;
     (void)user;
     if (model_id >= 640u || !utf8) return;
     pthread_mutex_lock(&g_mtx);
+    ++g_model_updates;
+    if (g_interrupting && pthread_equal(pthread_self(), g_interrupt_thread))
+        right = ++g_after_right == 1;
     snprintf(g_models[model_id], sizeof(g_models[model_id]), "%s", utf8);
     pthread_mutex_unlock(&g_mtx);
+    if (right) sdata_native_host_set_split_busy(1);
 }
 
 static void mock_log_line(void *user, const char *line)
@@ -553,6 +561,27 @@ static int polling_driver(uint16_t port, const char *dir, uint16_t hsfz_port)
         case 'X': ops->on_action(SD_ACT_TOGGLE_SPLIT); break;
         case 'L': ops->on_action(SD_ACT_TOGGLE_LANG); break;
         case 'R': ops->on_rhmi_data(SD_DATA_TANKRANGE, "210"); break;
+        case '>': sdata_native_host_set_split_busy(1); break;
+        case '<': sdata_native_host_set_split_busy(0); break;
+        case '!': /* The user pushes right during the first updateModel. */
+            pthread_mutex_lock(&g_mtx);
+            g_interrupt_thread = pthread_self();
+            g_interrupting = 1;
+            g_after_right = 0;
+            pthread_mutex_unlock(&g_mtx);
+            ops->on_rhmi_data(SD_DATA_TANKRANGE, "200");
+            pthread_mutex_lock(&g_mtx);
+            g_interrupting = 0;
+            printf("%d|%u||\n", g_after_right, g_event_count);
+            pthread_mutex_unlock(&g_mtx);
+            fflush(stdout);
+            continue;
+        case '#':
+            pthread_mutex_lock(&g_mtx);
+            printf("%u|%u||\n", g_model_updates, g_event_count);
+            pthread_mutex_unlock(&g_mtx);
+            fflush(stdout);
+            continue;
         default: assert(ch == '?'); break;
         }
         get_model(SD_MODEL_BTN_BG, text, sizeof(text));

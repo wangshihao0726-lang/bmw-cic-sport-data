@@ -50,6 +50,8 @@ enum {
 void sdata_native_init(void *plugin_app, sdata_native_log_fn log_cb);
 void sdata_native_set_profile_path(const char *path);
 void sdata_native_set_lang(int lang);
+/* Positive while iDrive owns the right pane or its content picker. */
+int  sdata_native_split_busy(void);
 int  sdata_native_get_status(void);
 const char *sdata_native_status_str(void);
 const char *sdata_native_get_profile_name(void);
@@ -70,6 +72,7 @@ int  sdata_native_read_cds(sdata_native_cds_sample_t *out);
 void sdata_native_shutdown(void);
 
 #ifdef SDATA_HOST_TEST
+void sdata_native_host_set_split_busy(int busy);
 void sdata_native_get_published(char *top_out, unsigned top_cap,
                                 int *split_en_out,
                                 char col1_out[5][32],

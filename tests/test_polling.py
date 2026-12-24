@@ -128,6 +128,65 @@ class Polling(unittest.TestCase):
         time.sleep(0.52)
         self.assertEqual((srv.accept_count, srv.active), (expected, 0))
 
+    def test_hidden_rhmi_does_not_repaint(self):
+        srv = self.server()
+        with self.plugin(srv) as send:
+            send("F")
+            self.wait(lambda: len(srv.reads) > 6, "first page")
+            for overlay in ("1", "0"):
+                self.assertEqual(send("B")[2], overlay)
+                time.sleep(.15)  # let an already dispatched model finish
+                before = send("#")
+                for _ in range(8):
+                    send("R")  # background range notifications
+                time.sleep(.3)
+                self.assertEqual(send("#"), before)
+                send("F")
+                after = send("#")
+                self.assertGreater(int(after[0]), int(before[0]))
+                self.assertEqual(after[1], "0")  # no navigation
+                send("X")
+
+    def test_right_focus_without_rhmi_blur(self):
+        srv = self.server()
+        with self.plugin(srv) as send:
+            send("F")
+            self.wait(lambda: len(srv.reads) > 6, "foreground reads")
+            for overlay in ("1", "0"):
+                self.assertEqual(send(">")[2], overlay)
+                time.sleep(.15)
+                before = send("#")
+                for _ in range(8):
+                    send("R")
+                time.sleep(.3)
+                self.assertEqual(send("#"), before)
+                send("<")
+                send("R")
+                after = send("#")
+                self.assertGreater(int(after[0]), int(before[0]))
+                self.assertEqual(after[1], "0")
+                send("X")
+
+    def test_first_enable_and_right_during_rhmi_update(self):
+        srv = self.server()
+        cfg = self.path / "split_bar.cfg"
+        cfg.write_bytes(b"0\n")
+        with self.plugin(srv) as send:
+            self.assertEqual(send("F")[2], "0")
+            for overlay in ("0", "1", "0"):
+                if send()[2] != overlay:
+                    self.assertEqual(send("X")[2], overlay)
+                self.assertEqual(send("!")[:2], ["1", "0"])
+                send("<")
+                self.assertEqual(cfg.read_text().strip(), overlay)
+                before = int(send("#")[0])
+                send("R")
+                self.assertGreater(int(send("#")[0]), before)
+            send("B")
+            self.assertEqual(send(">")[2], "0")
+            self.assertEqual(send("<")[2], "0")
+            self.assertEqual(send("#")[1], "0")
+
     def test_foreground_only(self):
         srv, aux = self.server(), self.server()
         aux.stall = True
