@@ -5,6 +5,7 @@ toolchain/
 # Compiled / intermediate artifacts
 *.o
 *.s
+!src/plat/qnx_crt1_sh4.S
 *.so
 *.a
 *.zip
