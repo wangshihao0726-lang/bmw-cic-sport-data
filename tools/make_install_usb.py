@@ -4,6 +4,7 @@
 Outputs:
   out/usb_install/                     Universal installer USB files (unplug after install)
   out/BMW-CIC-SportData-Install.zip    Universal installer archive
+  out/BMW-CIC-SportData-SD113R2.zip    Two-item USB layout for the R2 installer
   out/usb_uninstall/                   Standalone clean uninstaller USB (leaves CarPlay untouched)
   out/BMW-CIC-SportData-Uninstall.zip  Uninstaller archive
 
@@ -34,21 +35,65 @@ sys.path.insert(0, str(ROOT / "tools"))
 from encdec_sh import transform  # noqa: E402
 
 INSTALL_COPIE = r"""#!/bin/ksh
-# BMW CIC Sport Data - internal installer (USB can be unplugged after install)
+# BMW CIC Sport Data - USB installer SD113R2
 PATH=/bin:/usr/bin:/sbin:/usr/sbin:/opt/bin:/mnt/EFS_RO/bin:/mnt/EFS_RO/usr/bin:/mnt/EFS_RO/sbin:/mnt/EFS_RO/usr/sbin:/mnt/EFS_RO/opt/bin:/proc/boot
 export PATH
 umask 022
 USB=""
-for d in /fs/usb0 /fs/usb1 /fs/usb2; do
-  if [ -f "$d/SDATA/install.sh" ]; then
+for attempt in 1 2 3; do
+  candidate=""
+  for d in /fs/usb0 /fs/usb1 /fs/usb2; do
+    [ -f "$d/copie_scr.sh" ] || continue
+    if [ -z "$candidate" ]; then candidate="$d"; else candidate=multiple; fi
+    [ -f "$d/SDATA/install.sh" ] || continue
+    tag=""
+    { read -r first; read -r tag; } < "$d/SDATA/install.sh" 2>/dev/null
+    [ "$tag" = "# SD113R2" ] || continue
+    if [ -n "$USB" ]; then
+      for dup in "$USB" "$d"; do
+        echo "SD113R2 START FAIL_MULTIPLE_USB" >> "$dup/SD113R2.TXT"
+      done
+      sync 2>/dev/null
+      exit 1
+    fi
     USB="$d"
-    break
-  fi
+  done
+  [ -n "$USB" ] && break
+  [ "$attempt" -eq 3 ] || sleep 1 2>/dev/null
 done
-[ -n "$USB" ] || exit 1
+if [ -z "$USB" ]; then
+  if [ -n "$candidate" ] && [ "$candidate" != multiple ]; then
+    echo "SD113R2 START FAIL_LAYOUT" >> "$candidate/SD113R2.TXT"
+    sync 2>/dev/null
+  fi
+  exit 1
+fi
+TRACE="$USB/SD113R2.TXT"
+echo "SD113R2 START attempt=$attempt" >> "$TRACE" || exit 1
+date >> "$TRACE" 2>/dev/null || true
+LOG="$USB/SDATA_INSTALL.log"
+if ! echo SD113R2_RUNNING > "$USB/DONE" || ! echo SD113R2 > "$LOG"; then
+  echo FAIL_USB_WRITE >> "$TRACE"
+  sync 2>/dev/null
+  exit 1
+fi
+sync 2>/dev/null
 rm -f /tmp/sdata_need_reboot 2>/dev/null
-/bin/ksh "$USB/SDATA/install.sh" "$USB" > "$USB/SDATA_INSTALL.log" 2>&1
+/bin/ksh "$USB/SDATA/install.sh" "$USB" >> "$LOG" 2>&1
 RC=$?
+result=$(cat "$USB/DONE" 2>/dev/null)
+if [ "$RC" -ne 0 ] || [ "$result" != OK ]; then
+  case "$result" in
+    FAIL_*) ;;
+    *) result="FAIL_SCRIPT_$RC"
+       [ "$RC" -ne 0 ] || result=FAIL_NO_DONE
+       echo "$result" > "$USB/DONE" ;;
+  esac
+  echo "$result" >> "$TRACE"
+  sync 2>/dev/null
+  [ "$RC" -ne 0 ] || exit 1
+  exit "$RC"
+fi
 /bin/sync 2>/dev/null
 sync 2>/dev/null
 if [ "$RC" -eq 0 ] && [ -f /tmp/sdata_need_reboot ]; then
@@ -66,6 +111,7 @@ exit 0
 """
 
 INSTALL_SH = r"""#!/bin/ksh
+# SD113R2
 PATH=/bin:/usr/bin:/sbin:/usr/sbin:/opt/bin:/mnt/EFS_RO/bin:/mnt/EFS_RO/usr/bin:/mnt/EFS_RO/sbin:/mnt/EFS_RO/usr/sbin:/mnt/EFS_RO/opt/bin:/proc/boot
 export PATH
 umask 022
@@ -79,7 +125,6 @@ HDD_DIR="/mnt/hbdebug/sdata"
 EXPORT_DIR="$USB/SDATA_EXPORT"
 HELPER="/tmp/sdata_helper"
 REBOOT_FLAG="/tmp/sdata_need_reboot"
-HAS_HELPER=0
 CHANGED=0
 EFS_RW=0
 
@@ -185,7 +230,7 @@ get_efs_avail_kb() {
 }
 
 files_match() {
-  if [ "$HAS_HELPER" -eq 1 ] && [ -f "$1" ] && [ -f "$2" ]; then
+  if [ -f "$1" ] && [ -f "$2" ]; then
     "$HELPER" verify "$1" "$2" >/dev/null 2>&1 && return 0
   fi
   return 1
@@ -210,9 +255,7 @@ inst_file() {
       return 1
     }
     [ -s "$IDST" ] || return 1
-    if [ "$HAS_HELPER" -eq 1 ]; then
-      "$HELPER" verify "$IDST" "$ISRC" >/dev/null 2>&1 || return 1
-    fi
+    "$HELPER" verify "$IDST" "$ISRC" >/dev/null 2>&1 || return 1
     CHANGED=1
     echo "UPDATED: $IDST"
     return 0
@@ -225,9 +268,7 @@ inst_file() {
     cp "$ISRC" "$IDST" || return 1
     chmod "$IMODE" "$IDST" || return 1
     [ -s "$IDST" ] || return 1
-    if [ "$HAS_HELPER" -eq 1 ]; then
-      "$HELPER" verify "$IDST" "$ISRC" >/dev/null 2>&1 || return 1
-    fi
+    "$HELPER" verify "$IDST" "$ISRC" >/dev/null 2>&1 || return 1
     CHANGED=1
     echo "UPDATED: $IDST"
     return 0
@@ -235,7 +276,12 @@ inst_file() {
   return 1
 }
 
-echo "=== BMW CIC Sport Data Universal Internal Installer ==="
+progress() {
+  echo "$1"
+  echo "$1" >> "$USB/SD113R2.TXT"
+}
+
+progress "=== BMW CIC Sport Data Universal Internal Installer SD113R2 ==="
 date 2>/dev/null || true
 uname -a 2>/dev/null || true
 echo "USB=$USB"
@@ -290,37 +336,32 @@ if [ -d "$HDD_DIR" ]; then
 fi
 
 # 2. Validate package integrity
-for f in SDPlugin.so SDPlugin.manifest SDPlugin.xml libsportdata_core.so pid_map.ini; do
+for f in SDPlugin.so SDPlugin.manifest SDPlugin.xml libsportdata_core.so pid_map.ini sdata_helper; do
   if [ ! -s "$SRC/$f" ]; then
     fail "FAIL_MISSING_$f" "missing or empty $SRC/$f"
   fi
 done
 
-if [ -s "$SRC/sdata_helper" ]; then
-  if cp "$SRC/sdata_helper" "$HELPER" 2>/dev/null && chmod 755 "$HELPER" 2>/dev/null && "$HELPER" ping >/dev/null 2>&1 && "$HELPER" verify "$HELPER" "$SRC/sdata_helper" >/dev/null 2>&1; then
-    HAS_HELPER=1
-    echo "INFO: sdata_helper verified in /tmp"
-  else
-    rm -f "$HELPER" 2>/dev/null || true
-    echo "WARN: sdata_helper self-test failed, continuing without byte-verify"
-  fi
+# Without byte verification every boot would treat an unchanged install as new.
+if cp "$SRC/sdata_helper" "$HELPER" 2>/dev/null && chmod 755 "$HELPER" 2>/dev/null && "$HELPER" ping >/dev/null 2>&1 && "$HELPER" verify "$HELPER" "$SRC/sdata_helper" >/dev/null 2>&1; then
+  echo "INFO: sdata_helper verified in /tmp"
 else
-  echo "WARN: sdata_helper not found on USB"
+  rm -f "$HELPER" 2>/dev/null || true
+  fail "FAIL_HELPER" "sdata_helper copy or self-test failed, no installation attempted"
 fi
 
 # 3. Identify the current HMI before any live file changes. Old logs and
 # optional status-bar profiles may refer to previous firmware.
+progress "HMI_CHECK"
 HMI_BUILD=""
 HMI_SOURCE="unknown"
-if [ "$HAS_HELPER" -eq 1 ]; then
-  for cand in /usr/Hmi/bin/HmiMain /mnt/EFS_RO/Hmi/bin/HmiMain /mnt/EFS_RO/usr/Hmi/bin/HmiMain /mnt/hbuser/Hmi/bin/HmiMain /dev/fs0; do
-    if detected=$("$HELPER" hmi-build "$cand" 2>/dev/null) && [ -n "$detected" ]; then
-      HMI_BUILD="$detected"
-      HMI_SOURCE="$cand"
-      break
-    fi
-  done
-fi
+for cand in /usr/Hmi/bin/HmiMain /mnt/EFS_RO/Hmi/bin/HmiMain /mnt/EFS_RO/usr/Hmi/bin/HmiMain /mnt/hbuser/Hmi/bin/HmiMain /dev/fs0; do
+  if detected=$("$HELPER" hmi-build "$cand" 2>/dev/null) && [ -n "$detected" ]; then
+    HMI_BUILD="$detected"
+    HMI_SOURCE="$cand"
+    break
+  fi
+done
 
 # Early IFS2 units can hide HmiMain. Only use the known pair of live
 # version files if neither the binary nor flash yielded a release banner.
@@ -349,7 +390,7 @@ case "$HMI_BUILD" in
     MANIFEST_SRC="$SRC/SDPlugin.manifest"
     ;;
 esac
-echo "INFO: HMI build=$HMI_BUILD source=$HMI_SOURCE connector id=$CONNECTOR_ID"
+progress "INFO: HMI build=$HMI_BUILD source=$HMI_SOURCE connector id=$CONNECTOR_ID"
 case "$(cat "$MANIFEST_SRC" 2>/dev/null)" in
   *"<plugin>"*"<name>SDPlugin</name>"*"<pluginAppConnector>"*"<type>MOST</type>"*"<id>$CONNECTOR_ID</id>"*"</pluginAppConnector>"*"</plugin>"*) ;;
   *) fail "FAIL_MANIFEST_ID" "missing or wrong connector id in $MANIFEST_SRC" ;;
@@ -371,14 +412,14 @@ for mf in "$PLUG"/*/*.manifest /mnt/hbuser/*/ro/Plugins/*/*.manifest; do
   # Inspect every connector, including compact and multiline XML.
   rest=$(cat "$mf" 2>/dev/null) || continue
   while :; do
-    start="${rest#*<pluginAppConnector>}"
+    start="${rest#*"<pluginAppConnector>"}"
     [ "$start" != "$rest" ] || break
-    rest="${start#*</pluginAppConnector>}"
+    rest="${start#*"</pluginAppConnector>"}"
     [ "$start" != "$rest" ] || break
-    IN_CONN="${start%%</pluginAppConnector>*}"
-    id_tail="${IN_CONN#*<id>}"
+    IN_CONN="${start%%"</pluginAppConnector>"*}"
+    id_tail="${IN_CONN#*"<id>"}"
     [ "$id_tail" != "$IN_CONN" ] || continue
-    MID="${id_tail%%</id>*}"
+    MID="${id_tail%%"</id>"*}"
     [ "$MID" != "$id_tail" ] || continue
     MID="${MID#"${MID%%[![:space:]]*}"}"
     MID="${MID%"${MID##*[![:space:]]}"}"
@@ -525,18 +566,18 @@ echo "OK" > "$USB/DONE"
 flush
 
 if [ -f "$SRC/noreboot.off" ]; then
-  echo "NO_REBOOT_FLAG"
+  progress "NO_REBOOT_FLAG"
   echo "=== INSTALL COMPLETE: noreboot.off detected -> unplug USB and hold volume knob 25s ==="
 elif [ "$CHANGED" -eq 0 ]; then
-  echo "UP_TO_DATE_NO_REBOOT"
+  progress "UP_TO_DATE_NO_REBOOT"
   echo "=== INSTALL COMPLETE: Already up to date -> skipping auto-reboot (safe to unplug USB) ==="
 elif [ "$EFS_RW" -ne 0 ]; then
-  echo "WARN: /mnt/EFS_RO still RW -> skipping auto-reboot for safety"
+  progress "WARN: /mnt/EFS_RO still RW -> skipping auto-reboot for safety"
   echo "=== INSTALL COMPLETE: Please reboot CIC manually after checking log ==="
 else
   echo "1" > "$REBOOT_FLAG"
   flush
-  echo "INSTALLED_REBOOTING"
+  progress "INSTALLED_REBOOTING"
   echo "=== INSTALL COMPLETE: Auto-rebooting CIC in 3s (safe to unplug USB anytime) ==="
 fi
 """
@@ -746,8 +787,28 @@ else
 fi
 """
 
-README_INSTALL = """BMW CIC Sport Data - Universal Installer / 通用内建安装包
+README_INSTALL = """BMW CIC Sport Data v1.1.3 - SplitOff R2 / 分屏修复版安装器 R2
 =========================================================
+
+将同一包的 copie_scr.sh 和整个 SDATA 文件夹直接复制到空白 FAT32 U 盘根目录。
+停好车并等 CIC 完全启动，再插入手套箱 USB 口。保持供电，等写入和重启完成再拔盘。
+装过 v1.1.3 可以直接覆盖。R2 会在 U 盘根目录的 SD113R2.TXT 追加每次运行记录。
+请从最后一段 SD113R2 START 看起。
+  INSTALLED_REBOOTING    文件已更新，准备重启。重启后检查分屏。
+  UP_TO_DATE_NO_REBOOT   本次检查文件一致，无需重启。上一段可能记录了刚完成的更新。
+  NO_REBOOT_FLAG         检测到 SDATA/noreboot.off，已按设置跳过重启。
+  FAIL_LAYOUT            同盘缺少匹配的 SDATA/install.sh，请重新完整解压。
+  FAIL_MULTIPLE_USB      同时发现多个 R2 安装盘，请只接一个。
+  FAIL_USB_WRITE         请检查 U 盘是否可写及剩余空间。
+  FAIL_MISSING_*         文件缺失或为空，请重新完整解压。
+  FAIL_HELPER            校验程序复制或自检失败，已停止更新。
+  其他 FAIL 或 WARN       保留 SD113R2.TXT、SDATA_INSTALL.log 和 DONE 排查。
+没有新记录时，检查根目录、U 盘格式、可写性和手套箱 USB 口。
+
+Check the last SD113R2 START block in SD113R2.TXT. INSTALLED_REBOOTING means an update was
+applied. UP_TO_DATE_NO_REBOOT means the files already matched on this pass. Check earlier
+blocks after a restart. For a failure, keep SD113R2.TXT, SDATA_INSTALL.log and DONE if present.
+If no new record appears, check the USB root, format, write access and glovebox port.
 
 [English]
 - Persistent native HmiMain PluginApp (Vehicle Information -> Sport Data).
@@ -770,7 +831,7 @@ README_INSTALL = """BMW CIC Sport Data - Universal Installer / 通用内建安�
     The overlay requires one of the four built-in layouts. Other builds retain the stock split pane.
   * To prepare a status-bar profile for another firmware, dump HmiMain using the
     read-only dumper USB and run tools/gen_hmi_profile.py -> place hmi_profile.ini in SDATA/.
-  * OPTIONAL_HMI_PROFILES/ contains reference firmware profiles (B0909, B1009, B1203 Build 72 & Build 105 are already built in).
+  * The full archive includes OPTIONAL_HMI_PROFILES/ for reference. Both packages include the same four built-in profiles.
 - Upgrade behavior:
   * Existing customized pid_map.ini on CIC is preserved on upgrade (uninstall first to switch templates).
   * Placing SDATA/hmi_profile.ini on the USB overwrites the existing profile (previous copy backed up to SDATA_EXPORT/).
@@ -782,7 +843,7 @@ README_INSTALL = """BMW CIC Sport Data - Universal Installer / 通用内建安�
 - Language toggle (简体中文 / English / 繁體中文) built into the main page (persists to lang.cfg).
 
 Install steps:
-1. Copy all files in this folder to the root of a FAT32 USB drive.
+1. Copy copie_scr.sh and the complete SDATA directory to the root of a clean FAT32 USB drive.
 2. Turn ignition ON, let CIC finish booting, plug into the GLOVEBOX USB port.
 3. Keep power stable while the installer checks the firmware. Reading flash can take extra time.
    CIC reboots after changes. Unplug after the restart. An unchanged install skips the reboot.
@@ -810,7 +871,7 @@ Install steps:
     仅支持四种内置分屏布局，其他固件保留原厂分屏。
   * 如需在其他固件适配顶栏，用只读提取盘导出 HmiMain（或 fs0.img）并运行 tools/gen_hmi_profile.py，
     将生成的 hmi_profile.ini 放入 SDATA/ 目录即可。
-  * OPTIONAL_HMI_PROFILES/ 存放参考固件 Profile（B0909、B1009、B1203 Build 72 与 Build 105 已内置，一般无需手动复制）。
+  * 完整包的 OPTIONAL_HMI_PROFILES/ 仅供参考。精简包和完整包均内置相同的四套配置。
 - 升级说明：
   * 升级时默认保留车机上已自定义的 pid_map.ini（如需更换模板请先用卸载盘清理）。
   * 手动放入 SDATA/hmi_profile.ini 会直接覆盖更新车机配置（旧版自动备份至 SDATA_EXPORT/）。
@@ -822,7 +883,7 @@ Install steps:
 - 主页面内置「界面语言」按钮，支持简体中文 / English / 繁體中文 三语一键循环切换并持久化。
 
 安装步骤：
-1. 将本目录下所有文件拷贝到 FAT32 格式 U 盘根目录。
+1. 将 copie_scr.sh 和整个 SDATA 文件夹复制到 FAT32 格式 U 盘根目录。
 2. 车辆通电启动 CIC 后，插入手套箱 USB 口。
 3. 识别固件期间保持供电，读取闪存时可能稍久。安装有变化时会自动重启，重启后即可拔盘。内容一致会跳过重启。
    * 内置字节级校验：若未及时拔盘导致重启后再次扫描，全部一致会自动跳过重启，绝不死循环。
@@ -941,6 +1002,18 @@ def make_zip(src_dir: Path, zip_path: Path):
                 z.write(p, p.relative_to(src_dir))
 
 
+def make_compact_installer(src: Path, archive: Path):
+    """Ship only the installer pair and required files, never old status or user overrides."""
+    payload = ("install.sh", "SDPlugin.so", "SDPlugin.manifest", "SDPlugin_0920E.manifest",
+               "SDPlugin.xml", "libsportdata_core.so", "sdata_helper", "pid_map.ini")
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
+        z.write(src / "copie_scr.sh", "copie_scr.sh")
+        for name in payload:
+            z.write(src / "SDATA" / name, "SDATA/" + name)
+        for name in ("LICENSE", "README.txt"):
+            z.write(src / name, "SDATA/" + name)
+
+
 def build_packages():
     if not SHIM_SO.exists() or not CORE_SO.exists() or not HELPER_BIN.exists():
         raise SystemExit("Missing SH-4 binaries. Run `python3 tools/build.py --all` first.")
@@ -984,6 +1057,8 @@ def build_packages():
 
     inst_zip = OUT / "BMW-CIC-SportData-Install.zip"
     make_zip(usb_inst, inst_zip)
+    compact_zip = OUT / "BMW-CIC-SportData-SD113R2.zip"
+    make_compact_installer(usb_inst, compact_zip)
 
     # 2. Clean uninstaller USB
     usb_uninst = OUT / "usb_uninstall"
@@ -1006,6 +1081,7 @@ def build_packages():
         f"{sha256_file(pay / 'sdata_helper')}  SDATA/sdata_helper ({(pay / 'sdata_helper').stat().st_size} B)",
         f"{sha256_file(usb_inst / 'copie_scr.sh')}  usb_install/copie_scr.sh",
         f"{sha256_file(inst_zip)}  BMW-CIC-SportData-Install.zip ({inst_zip.stat().st_size} B)",
+        f"{sha256_file(compact_zip)}  {compact_zip.name} ({compact_zip.stat().st_size} B)",
         f"{sha256_file(usb_uninst / 'copie_scr.sh')}  usb_uninstall/copie_scr.sh",
         f"{sha256_file(uninst_zip)}  BMW-CIC-SportData-Uninstall.zip ({uninst_zip.stat().st_size} B)",
     ]

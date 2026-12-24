@@ -116,6 +116,7 @@ def _sandbox_copie_script(raw_copie: str, sb: Path) -> str:
     s = s.replace("/bin/sync", "sync")
     s = s.replace("/tmp/sdata_helper", str(sb / "tmp" / "sdata_helper"))
     s = s.replace("/tmp/sdata_need_reboot", str(sb / "tmp" / "sdata_need_reboot"))
+    s = s.replace("sleep 1", f'"{sb / "bin" / "sleep"}" 1')
     s = s.replace("sleep 3", f'"{sb / "bin" / "sleep"}" 3')
     return s
 
@@ -190,6 +191,26 @@ exec "{real_cp}" "$@"
 
 
 class TestKshScriptsAndSyntax(unittest.TestCase):
+    def test_compact_installer_keeps_only_two_root_items(self):
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "usb"
+            (src / "SDATA").mkdir(parents=True)
+            payload = ("install.sh", "SDPlugin.so", "SDPlugin.manifest", "SDPlugin_0920E.manifest",
+                       "SDPlugin.xml", "libsportdata_core.so", "sdata_helper", "pid_map.ini")
+            for name in ("copie_scr.sh", "LICENSE", "README.txt", "DONE", "SD113R2.TXT",
+                         "SDATA/noreboot.off", "SDATA/hmi_profile.ini", "SDATA_INSTALL.log"):
+                (src / name).write_text(name)
+            for name in payload:
+                (src / "SDATA" / name).write_text(name)
+            archive = Path(td) / "compact.zip"
+            inst_mod.make_compact_installer(src, archive)
+            with zipfile.ZipFile(archive) as z:
+                expected = {"copie_scr.sh", "SDATA/LICENSE", "SDATA/README.txt"}
+                expected.update("SDATA/" + name for name in payload)
+                self.assertEqual(set(z.namelist()), expected)
+                for name in expected:
+                    self.assertEqual(z.read(name), Path(name).name.encode())
+
     def setUp(self):
         self.all_scripts = {
             "INSTALL_COPIE": inst_mod.INSTALL_COPIE,
@@ -216,6 +237,8 @@ class TestKshScriptsAndSyntax(unittest.TestCase):
                 if ksh_bin:
                     r_ksh = subprocess.run([ksh_bin, "-n", str(p)], capture_output=True, text=True)
                     self.assertEqual(r_ksh.returncode, 0, f"ksh -n failed for {name}: {r_ksh.stderr}")
+                    if name in ("INSTALL_COPIE", "INSTALL_SH"):
+                        self.assertNotIn("should be quoted", r_ksh.stderr)
 
     def test_forbidden_commands_and_real_car_compliance(self):
         forbidden_cmd_re = re.compile(r"(?:^|[;|&`(\s])(awk|sed|head|tee|printf|dd)(?:$|\s)")
@@ -354,8 +377,6 @@ class TestLiveKshInstallerAndDumper(unittest.TestCase):
                     hb = b"LxH_A_H09252A_CL13681_asn|3.11.3"
                     (sb / "mnt/hbdata/.version").write_bytes(
                         hb + (b"0" if source == "different" else b"") + b"\r\n")
-                if source == "pair":
-                    (sb / "usb/SDATA/sdata_helper").unlink()
                 older = b"CIC_L6_Release B0909-500-0920E Build 84 - Rev:29470(+LC)\0"
                 newer = b"CIC_L6_1203_Release B1203-490-1143A Build 72 - Rev:66393\0"
                 if source in ("fs0", "direct", "other_fs0"):
@@ -367,6 +388,8 @@ class TestLiveKshInstallerAndDumper(unittest.TestCase):
                     hmi.write_bytes(newer)
                 r = self._run_sandboxed(_sandbox_install_script(inst_mod.INSTALL_SH, sb), sb)
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                if source == "pair":
+                    self.assertIn("source=L6Version+hbdata connector id=17", r.stdout)
                 mf = sb / "mnt/EFS_RO/Hmi/data/ro/Plugins/SDP/SDPlugin.manifest"
                 self.assertEqual(ET.parse(mf).findtext(".//pluginAppConnector/id"), str(expected),
                                  r.stdout)
@@ -689,6 +712,120 @@ class TestLiveKshInstallerAndDumper(unittest.TestCase):
                              "Must never auto-reboot when /mnt/EFS_RO is still RW")
             self.assertIn("still RW -> skipping auto-reboot", r_rw.stdout)
 
+    def test_install_damaged_helper_stops_before_any_live_update(self):
+        for issue in ("missing", "bad_ping", "bad_verify"):
+            with self.subTest(issue=issue), tempfile.TemporaryDirectory() as td:
+                sb = Path(td)
+                mounts = _create_sandbox_base(sb, "/dev/fs0p2 32768 26830 5938 82% /mnt/EFS_RO")
+                usb = sb / "usb"
+                helper = usb / "SDATA/sdata_helper"
+                helper.unlink()
+                if issue == "bad_ping":
+                    _write_exec(helper, "#!/bin/sh\nexit 1\n")
+                if issue == "bad_verify":
+                    _write_exec(helper, '#!/bin/sh\n[ "$1" = ping ]\n')
+                hdd = sb / "mnt/hbdebug/sdata"
+                hdd.mkdir()
+                (hdd / "libsportdata_core.so").write_bytes(b"existing core")
+                script = _sandbox_install_script(inst_mod.INSTALL_SH, sb)
+                r = self._run_sandboxed(script, sb)
+                self.assertNotEqual(r.returncode, 0)
+                code = "FAIL_MISSING_sdata_helper" if issue == "missing" else "FAIL_HELPER"
+                self.assertEqual((usb / "DONE").read_text().strip(), code)
+                self.assertEqual((hdd / "libsportdata_core.so").read_bytes(), b"existing core")
+                self.assertFalse(mounts.exists())
+                self.assertFalse((sb / "tmp/sdata_need_reboot").exists())
+
+    def test_usb_status_missing_or_mixed_payload(self):
+        for error in ("missing", "mixed", "bad_script", "incomplete"):
+            with self.subTest(error=error), tempfile.TemporaryDirectory() as td:
+                sb = Path(td)
+                mounts = _create_sandbox_base(sb, "/dev/fs0p2 32768 26830 5938 82% /mnt/EFS_RO")
+                usb = sb / "usb"
+                (usb / "copie_scr.sh").write_bytes(encdec_sh.transform(inst_mod.INSTALL_COPIE.encode()))
+                (usb / "DONE").write_text("OK\n")
+                script = usb / "SDATA/install.sh"
+                if error == "mixed":
+                    script.write_text("#!/bin/ksh\n# old\nexit 0\n")
+                elif error == "bad_script":
+                    script.write_text("#!/bin/ksh\n# SD113R2\nexit 7\n")
+                elif error == "incomplete":
+                    script.write_text(_sandbox_install_script(inst_mod.INSTALL_SH, sb))
+                    (usb / "SDATA/SDPlugin.xml").unlink()
+                r = self._run_sandboxed(_sandbox_copie_script(inst_mod.INSTALL_COPIE, sb), sb)
+                self.assertNotEqual(r.returncode, 0)
+                trace = (usb / "SD113R2.TXT").read_text()
+                expected = {"missing": "FAIL_LAYOUT", "mixed": "FAIL_LAYOUT",
+                            "bad_script": "FAIL_SCRIPT_7", "incomplete": "FAIL_MISSING_SDPlugin.xml"}
+                self.assertIn(expected[error], trace)
+                self.assertFalse(mounts.exists())
+                self.assertFalse((sb / "mnt/hbdebug/sdata").exists())
+                self.assertFalse((sb / "tmp/sdata_need_reboot").exists())
+
+    def test_usb_status_finds_current_payload_on_second_drive(self):
+        with tempfile.TemporaryDirectory() as td:
+            sb = Path(td)
+            _create_sandbox_base(sb, "/dev/fs0p2 32768 26830 5938 82% /mnt/EFS_RO")
+            first = sb / "usb"
+            second = sb / "no_usb1"
+            first.rename(second)
+            (first / "SDATA").mkdir(parents=True)
+            (first / "copie_scr.sh").write_bytes(b"other")
+            (first / "SDATA/install.sh").write_text("#!/bin/ksh\n# old\necho wrong-drive\n")
+            (second / "copie_scr.sh").write_bytes(encdec_sh.transform(inst_mod.INSTALL_COPIE.encode()))
+            (second / "SDATA/install.sh").write_text(_sandbox_install_script(inst_mod.INSTALL_SH, sb))
+            (second / "SDATA/noreboot.off").touch()
+            r = self._run_sandboxed(_sandbox_copie_script(inst_mod.INSTALL_COPIE, sb), sb)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertFalse((first / "SDATA_INSTALL.log").exists())
+            self.assertFalse((first / "SD113R2.TXT").exists())
+            self.assertIn("NO_REBOOT_FLAG", (second / "SD113R2.TXT").read_text())
+            self.assertEqual((second / "DONE").read_text().strip(), "OK")
+            self.assertFalse((sb / "tmp/sdata_need_reboot").exists())
+
+    def test_usb_status_retries_detection_before_install(self):
+        with tempfile.TemporaryDirectory() as td:
+            sb = Path(td)
+            _create_sandbox_base(sb, "/dev/fs0p2 32768 26830 5938 82% /mnt/EFS_RO")
+            usb = sb / "usb"
+            (usb / "copie_scr.sh").write_bytes(encdec_sh.transform(inst_mod.INSTALL_COPIE.encode()))
+            (usb / "SDATA/install.sh").write_text(_sandbox_install_script(inst_mod.INSTALL_SH, sb))
+            (usb / "SDATA/noreboot.off").touch()
+            (usb / "SDATA").rename(sb / "waiting")
+            _write_exec(sb / "bin/sleep", f'#!/bin/sh\nmv "{sb}/waiting" "{usb}/SDATA"\n')
+            r = self._run_sandboxed(_sandbox_copie_script(inst_mod.INSTALL_COPIE, sb), sb)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            trace = (usb / "SD113R2.TXT").read_text()
+            self.assertEqual(trace.count("SD113R2 START"), 1)
+            self.assertIn("NO_REBOOT_FLAG", trace)
+            self.assertNotIn("FAIL_", trace)
+
+    def test_usb_status_rejects_ambiguous_drives_or_unwritable_output(self):
+        for error in ("duplicate", "orphan", "status", "done", "log"):
+            with self.subTest(error=error), tempfile.TemporaryDirectory() as td:
+                sb = Path(td)
+                mounts = _create_sandbox_base(sb, "/dev/fs0p2 32768 26830 5938 82% /mnt/EFS_RO")
+                usb = sb / "usb"
+                (usb / "copie_scr.sh").write_bytes(encdec_sh.transform(inst_mod.INSTALL_COPIE.encode()))
+                (usb / "SDATA/install.sh").write_text(_sandbox_install_script(inst_mod.INSTALL_SH, sb))
+                if error == "duplicate":
+                    shutil.copytree(usb, sb / "no_usb1")
+                elif error == "orphan":
+                    (sb / "no_usb1").mkdir()
+                    (usb / "SDATA").rename(sb / "no_usb1/SDATA")
+                else:
+                    name = {"status": "SD113R2.TXT", "done": "DONE", "log": "SDATA_INSTALL.log"}[error]
+                    (usb / name).mkdir()
+                r = self._run_sandboxed(_sandbox_copie_script(inst_mod.INSTALL_COPIE, sb), sb)
+                self.assertNotEqual(r.returncode, 0)
+                if error != "status":
+                    expected = {"duplicate": "FAIL_MULTIPLE_USB", "orphan": "FAIL_LAYOUT",
+                                "done": "FAIL_USB_WRITE", "log": "FAIL_USB_WRITE"}
+                    self.assertIn(expected[error], (usb / "SD113R2.TXT").read_text())
+                self.assertFalse(mounts.exists())
+                self.assertFalse((sb / "mnt/hbdebug/sdata").exists())
+                self.assertFalse((sb / "tmp/sdata_need_reboot").exists())
+
     def test_copie_wrapper_triggers_helper_reboot_only_when_flagged(self):
         with tempfile.TemporaryDirectory() as td:
             sb = Path(td)
@@ -705,6 +842,7 @@ exec "{real_helper}" "$@"
 """)
             _write_exec(sb / "usb" / "SDATA" / "install.sh",
                         _sandbox_install_script(inst_mod.INSTALL_SH, sb))
+            (sb / "usb/copie_scr.sh").write_bytes(encdec_sh.transform(inst_mod.INSTALL_COPIE.encode()))
             copie_text = _sandbox_copie_script(inst_mod.INSTALL_COPIE, sb)
 
             # First run: installs & calls sysreboot 3 exactly once, consumes flag
@@ -712,6 +850,9 @@ exec "{real_helper}" "$@"
             self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
             inst_log1 = (sb / "usb" / "SDATA_INSTALL.log").read_text(encoding="utf-8")
             self.assertIn("INSTALLED_REBOOTING", inst_log1)
+            trace = sb / "usb/SD113R2.TXT"
+            self.assertIn("SD113R2 START", trace.read_text())
+            self.assertIn("INSTALLED_REBOOTING", trace.read_text())
             self.assertTrue(reboot_log.is_file(), "INSTALL_COPIE should invoke sdata_helper sysreboot 3")
             self.assertEqual(reboot_log.read_text(encoding="utf-8").splitlines(), ["sysreboot 3"])
             self.assertFalse((sb / "tmp" / "sdata_need_reboot").exists())
@@ -721,6 +862,8 @@ exec "{real_helper}" "$@"
             self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
             inst_log2 = (sb / "usb" / "SDATA_INSTALL.log").read_text(encoding="utf-8")
             self.assertIn("UP_TO_DATE_NO_REBOOT", inst_log2)
+            self.assertIn("UP_TO_DATE_NO_REBOOT", trace.read_text())
+            self.assertIn("INSTALLED_REBOOTING", trace.read_text())
             self.assertEqual(reboot_log.read_text(encoding="utf-8").splitlines(), ["sysreboot 3"])
 
 
