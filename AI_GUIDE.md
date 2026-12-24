@@ -172,10 +172,11 @@ HmiMain (SH-4 QNX 6.3.2)
 | `MOIP reg06 dev:` | Registry 0x06 device addresses discovered during F-series multi-tester autoprobe. |
 | `MOIP raw[...]` | One-shot raw diagnostic frame dump for root-causing ZGW / GMTP protocol mismatches. |
 | `DME UDS F150` | F-series read-only `22 F1 50` ECU identification result used to select MSV90/MEVD17/MSD87 rules. |
+| `M57 DDE606 matched` | The stock map matched both hardware fields on the E61 525d. Check fresh `2C10` replies in `probe_hits.txt`. The paired request reads RPM then coolant. Each can fall back independently. Active user rules override automatic selection. |
 | `REVIVE` / `revive_count` | Autoprobe cleared dead candidates after 15s cooldown and resumed probing. |
 | `mtp03` open fails early then succeeds | Normal B0909 cold-boot timing (34–42s until `CicHighAsnSecond` publishes channel). |
-| No new `SD114.TXT` entry | Check that the drive is writable, formatted as FAT32, and connected to the glovebox USB port with `copie_scr.sh` and `SDATA/` at the root. |
-| `FAIL_LAYOUT` / `FAIL_HELPER` | Check for mixed USB versions or a missing installer. If the verification helper fails, installation stops before changing the plugin. Save `SD114.TXT`, `DONE` and `SDATA_INSTALL.log` if present. |
+| No new `SD115.TXT` entry | Check that the drive is writable, formatted as FAT32, and connected to the glovebox USB port with `copie_scr.sh` and `SDATA/` at the root. |
+| `FAIL_LAYOUT` / `FAIL_HELPER` | Check for mixed USB versions or a missing installer. If the verification helper fails, installation stops before changing the plugin. Save `SD115.TXT`, `DONE` and `SDATA_INSTALL.log` if present. |
 
 ---
 

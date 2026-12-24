@@ -1,6 +1,6 @@
 # BMW CIC Sport Data — Universal for E & F-Series（E/F 底盘通用）
 
-> **[v1.1.4](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/releases/tag/v1.1.4)** restores the trip computer when you turn off Sport Data in the right pane. Turn it back on to see all five readings. The installer selects the connector automatically and records each run in `SD114.TXT`. Install over v1.1.3 to keep your settings.
+> **[v1.1.5](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/releases/tag/v1.1.5)** fixes right-pane navigation and the false 143°C reading reported on the E61 525d in [#9](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/issues/9). Install over v1.1.3 or v1.1.4. Check `SD115.TXT` for the result.
 
 > **E/F 底盘通用（Universal for BMW E-Series & F-Series CIC）** — Free, source-available (non-commercial, excluding Anthropic / Claude), strictly read-only native live telemetry plugin for BMW CIC head units.
 > No external OBD dongle, no phone mirroring, no permanent USB stick required — runs natively inside `HmiMain` and coexists cleanly with `bmw-cic-mmi` CarPlay.
@@ -24,7 +24,7 @@
   - **65-Second Post-Update Boot-Guard Fuse** (`native_try.lock`): Clears only after at least one native update has run and remained stable for 65s (130 ticks, crossing a minute rollover); if an experimental profile ever crashes during boot, the next boot automatically reverts to safe mode.
 - **Live readings** include coolant and oil temperatures, engine RPM, battery voltage, speed when available, remaining fuel and the stock range estimate. The coolant row shows **Cold**, **Warmup**, **Ready** or **Hot!** according to the available temperature readings.
 - **Flicker-Free Status Bar Slot**: Per-instance cloned `CGfxLabel` vtable hook prevents BMW's stock `setTime` from clearing the slot every minute (configurable 6-in-1 selector: Off / Coolant / Oil / RPM / Voltage / Fuel).
-- **Right splitscreen** uses the native trip computer pane (`cmdId=12`). Switching Sport Data off restores the visible trip rows. Switching it back on resumes that pane without opening a menu or moving focus. To switch from another view, use **Splitscreen content → Sport Data** in iDrive and return left. An in-car test confirmed both transitions on one CIC.
+- **Right splitscreen** keeps the stock **Trip computer** name in both the menu and the pane. On supported builds, turn on the Sport Data overlay, choose **Splitscreen content → Trip computer** and move the controller left. iDrive handles focus. Turning the overlay off restores trip data.
 - **Background polling** defaults to **On** for the status bar and split pane. Between batches the diagnostic connection closes briefly. With both displays off, leaving Sport Data stops polling in either mode.
 - **Multilingual UI**: Cycle between **简体中文**, **English**, and **繁體中文** directly from the main page (persists to `/mnt/hbdebug/sdata/lang.cfg`).
 - **Automatic MOST connector selection** uses ID `17` for `B0909-500-0920E Build 84` and ID `0` for all other or unidentified builds. Extract the complete installer each time. Only one manifest is installed in `Plugins/SDP/`. Check `SDATA_INSTALL.log` for the build, detection source and selected ID. The installer stops with `FAIL_ID17_IN_USE` if it detects a conflict.
@@ -73,7 +73,8 @@ HmiMain (SH-4 QNX 6.3.2)
 | **N55 / N20 / late N46 (`MEVD17.2` / `MEVD17.2.4` / `MEV17N46`)** | **E89 Z4 28i (N20)**, **E84 X1 (N20)**, E82/E9x LCI, F10, F25 | `e8x_e9x_f10_n55_n20_mevd172.ini` | **E89 Z4 28i (N20 / `MEVD17.2.4`) real-car verified (all 5 telemetry items + right splitscreen working perfectly)**; **E84 X1 load & `mtp03` verified**; Bosch vendor auto-detect & DIDs built in |
 | **S65 / S85 (`MSS60` / `MSS65`)** | E9x M3, E60 M5, E63 M6 | `e9x_m3_e60_m5_s65_s85.ini` | Candidate (community verify) |
 | **N63 / S63 V8 (`MSD85` / `MEVD17.2.8`)** | E70/E71, F01, F10/F12 | `e70_f01_f10_n63_s63_v8.ini` | Candidate (community verify) |
-| **M57 / N47 / N57 Diesel (`DDE6` / `DDE7`)** | E60/E70/E9x/F10 | `diesel_m57_n47_n57_dde.ini` | Candidate (community verify) |
+| **M57 DDE606** | E61 LCI 525d in [#9](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/issues/9) | Automatic with the default `pid_map.ini` | Hardware match and false reading verified by log replay. New live readings await confirmation on the car. |
+| **Other M57 / N47 / N57 Diesel (`DDE6` / `DDE7`)** | E60/E70/E9x/F10 | `diesel_m57_n47_n57_dde.ini` | Candidate (community verify) |
 | **Generic OBD-II / UDS (`22 F4xx` + `21 0A`)** | Most BMW engines | `obd_uds_generic_fallback.ini` | Built-in fallback |
 | **Universal Autoprobe (Default Template)** | All E-series & F-series CIC | `universal_autoprobe.ini` | Default commented template |
 
@@ -95,7 +96,7 @@ By default, leaving `pid_map.ini` commented out (as in `universal_autoprobe.ini`
    - On upgrade, an existing customized `/mnt/hbdebug/sdata/pid_map.ini` is preserved (run the uninstaller first to switch templates), while an explicitly placed `SDATA/hmi_profile.ini` overwrites and updates the installed profile (the previous copy is backed up to `SDATA_EXPORT/`).
 3. With ignition ON and CIC fully booted, insert the USB drive into the **glovebox USB port**.
 4. Keep power stable. When files change, wait for CIC to finish restarting and USB activity to stop before removing the drive. Matching files skip the reboot.
-   - Read the last block in `SD114.TXT`. `INSTALLED_REBOOTING` records an update. `UP_TO_DATE_NO_REBOOT` means the files matched on this pass. Both can appear if CIC scans again after a restart.
+   - Read the last block in `SD115.TXT`. `INSTALLED_REBOOTING` records an update. `UP_TO_DATE_NO_REBOOT` means the files matched on this pass. Both can appear if CIC scans again after a restart.
    - To disable auto-reboot, place an empty file named `noreboot.off` inside `SDATA/` (or `SDATA_UNINSTALL/`).
 5. Navigate to **Vehicle Information → Sport Data**.
 
@@ -105,7 +106,7 @@ To remove completely, extract `BMW-CIC-SportData-Uninstall.zip` to a FAT32 USB r
 
 ## Adding Support for Any Other CIC Firmware
 
-To generate a status-bar profile for your `HmiMain` build, follow these steps. The v1.1.1 splitscreen overlay also requires a verified layout in the core library.
+To generate a status-bar profile for your `HmiMain` build, follow these steps. The splitscreen overlay also requires a verified layout in the core library.
 
 1. Build the strictly read-only dumper USB: `python3 tools/make_dump_hmimain_usb.py` → extract `out/BMW-CIC-Dump-HmiMain-USB.zip` to a FAT32 USB drive (keep **>= 200 MB** free), and plug into the glovebox USB port.
    - **Wait until the USB LED stops blinking**: direct `HmiMain` copy takes **~15–30 seconds**, while early CIC builds (IFS2 layout) automatically fall back to dumping the 128 MB `fs0.img` (**~60–120 seconds** — do not unplug early!). Confirm `DONE` contains `OK` on a PC.

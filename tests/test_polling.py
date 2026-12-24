@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify #8 against the actual core and local diagnostic servers."""
+"""Exercise the actual polling worker against local diagnostic servers."""
 from contextlib import contextmanager
 from pathlib import Path
 import select
@@ -61,6 +61,49 @@ class Moip(Observed, FakeMoipServer):
 
 class Gmtp(Observed, FakeGmtpB0909Server):
     pass
+
+
+class M57(Moip):
+    """#9. Nonidentifying 1A80 fields and the 4000 filler pattern.
+    All 2C10 data below are synthetic, not measurements from the car."""
+    exact = True
+    mode = "normal"
+
+    def _make_ecu_reply(self, ecu, req):
+        if ecu == 0x60 and req == bytes.fromhex("2121"):
+            return bytes.fromhex("6121320D")
+        if ecu == 0x60 and req == bytes.fromhex("210A"):
+            return bytes.fromhex("610A03B3000003B302FC01")
+        if ecu != 0x12:
+            return super()._make_ecu_reply(ecu, req)
+        if req == bytes.fromhex("1A80"):
+            r = bytearray(60)
+            r[:12] = bytes.fromhex("5A8000000781115100060060")
+            r[18] = 8
+            r[33:37] = bytes.fromhex("04718490")
+            if not self.exact:
+                r[36] ^= 1
+            return bytes(r)
+        if req == bytes.fromhex("224000"):
+            return bytes.fromhex("624000") + bytes([255])*33 + bytes(10) + b"\xa4"
+        frames = {
+            "2c10009e0095": "6C10 1680 0E76",  # 720 rpm, 12 C
+            "2c10009e": "6C10 1680",
+            "2c100095": "6C10 0E76",
+            "2c100005": "6C10 0035",
+            "2c1000c1": "6C10 1800",           # 53 C
+            "2c1000e5": "6C10 0000",           # stationary
+        }
+        key = req.hex()
+        if self.mode == "partial" and key == "2c10009e0095":
+            return bytes.fromhex("6C10 1680 FFFF")
+        if self.mode == "fallback" and key in ("2c10009e0095", "2c100095"):
+            return bytes([127, req[0], 18])
+        if self.mode == "invalid" and key in frames:
+            return bytes.fromhex("6C10 FFFF FFFF" if len(req) == 6 else "6C10 FFFF")
+        if key in frames:
+            return bytes.fromhex(frames[key])
+        return bytes([127, req[0], 18])
 
 
 class Unavailable(Moip):
@@ -127,6 +170,83 @@ class Polling(unittest.TestCase):
     def quiet(self, srv, expected):
         time.sleep(0.52)
         self.assertEqual((srv.accept_count, srv.active), (expected, 0))
+
+    def test_issue9_m57(self):
+        srv = self.server(M57)
+        default_map = Path(__file__).resolve().parents[1] / "assets/sdata/pid_map.ini"
+        (self.path / "pid_map.ini").write_bytes(default_map.read_bytes())
+        with self.plugin(srv) as send:
+            send("F")
+            self.wait(lambda: "5.9 L" in send("D")[3], "KOMBI")
+            send("R")
+            self.assertIn("12 °C", send()[3])
+            oil, rpm, volt, fuel = send("D")
+            for text, expected in ((oil, "53 °C"), (rpm, "720 rpm"), (volt, "12.8 V"),
+                                   (volt, "0 km/h"), (fuel, "5.9 L")):
+                self.assertIn(expected, text)
+            reads = [s for e, s in srv.requests_seen if e == 0x12]
+            self.assertNotIn("224000", reads)
+            self.assertIn("2C10009E0095", reads)
+            self.assertNotIn("2C10009E", reads)
+            self.assertNotIn("2C100095", reads)
+            self.assertFalse(srv.forbidden_seen)
+
+    def test_issue9_partial_pair(self):
+        srv = self.server(M57)
+        srv.mode = "partial"
+        with self.plugin(srv) as send:
+            send("F")
+            self.wait(lambda: "12 °C" in send()[3], "individual coolant")
+            self.assertIn("720 rpm", send("D")[1])
+            self.assertIn((0x12, "2C100095"), srv.requests_seen)
+            self.assertNotIn((0x12, "2C10009E"), srv.requests_seen)
+            self.assertNotIn((0x12, "2C100005"), srv.requests_seen)
+
+    def test_issue9_m57_fallback(self):
+        srv = self.server(M57)
+        srv.mode = "fallback"
+        with self.plugin(srv) as send:
+            send("F")
+            self.wait(lambda: (0x12, "2C100005") in srv.requests_seen, "linear coolant")
+            self.wait(lambda: "12 °C" in send()[3], "coolant")
+            self.assertIn("720 rpm", send("D")[1])
+
+    def test_issue9_invalid(self):
+        srv = self.server(M57)
+        srv.mode = "invalid"
+        with self.plugin(srv) as send:
+            send("F")
+            self.wait(lambda: "5.9 L" in send("D")[3], "KOMBI")
+            send("R")
+            self.assertIn("--", send()[3])
+            oil, rpm, volt, fuel = send("D")
+            self.assertIn("--", oil)
+            self.assertIn("--", rpm)
+            self.assertIn("12.8 V", volt)
+            self.assertIn("5.9 L", fuel)
+            self.assertNotIn((0x12, "224000"), srv.requests_seen)
+
+    def test_issue9_other_bosch(self):
+        srv = self.server(M57)
+        srv.exact = False
+        with self.plugin(srv) as send:
+            send("F")
+            self.wait(lambda: (0x60, "210A") in srv.requests_seen, "KOMBI")
+            send("R")
+            self.assertIn("--", send()[3])
+            self.assertIn((0x12, "224000"), srv.requests_seen)
+            self.assertIn((0x12, "225805"), srv.requests_seen)
+            self.assertFalse(any(s.startswith("2C10") for _, s in srv.requests_seen))
+
+    def test_issue9_keep_custom(self):
+        srv = self.server(M57)
+        custom = b"VOLT=60,2121,2,u16be,1,100,0,90,165,verified,len=4\n"
+        (self.path / "pid_map.ini").write_bytes(custom)
+        with self.plugin(srv) as send:
+            send("F")
+            self.wait(lambda: "12.8 V" in send("D")[2], "custom KOMBI")
+            self.assertFalse(any(s.startswith("2C10") for _, s in srv.requests_seen))
+            self.assertEqual((self.path / "pid_map.ini").read_bytes(), custom)
 
     def test_hidden_rhmi_does_not_repaint(self):
         srv = self.server()

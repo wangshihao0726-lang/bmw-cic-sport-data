@@ -68,7 +68,8 @@ typedef enum {
     SDATA_ENC_U16_LE,
     SDATA_ENC_S16_BE,
     SDATA_ENC_GEAR_ASCII,
-    SDATA_ENC_GEAR_BMW_CODE
+    SDATA_ENC_GEAR_BMW_CODE,
+    SDATA_ENC_DDE606_BE   /* Built-in M57 measurement words, never user-selected */
 } sdata_enc_t;
 
 typedef struct sdata_pid_rule {
@@ -144,6 +145,10 @@ int sdata_pid_decode_and_apply(const sdata_pid_rule_t *rule,
 
 /* 从 0x12 1A 80 应答中提取 DME 供应商标识 (ID_LIEF_NR: 0x04=Siemens, 0x08=Bosch, 0=未知) */
 uint8_t sdata_extract_1a80_vendor(const uint8_t *rsp, size_t len);
+
+/* #9. Match only the DDE606 hardware pair reported on the E61 525d. */
+int sdata_is_dde606_m57(const uint8_t *rsp, size_t len);
+void sdata_pid_map_load_dde606(sdata_pid_map_t *map);
 
 /* F 系 0x12 22 F1 50 (24-bit 诊断索引) 精细引擎配置类型 */
 #define SDATA_F150_PROF_NONE         0u

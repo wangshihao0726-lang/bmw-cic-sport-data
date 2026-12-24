@@ -563,6 +563,17 @@ static int polling_driver(uint16_t port, const char *dir, uint16_t hsfz_port)
         case 'R': ops->on_rhmi_data(SD_DATA_TANKRANGE, "210"); break;
         case '>': sdata_native_host_set_split_busy(1); break;
         case '<': sdata_native_host_set_split_busy(0); break;
+        case 'D': {
+            char oil[128], rpm[128], volt[128], fuel[128], *p;
+            get_model(SD_MODEL_LINE_OIL, oil, sizeof(oil));
+            get_model(SD_MODEL_LINE_RPM, rpm, sizeof(rpm));
+            get_model(SD_MODEL_LINE_VOLT, volt, sizeof(volt));
+            get_model(SD_MODEL_LINE_FUEL, fuel, sizeof(fuel));
+            for (p = volt; *p; ++p) if (*p == '|') *p = '/';
+            printf("%s|%s|%s|%s\n", oil, rpm, volt, fuel);
+            fflush(stdout);
+            continue;
+        }
         case '!': /* The user pushes right during the first updateModel. */
             pthread_mutex_lock(&g_mtx);
             g_interrupt_thread = pthread_self();

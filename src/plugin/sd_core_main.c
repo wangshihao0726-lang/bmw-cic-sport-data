@@ -68,6 +68,7 @@ typedef struct sd_core_state {
     int               ecu_online[4];
     int               ecu_online_count;
     uint8_t           dme_vendor;
+    int               dde606_active;      /* #9, selected by engine identification only */
     uint8_t           cached_tester;       /* 实测直达 0x12 后记住的路由 tester，重连优先 */
     uint16_t          cached_tx_dev_id;    /* 命中 0x12 的目标 DeviceID，重连同一 tester 时恢复 */
     uint8_t           route_hit_ecu;       /* 本次建连探路命中的目标 ECU (0x12/0x40/0x10/0x00) */
@@ -777,6 +778,7 @@ static void probe_ecu_ident_all(void)
     static const uint8_t req_f190[3] = { 0x22u, 0xf1u, 0x90u };
     unsigned i;
     int online = 0;
+    int dde606 = 0;
 
     sdata_mutex_lock(&g_sd_mtx);
     memset(g_sd.ecu_online, 0, sizeof(g_sd.ecu_online));
@@ -862,6 +864,8 @@ static void probe_ecu_ident_all(void)
                 if (ecus[i] == SDATA_ECU_DME && used_ident_req == 0) {
                     detected_vendor = sdata_extract_1a80_vendor(g_worker_rsp.bytes, g_worker_rsp.size);
                     g_sd.dme_vendor = detected_vendor;
+                    dde606 = !g_sd.map.loaded_from_file &&
+                             sdata_is_dde606_m57(g_worker_rsp.bytes, g_worker_rsp.size);
                 } else if (ecus[i] == SDATA_ECU_DME && used_ident_req == 1) {
                     detected_vendor = sdata_extract_f150_dme_info(g_worker_rsp.bytes, g_worker_rsp.size,
                                                                   &f150_idx, &f150_prof);
@@ -903,7 +907,7 @@ static void probe_ecu_ident_all(void)
                 }
             }
             /* 若 DME 1A 80 短包未给出供应商标识，或非默认 0xF7 tester（F 系需 22 F1 50 激活档案），补发 1 次只读 22 F1 50 */
-            if (ecus[i] == SDATA_ECU_DME && r == 0 && used_ident_req == 0 &&
+            if (ecus[i] == SDATA_ECU_DME && r == 0 && used_ident_req == 0 && !dde606 &&
                 (detected_vendor == SDATA_DME_VENDOR_ANY || g_sd.moip.tester != SDATA_MOIP_DEFAULT_TESTER) &&
                 !poll_cancelled()) {
                 uint8_t nrc_f = 0u;
@@ -936,7 +940,28 @@ static void probe_ecu_ident_all(void)
     }
     sdata_mutex_lock(&g_sd_mtx);
     g_sd.ecu_online_count = online;
+    if (!g_sd.map.loaded_from_file && dde606 != g_sd.dde606_active) {
+        /* A lock stores an index into the previous map. Never carry it
+         * or its engine readings across a change of ECU identification. */
+        if (dde606) {
+            sdata_pid_map_load_dde606(&g_sd.map);
+            g_sd.dme_f150_prof = SDATA_F150_PROF_NONE;
+            g_sd.dme_f150_idx = 0u;
+        } else {
+            sdata_pid_map_load_universal_autoprobe(&g_sd.map);
+        }
+        sdata_autoprobe_reset(&g_sd.ap);
+        for (i = 0u; i < SDATA_CH_COUNT; ++i) {
+            if (g_sd.tel.ch[i].source == SDATA_SRC_MOIP &&
+                (i == SDATA_CH_WT || i == SDATA_CH_OIL || i == SDATA_CH_RPM || i == SDATA_CH_SPD))
+                g_sd.tel.ch[i].valid = 0;
+        }
+        g_sd.dde606_active = dde606;
+        g_sd.hits_logged = 0;
+    }
     sdata_mutex_unlock(&g_sd_mtx);
+    if (dde606 && !g_sd.hits_logged)
+        core_log("M57 DDE606 matched, using 2C10 measurement profile");
 
     /* 连接成功后单次记录 3 项只读电压诊断候选原始响应（仅记录日志，不参与自动锁定） */
     if (!g_sd.hits_logged && !poll_cancelled()) {
@@ -2687,8 +2712,8 @@ const sd_core_ops_t *sd_core_bind(const sd_host_ops_t *host)
     sdata_str_copy(g_sd.hint, sizeof(g_sd.hint), "Connecting mtp03...");
     sdata_mutex_unlock(&g_sd_mtx);
 
-    core_log("v1.1.4-RightFocus-Test1");
-    core_log(g_sd.poll_background ? "v1.1.4 background polling on" : "v1.1.4 foreground only");
+    core_log("v1.1.5");
+    core_log(g_sd.poll_background ? "v1.1.5 background polling on" : "v1.1.5 foreground only");
     core_log(loaded_custom_map ? "Loaded custom pid_map.ini"
                                : "Loaded built-in universal BMW CIC autoprobe table");
 

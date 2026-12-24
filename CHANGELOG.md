@@ -1,5 +1,15 @@
 # Changelog / 更新日志
 
+## v1.1.5 (2026-12-24) — 分屏焦点与 E61 525d / Right pane and E61 525d
+
+- 沿用实车验证过的 Test1 分屏逻辑。开启右侧显示后，iDrive 继续管理焦点，菜单和标题均保留「旅程电脑」。关闭后恢复原车旅程数据。
+- 修复 [#9](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/issues/9) 中无效填充值被当作 143°C 水温的问题。默认配置识别这台 E61 525d 的 M57 DDE606，读取水温、机油温度、转速和车速。保留原有电压、油量和自定义标定。原始日志回放已消除误报，新读数已通过模拟测试，待实车核对。
+- 可直接覆盖 v1.1.3、v1.1.4 或分屏测试版。新安装记录在 `SD115.TXT`。
+
+- iDrive manages focus and keeps the Trip computer menu and title. One vehicle test confirmed that the Test1 fix lets the controller return left. Turning the overlay off restores the stock trip data.
+- Fix the false 143°C coolant reading from padding in [#9](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/issues/9). With the default map, the matching M57 DDE606 uses dedicated coolant, oil, RPM and speed readings. Voltage, fuel and existing custom maps are preserved. Recorded responses verified the false reading fix. The new measurements passed simulation and await in-car confirmation.
+- Upgrade directly from v1.1.3, v1.1.4 or a split-screen test build. Installation status goes to `SD115.TXT`.
+
 ## v1.1.4 (2026-12-24) — 右侧分屏与安装状态 / Split screen and USB installation
 
 - 关闭 Sport Data 右侧分屏后恢复原车旅程数据。重新开启时保留左侧焦点，五项读数自动恢复。已在一台实车上验证这两个切换动作。

@@ -1330,6 +1330,57 @@ static void test_bosch_mevd17_and_vendor_isolation(void)
     printf("[PASS] test_bosch_mevd17_and_vendor_isolation\n");
 }
 
+static void test_dde606_measurements(void)
+{
+    uint8_t id[60] = { 0x5au, 0x80u, 0, 0, 0x07u, 0x81u, 0x11u, 0x51u };
+    uint8_t pair[7] = { 0x6cu, 0x10u, 0, 0, 0x09u, 0x57u, 0 }; /* 0 rpm, -10 C */
+    uint8_t single[4] = { 0x6cu, 0x10u, 0x40u, 0 };           /* 63 km/h */
+    sdata_pid_map_t map;
+    sdata_telemetry_t tel;
+    unsigned i;
+    id[18] = SDATA_DME_VENDOR_BOSCH;
+    id[33] = 0x04u; id[34] = 0x71u; id[35] = 0x84u; id[36] = 0x90u;
+    assert(sdata_is_dde606_m57(id, sizeof(id)));
+    assert(!sdata_is_dde606_m57(NULL, sizeof(id)));
+    assert(!sdata_is_dde606_m57(id, sizeof(id) - 1u));
+    for (i = 0; i < sizeof(id); ++i) {
+        int relevant = i < 2u || (i >= 4u && i <= 7u) || i == 18u ||
+                       (i >= 33u && i <= 36u);
+        id[i] ^= 1u;
+        assert(sdata_is_dde606_m57(id, sizeof(id)) == !relevant);
+        id[i] ^= 1u;
+    }
+    sdata_pid_map_load_dde606(&map);
+    sdata_telemetry_init(&tel, 0u);
+    for (i = 0; i < map.count; ++i) {
+        assert(sdata_diag_allowed(map.rules[i].req, map.rules[i].req_len));
+    }
+    assert(sdata_pid_decode_and_apply(&map.rules[0], pair, 6u, &tel, 1u));
+    assert(tel.ch[SDATA_CH_WT].value == -10);
+    assert(sdata_pid_decode_and_apply(&map.rules[1], pair, 6u, &tel, 1u));
+    assert(tel.ch[SDATA_CH_RPM].value == 0);
+    assert(!sdata_pid_decode_and_apply(&map.rules[0], pair, 5u, &tel, 2u));
+    assert(!sdata_pid_decode_and_apply(&map.rules[0], pair, 7u, &tel, 2u));
+    assert(!sdata_pid_decode_and_apply(&map.rules[2], pair, 6u, &tel, 2u));
+    pair[1] = 0x11u;
+    assert(!sdata_pid_decode_and_apply(&map.rules[0], pair, 6u, &tel, 2u));
+    pair[1] = 0x10u;
+    pair[4] = pair[5] = 0xffu;
+    assert(!sdata_pid_decode_and_apply(&map.rules[0], pair, 6u, &tel, 3u));
+    assert(sdata_pid_decode_and_apply(&map.rules[1], pair, 6u, &tel, 3u));
+    assert(tel.ch[SDATA_CH_WT].value == -10);
+    pair[4] = 0x2cu; pair[5] = 0xf1u; /* Real numeric 143 C must still be displayed. */
+    assert(sdata_pid_decode_and_apply(&map.rules[0], pair, 6u, &tel, 4u));
+    assert(tel.ch[SDATA_CH_WT].value == 143);
+    pair[4] = 0x40u;
+    assert(!sdata_pid_decode_and_apply(&map.rules[0], pair, 6u, &tel, 5u));
+    assert(sdata_pid_decode_and_apply(&map.rules[6], single, 4u, &tel, 6u));
+    assert(tel.ch[SDATA_CH_SPD].value == 63);
+    single[2] = single[3] = 0xffu;
+    assert(!sdata_pid_decode_and_apply(&map.rules[6], single, 4u, &tel, 7u));
+    printf("[PASS] test_dde606_measurements\n");
+}
+
 static void test_b1203_b105_and_cds_decode(void)
 {
     sdata_hmi_profile_t b72, b105, parsed;
@@ -1814,6 +1865,14 @@ static void test_f_series_uds_and_f303(void)
                                           &wt_ok, &wt_c, &rpm_ok, &rpm_v) == 1);
         assert(wt_ok && wt_c == 92 && rpm_ok && rpm_v == 961);
 
+        msv90_35[19] = mevd_49[22] = 0xffu;
+        assert(sdata_decode_f_series_4000(msv90_35, sizeof(msv90_35), SDATA_F150_PROF_SIEMENS_GAS,
+                                          &wt_ok, &wt_c, &rpm_ok, &rpm_v) == 1);
+        assert(!wt_ok && rpm_ok && rpm_v == 961);
+        assert(sdata_decode_f_series_4000(mevd_49, sizeof(mevd_49), SDATA_F150_PROF_BOSCH_GAS,
+                                          &wt_ok, &wt_c, &rpm_ok, &rpm_v) == 1);
+        assert(!wt_ok && rpm_ok && rpm_v == 961);
+
         memset(short_26, 0, sizeof(short_26));
         short_26[0] = 0x62u; short_26[1] = 0x40u; short_26[2] = 0x00u;
         assert(sdata_decode_f_series_4000(short_26, sizeof(short_26), SDATA_F150_PROF_SIEMENS_GAS,
@@ -2041,6 +2100,7 @@ int main(void)
     test_split_hidden_chooser();
     test_hmi_profile_i18n_and_pid_templates();
     test_bosch_mevd17_and_vendor_isolation();
+    test_dde606_measurements();
     test_b1203_b105_and_cds_decode();
     test_thermal_live_values_and_split_title();
     test_f_series_uds_and_f303();

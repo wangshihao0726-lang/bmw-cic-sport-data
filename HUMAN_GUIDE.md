@@ -85,7 +85,7 @@ Nothing scary pops up on screen — that's normal.
 Keep power stable. Some early systems take longer to identify the firmware. The CIC reboots if files changed and skips the reboot if the installation is already up to date.
 
 - Wait for the restart to finish and USB activity to stop before removing the drive.
-- In `SD114.TXT` at the root of the drive, find the last `SD114 START`. `INSTALLED_REBOOTING` means an update was written. `UP_TO_DATE_NO_REBOOT` means the files matched on that pass. Both can appear after a second scan.
+- In `SD115.TXT` at the root of the drive, find the last `SD115 START`. `INSTALLED_REBOOTING` means an update was written. `UP_TO_DATE_NO_REBOOT` means the files matched on that pass. Both can appear after a second scan.
 - If there is no new record, check the USB root, format, write access and glovebox port. `FAIL_LAYOUT` means the matching `SDATA/install.sh` is missing. `FAIL_HELPER` means verification could not start. Extract the same complete ZIP to a clean drive and try again.
 - Check the USB drive on a computer. `OK` in `DONE` confirms the file checks passed. Confirm the menu entry on the CIC.
 - Look for `HMI build=` in `SDATA_INSTALL.log`. Expect `connector id=17` on `B0909-500-0920E Build 84` and `0` on all other or unknown builds. If `DONE` contains `FAIL_ID17_IN_USE`, the log identifies the other plugin.
@@ -111,12 +111,13 @@ All 5 live numbers are ready to go!
 - **Temperature status and speed** appear next to coolant temperature and voltage respectively. The status can be **Cold**, **Warmup**, **Ready** or **Hot!**. Oil temperature, RPM and speed show the current reading only.
 - **Status Bar (Top Slot)**: Pick **1 of 6** options (Off / Coolant / Oil / RPM / Voltage / Fuel) to display right next to the clock, flicker-free.
 - **Right splitscreen** uses the native Trip computer pane. If the pane already shows trip data, turn Sport Data on and leave focus on the left. The five readings appear in that pane. Switching it off returns the stock trip data and keeps the pane open.
-  - If the right pane shows a different view, move the controller right, choose **Splitscreen content → Sport Data**, then move left. If Sport Data is already checked, just return left. Switching on no longer opens the menu. The overlay requires a supported layout. One vehicle test confirmed that turning it off restores the trip rows and turning it on brings all five readings back.
+  - If you see another view, move right and choose **Splitscreen content → Trip computer**, then move left. The menu and title keep the original name. The overlay requires a supported layout.
 - **Language / 界面语言 / 介面語言**: One-click cycle between **简体中文**, **English**, and **繁體中文** (saved automatically).
 - **Background polling** appears below **Language**. Scroll down to find it.
   - **Off** keeps diagnostics idle until you open Sport Data. Leave the page before opening CIC Live Monitor, BMW Diagnostics or another diagnostic app. The top bar and split pane stop showing Sport Data outside the page. Your display choices are saved.
   - **On** (default) keeps data available for either display. The app briefly releases the connection between batches, so updates can pause. Other apps may still encounter contention. With both displays disabled, Sport Data disconnects on exit in either mode.
-  - The setting is saved on the CIC. Install v1.1.4 over v1.1.3 using both items from the new ZIP.
+  - The setting is saved on the CIC. You can install v1.1.5 over v1.1.3 or v1.1.4 using both items from the new ZIP.
+- **E61 525d, M57 ([#9](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/issues/9))**. Keep the default `pid_map.ini`. A matching DDE606 selects the new readings automatically. Active custom rules take priority. On B1107 Build 11, check the main Sport Data page. The factory clock and split pane stay unchanged. If a reading is missing, insert the same installer again after using the new version and check the newest `SDATA_EXPORT/sdata.log` and `probe_hits.txt`. Remove vehicle identifiers before sharing logs.
 - **CarPlay**: Fully compatible — when CarPlay is active, this plugin politely steps aside from the top bar.
 
 ---

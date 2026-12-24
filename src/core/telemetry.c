@@ -123,6 +123,35 @@ static void decode_bmw_gear(uint8_t code, char out[8])
     }
 }
 
+/* DDE606, D60M57/D62M57 measurement definitions. Signed rounding uses
+ * millionths for temperatures. No floating point or 64-bit divide on SH-4. */
+static int decode_dde606_word(const sdata_pid_rule_t *rule, uint32_t raw, int32_t *out)
+{
+    int32_t micro;
+    if (raw == 0xffffu) return 0;
+    switch (rule->channel) {
+    case SDATA_CH_WT:
+    case SDATA_CH_OIL:
+        if (rule->channel == SDATA_CH_WT && rule->req[3] == 0x05u) {
+            if (raw >= 0xffu) return 0;
+            micro = (int32_t)raw * 1000244 - 41083355;  /* CTSCD_tClntLin */
+        } else {
+            micro = (int32_t)raw * 16787 - 50138440;    /* ITKUM / ITOEL */
+        }
+        *out = sdata_sdiv32(micro + (micro < 0 ? -500000 : 500000), 1000000);
+        return 1;
+    case SDATA_CH_RPM:
+        /* 0.125002 rpm per count, reduced by two to fit uint32_t. */
+        *out = (int32_t)sdata_udiv32(raw * 62501u + 250000u, 500000u);
+        return 1;
+    case SDATA_CH_SPD:
+        *out = (int32_t)sdata_udiv32(raw * 3815u + 500000u, 1000000u);
+        return 1;
+    default:
+        return 0;
+    }
+}
+
 int sdata_pid_decode_and_apply(const sdata_pid_rule_t *rule,
                                const uint8_t *rsp, size_t len,
                                sdata_telemetry_t *t, uint32_t now_ms)
@@ -140,6 +169,9 @@ int sdata_pid_decode_and_apply(const sdata_pid_rule_t *rule,
     /* 若请求为 0x21 <lid>（KWP ReadDataByLocalIdentifier），要求正响应回显相同 LID */
     if (rule->req[0] == 0x21u && rule->req_len >= 2u) {
         if (len < 2u || rsp[1] != rule->req[1]) return 0;
+    }
+    if (rule->req[0] == 0x2cu && rule->req_len >= 2u && rule->req[1] == 0x10u) {
+        if (len < 2u || rsp[1] != 0x10u) return 0;
     }
     /* 响应长度范围校验，防止异构车型将未知大块随机字节误锁为温度/转速 */
     if (rule->min_rsp_len > 0u && len < (size_t)rule->min_rsp_len) return 0;
@@ -167,7 +199,14 @@ int sdata_pid_decode_and_apply(const sdata_pid_rule_t *rule,
     switch (rule->enc) {
     case SDATA_ENC_U8:
         raw = rsp[rule->offset];
+        /* #9. The M57 also answers 224000. Its FF padding used to pass
+         * the gasoline conversion as 143 C and lock out other rules. */
+        if (raw == 0xffu && rule->ecu == SDATA_ECU_DME &&
+            (rule->channel == SDATA_CH_WT || rule->channel == SDATA_CH_OIL) &&
+            rule->req_len == 3u && rule->req[0] == 0x22u &&
+            rule->req[1] == 0x40u && rule->req[2] == 0u) return 0;
         break;
+    case SDATA_ENC_DDE606_BE:
     case SDATA_ENC_U16_BE:
         if (rule->offset + 1u >= len) return 0;
         raw = ((uint32_t)rsp[rule->offset] << 8) | (uint32_t)rsp[rule->offset + 1u];
@@ -188,7 +227,9 @@ int sdata_pid_decode_and_apply(const sdata_pid_rule_t *rule,
 
     /* 限制 |scale_num| <= 32767，确保最大 u16(65535)/s16(-32768) * scale_num 永不触发 int32 溢出 UB */
     if (rule->scale_num < -32767 || rule->scale_num > 32767) return 0;
-    {
+    if (rule->enc == SDATA_ENC_DDE606_BE) {
+        if (!decode_dde606_word(rule, raw, &val)) return 0;
+    } else {
         int32_t den = (rule->scale_den == 0) ? 1 : rule->scale_den;
         int32_t prod = is_signed ? (raw_s * rule->scale_num) : ((int32_t)raw * rule->scale_num);
         val = sdata_sdiv32(prod, den) + rule->offset_val;
@@ -358,6 +399,14 @@ uint8_t sdata_extract_f150_dme_info(const uint8_t *rsp, size_t len,
     return vendor;
 }
 
+int sdata_is_dde606_m57(const uint8_t *rsp, size_t len)
+{
+    /* Identification fields only, independent of VIN, chassis coding or CIC build. */
+    return len == 60u && sdata_extract_1a80_vendor(rsp, len) == SDATA_DME_VENDOR_BOSCH &&
+           rsp[4] == 0x07u && rsp[5] == 0x81u && rsp[6] == 0x11u && rsp[7] == 0x51u &&
+           rsp[33] == 0x04u && rsp[34] == 0x71u && rsp[35] == 0x84u && rsp[36] == 0x90u;
+}
+
 int sdata_decode_f_series_4000(const uint8_t *rsp, size_t len, uint8_t f150_prof,
                                int *out_wt_valid, int32_t *out_wt_c,
                                int *out_rpm_valid, int32_t *out_rpm)
@@ -380,7 +429,7 @@ int sdata_decode_f_series_4000(const uint8_t *rsp, size_t len, uint8_t f150_prof
         rpm_v = (int32_t)(((uint32_t)rsp[10] << 8) | (uint32_t)rsp[11]);
         if (rpm_v >= 0 && rpm_v <= 9000) rpm_ok = 1;
         wt_c = sdata_sdiv32((int32_t)rsp[19] * 3, 4) - 48;
-        if (wt_c >= -40 && wt_c <= 150) wt_ok = 1;
+        if (rsp[19] != 0xffu && wt_c >= -40 && wt_c <= 150) wt_ok = 1;
     } else if (f150_prof == SDATA_F150_PROF_BOSCH_GAS) {
         uint32_t raw_rpm;
         if (len < 31u) return 0;
@@ -388,7 +437,7 @@ int sdata_decode_f_series_4000(const uint8_t *rsp, size_t len, uint8_t f150_prof
         rpm_v = sdata_sdiv32((int32_t)raw_rpm, 4);
         if (rpm_v >= 0 && rpm_v <= 9000) rpm_ok = 1;
         wt_c = sdata_sdiv32((int32_t)rsp[22] * 3, 4) - 48;
-        if (wt_c >= -40 && wt_c <= 150) wt_ok = 1;
+        if (rsp[22] != 0xffu && wt_c >= -40 && wt_c <= 150) wt_ok = 1;
     } else {
         return 0;
     }
@@ -505,6 +554,8 @@ static void add_u21_rule(sdata_pid_map_t *map, uint8_t ch, uint8_t ecu,
     r->max_valid = vmax;
 }
 
+static void add_voltage_and_fuel(sdata_pid_map_t *map);
+
 void sdata_pid_map_load_universal_autoprobe(sdata_pid_map_t *map)
 {
     if (!map) return;
@@ -544,6 +595,13 @@ void sdata_pid_map_load_universal_autoprobe(sdata_pid_map_t *map)
     add_u22_vendor_rule(map, SDATA_CH_RPM, SDATA_ECU_DME, SDATA_DME_VENDOR_BOSCH,   0x58u, 0x19u,  3u, SDATA_ENC_S16_BE, 5u,  5u,  1, 2, 0, 0, 9000);
     add_u22_vendor_rule(map, SDATA_CH_RPM, SDATA_ECU_DME, SDATA_DME_VENDOR_BOSCH,   0x58u, 0x0cu,  3u, SDATA_ENC_U8,     4u,  4u, 40, 1, 0, 0, 9000);
 
+    add_voltage_and_fuel(map);
+    /* SPD 实时车速 (km/h, 0..320) — SAE 标准 UDS 22 F4 0D (1B, 精确 4B 响应)，追加在末尾保索引兼容 */
+    add_u22_vendor_rule(map, SDATA_CH_SPD, SDATA_ECU_DME, SDATA_DME_VENDOR_ANY, 0xf4u, 0x0du, 3u, SDATA_ENC_U8, 4u, 4u, 1, 1, 0, 0, 320);
+}
+
+static void add_voltage_and_fuel(sdata_pid_map_t *map)
+{
     /*
      * VOLT 系统电压 (0.1V 定点, 90..165 => 9.0..16.5V)：
      *   - 先试 DME 标准 UDS 22 F4 42 (mV, 5B, F 系 / MEVD172 优先)；
@@ -561,9 +619,48 @@ void sdata_pid_map_load_universal_autoprobe(sdata_pid_map_t *map)
     add_u21_rule(map, SDATA_CH_FUEL, SDATA_ECU_KOMBI, 0x0au,      8u, SDATA_ENC_U16_BE,10u,  0u, 10, 128,   0,   0, 1000);
     add_u22_rule(map, SDATA_CH_FUEL, SDATA_ECU_KOMBI, 0xd1u, 0x0du,3u, SDATA_ENC_U16_BE,5u,  6u,  1,  10,   0,   0, 1000);
     add_u22_rule(map, SDATA_CH_FUEL, SDATA_ECU_KOMBI, 0x20u, 0x10u,3u, SDATA_ENC_U16_BE,5u,  6u,  1,   1,   0,   0, 1000);
+}
 
-    /* SPD 实时车速 (km/h, 0..320) — SAE 标准 UDS 22 F4 0D (1B, 精确 4B 响应)，追加在末尾保索引兼容 */
-    add_u22_vendor_rule(map, SDATA_CH_SPD, SDATA_ECU_DME, SDATA_DME_VENDOR_ANY, 0xf4u, 0x0du, 3u, SDATA_ENC_U8, 4u, 4u, 1, 1, 0, 0, 320);
+/* 2C 10 returns a big-endian word per requested value after 6C 10.
+ * Each measurement ID here fits in the low byte. Reject other frame sizes. */
+static void add_dde606(sdata_pid_map_t *map, uint8_t ch, uint8_t first,
+                       uint8_t second, uint8_t off, int32_t low, int32_t high)
+{
+    sdata_pid_rule_t *r;
+    if (map->count >= SDATA_PID_MAX_RULES) return;
+    r = &map->rules[map->count++];
+    r->enabled = 1;
+    r->unverified_candidate = 1;
+    r->channel = ch;
+    r->ecu = SDATA_ECU_DME;
+    r->dme_vendor = SDATA_DME_VENDOR_BOSCH;
+    r->req_len = second ? 6u : 4u;
+    r->req[0] = 0x2cu;
+    r->req[1] = 0x10u;
+    r->req[3] = first;
+    r->req[5] = second;
+    r->offset = off;
+    r->enc = SDATA_ENC_DDE606_BE;
+    r->min_rsp_len = r->max_rsp_len = r->req_len;
+    r->min_valid = low;
+    r->max_valid = high;
+}
+
+void sdata_pid_map_load_dde606(sdata_pid_map_t *map)
+{
+    if (!map) return;
+    memset(map, 0, sizeof(*map));
+    sdata_str_copy(map->source_note, sizeof(map->source_note), "M57_DDE606_2C10");
+    /* Share one RPM + coolant frame via the per-round cache. Each channel
+     * can fall back independently if the controller rejects the pair. */
+    add_dde606(map, SDATA_CH_WT,  0x9eu, 0x95u, 4u, -40, 150);
+    add_dde606(map, SDATA_CH_RPM, 0x9eu, 0x95u, 2u,   0, 6500);
+    add_dde606(map, SDATA_CH_WT,  0x95u, 0u,    2u, -40, 150);
+    add_dde606(map, SDATA_CH_WT,  0x05u, 0u,    2u, -40, 150);
+    add_dde606(map, SDATA_CH_RPM, 0x9eu, 0u,    2u,   0, 6500);
+    add_dde606(map, SDATA_CH_OIL, 0xc1u, 0u,    2u, -40, 180);
+    add_dde606(map, SDATA_CH_SPD, 0xe5u, 0u,    2u,   0, 250);
+    add_voltage_and_fuel(map);
 }
 
 void sdata_pid_map_load_e92_autoprobe(sdata_pid_map_t *map)

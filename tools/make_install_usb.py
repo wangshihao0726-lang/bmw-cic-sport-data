@@ -34,7 +34,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 from encdec_sh import transform  # noqa: E402
 
 INSTALL_COPIE = r"""#!/bin/ksh
-# BMW CIC Sport Data - USB installer SD114
+# BMW CIC Sport Data - USB installer SD115
 PATH=/bin:/usr/bin:/sbin:/usr/sbin:/opt/bin:/mnt/EFS_RO/bin:/mnt/EFS_RO/usr/bin:/mnt/EFS_RO/sbin:/mnt/EFS_RO/usr/sbin:/mnt/EFS_RO/opt/bin:/proc/boot
 export PATH
 umask 022
@@ -47,10 +47,10 @@ for attempt in 1 2 3; do
     [ -f "$d/SDATA/install.sh" ] || continue
     tag=""
     { read -r first; read -r tag; } < "$d/SDATA/install.sh" 2>/dev/null
-    [ "$tag" = "# SD114" ] || continue
+    [ "$tag" = "# SD115" ] || continue
     if [ -n "$USB" ]; then
       for dup in "$USB" "$d"; do
-        echo "SD114 START FAIL_MULTIPLE_USB" >> "$dup/SD114.TXT"
+        echo "SD115 START FAIL_MULTIPLE_USB" >> "$dup/SD115.TXT"
       done
       sync 2>/dev/null
       exit 1
@@ -62,16 +62,16 @@ for attempt in 1 2 3; do
 done
 if [ -z "$USB" ]; then
   if [ -n "$candidate" ] && [ "$candidate" != multiple ]; then
-    echo "SD114 START FAIL_LAYOUT" >> "$candidate/SD114.TXT"
+    echo "SD115 START FAIL_LAYOUT" >> "$candidate/SD115.TXT"
     sync 2>/dev/null
   fi
   exit 1
 fi
-TRACE="$USB/SD114.TXT"
-echo "SD114 START attempt=$attempt" >> "$TRACE" || exit 1
+TRACE="$USB/SD115.TXT"
+echo "SD115 START attempt=$attempt" >> "$TRACE" || exit 1
 date >> "$TRACE" 2>/dev/null || true
 LOG="$USB/SDATA_INSTALL.log"
-if ! echo SD114_RUNNING > "$USB/DONE" || ! echo SD114 > "$LOG"; then
+if ! echo SD115_RUNNING > "$USB/DONE" || ! echo SD115 > "$LOG"; then
   echo FAIL_USB_WRITE >> "$TRACE"
   sync 2>/dev/null
   exit 1
@@ -110,7 +110,7 @@ exit 0
 """
 
 INSTALL_SH = r"""#!/bin/ksh
-# SD114
+# SD115
 PATH=/bin:/usr/bin:/sbin:/usr/sbin:/opt/bin:/mnt/EFS_RO/bin:/mnt/EFS_RO/usr/bin:/mnt/EFS_RO/sbin:/mnt/EFS_RO/usr/sbin:/mnt/EFS_RO/opt/bin:/proc/boot
 export PATH
 umask 022
@@ -277,10 +277,10 @@ inst_file() {
 
 progress() {
   echo "$1"
-  echo "$1" >> "$USB/SD114.TXT"
+  echo "$1" >> "$USB/SD115.TXT"
 }
 
-progress "=== BMW CIC Sport Data v1.1.4-RightFocus-Test1 USB Installer SD114 ==="
+progress "=== BMW CIC Sport Data v1.1.5 USB Installer SD115 ==="
 date 2>/dev/null || true
 uname -a 2>/dev/null || true
 echo "USB=$USB"
@@ -786,36 +786,38 @@ else
 fi
 """
 
-README_INSTALL = """BMW CIC Sport Data v1.1.4-RightFocus-Test1 / 右推修复测试包
-=========================================================
+README_INSTALL = """BMW CIC Sport Data v1.1.5
+==========================
 
-本包仅供停车实测，可直接覆盖 v1.1.4。原车「分屏显示内容」里选「旅程电脑」。
-保持原车分屏开启，先在 Sport Data 中关闭右侧显示，再开启，再关闭。
-每一步都从 Sport Data 和原车主菜单右推、左推，并试一次打开菜单再退出。
-预期能直接返回刚才的页面，开启时回到左侧约一秒内显示五项数据。标题保持原车名称。
-若仍卡住，用之前可用的快捷键退出。保留日志，覆盖安装原 v1.1.4 正式包即可回退。
-Local test build. Use the stock Trip computer item. Verify right and left navigation before
-enabling the overlay, while enabled and after disabling it. Return to the original page each time.
-Reinstall the original v1.1.4 package to roll back.
+在受支持的车机上，右侧分屏的标题和菜单都保留原车名称「旅程电脑」。
+E61 525d（#9）使用默认设置即可自动匹配相应的 M57 DDE606 硬件。
+此车的 B1107 Build 11 请在「车辆信息 -> Sport Data」主页查看。新读数待实车核对。
+请保留默认 pid_map.ini。自行启用的标定优先。无法取得有效读数时显示 --。
+
+On supported CIC units, choose Trip computer in the stock splitscreen menu.
+For the E61 525d in #9, leave pid_map.ini at its default. The matching M57 DDE606
+uses the built-in profile. A custom active map takes priority. On B1107 Build 11,
+check Vehicle Information -> Sport Data. New readings still need in-car confirmation.
+Missing readings show --. If needed, export sdata.log and probe_hits.txt after the update.
 
 将同一包的 copie_scr.sh 和整个 SDATA 文件夹直接复制到空白 FAT32 U 盘根目录。
 停好车并等 CIC 完全启动，再插入手套箱 USB 口。保持供电，等写入和重启完成再拔盘。
-装过 v1.1.3 或分屏修复测试版可以直接覆盖。v1.1.4 会在 U 盘根目录的 SD114.TXT 追加每次运行记录。
-请从最后一段 SD114 START 看起。
+装过 v1.1.3、v1.1.4 或分屏修复测试版可以直接覆盖。v1.1.5 会在 U 盘根目录的 SD115.TXT 追加每次运行记录。
+请从最后一段 SD115 START 看起。
   INSTALLED_REBOOTING    文件已更新，准备重启。重启后检查分屏。
   UP_TO_DATE_NO_REBOOT   本次检查文件一致，无需重启。上一段可能记录了刚完成的更新。
   NO_REBOOT_FLAG         检测到 SDATA/noreboot.off，已按设置跳过重启。
   FAIL_LAYOUT            同盘缺少匹配的 SDATA/install.sh，请重新完整解压。
-  FAIL_MULTIPLE_USB      同时发现多个 v1.1.4 安装盘，请只接一个。
+  FAIL_MULTIPLE_USB      同时发现多个 v1.1.5 安装盘，请只接一个。
   FAIL_USB_WRITE         请检查 U 盘是否可写及剩余空间。
   FAIL_MISSING_*         文件缺失或为空，请重新完整解压。
   FAIL_HELPER            校验程序复制或自检失败，已停止更新。
-  其他 FAIL 或 WARN       保留 SD114.TXT、SDATA_INSTALL.log 和 DONE 排查。
+  其他 FAIL 或 WARN       保留 SD115.TXT、SDATA_INSTALL.log 和 DONE 排查。
 没有新记录时，检查根目录、U 盘格式、可写性和手套箱 USB 口。
 
-Check the last SD114 START block in SD114.TXT. INSTALLED_REBOOTING means an update was
+Check the last SD115 START block in SD115.TXT. INSTALLED_REBOOTING means an update was
 applied. UP_TO_DATE_NO_REBOOT means the files already matched on this pass. Check earlier
-blocks after a restart. For a failure, keep SD114.TXT, SDATA_INSTALL.log and DONE if present.
+blocks after a restart. For a failure, keep SD115.TXT, SDATA_INSTALL.log and DONE if present.
 If no new record appears, check the USB root, format, write access and glovebox port.
 
 [English]
@@ -824,18 +826,18 @@ If no new record appears, check the USB root, format, write access and glovebox 
 - Prerequisite: CIC coding must have REMOTE_HMI = aktiv (same as bmw-cic-mmi CarPlay).
 - Universal across CIC firmware versions (C08..C1A):
   * The installer selects MOST ID 17 on B0909-500-0920E Build 84 and ID 0 on other or unknown builds.
-    Copy both manifests. The installer chooses one on each run, even over an existing v1.1.3 install.
+    Copy both manifests. The installer chooses one on each run, including upgrades.
   * Status-bar clock slot & Splitscreen auto-match hmi_profile.ini (built-in: B0909/CIC.C0D, B1009/K10234C, B1203 Build 72 & Build 105).
     Unknown firmware keeps the stock clock and split pane.
-  * v1.1.4 shows live oil temperature, RPM and speed without peak values. Coolant status including Ready remains.
-    You can install over v1.1.3 or the split-screen test build. Use the complete package. Keep power stable throughout the update.
+  * v1.1.5 shows live oil temperature, RPM and speed without peak values. Coolant status including Ready remains.
+    You can install over v1.1.3, v1.1.4 or the split-screen test build. Use the complete package. Keep power stable throughout the update.
     To use another diagnostic app, set Sport Data -> Background polling -> Off and leave the page.
     On (default) leaves short gaps between background batches. With both displays off, polling stops on exit.
     Your preference survives a reboot. Tested in simulation, pending F10 535d verification.
   * This build keeps iDrive in control of the right pane. OFF restores the visible trip display.
     ON resumes an already selected trip pane without opening the chooser. If another view is
     selected, move right and choose Splitscreen content -> Trip computer, then move left.
-    This test build leaves the stock title and picker untouched. In-car verification is pending.
+    iDrive manages focus. The stock title and menu entry both stay as Trip computer.
     The overlay requires one of the four built-in layouts. Other builds retain the stock split pane.
   * To prepare a status-bar profile for another firmware, dump HmiMain using the
     read-only dumper USB and run tools/gen_hmi_profile.py -> place hmi_profile.ini in SDATA/.
@@ -864,18 +866,18 @@ Install steps:
 - 前置条件：CIC 编码需为 REMOTE_HMI = aktiv（与 bmw-cic-mmi CarPlay 相同）。
 - 全系 CIC 通用（C08~C1A）：
   * 安装时自动匹配 MOST 连接器。B0909-500-0920E Build 84 用 17，其他版本及识别不到的版本用 0。
-    两份 manifest 都要复制到 U 盘。即使车上已装 v1.1.3，覆盖安装时也会重新匹配。
+    两份 manifest 都要复制到 U 盘。覆盖安装时也会重新匹配。
   * 顶部时间旁框与右侧分屏通过 11 符号指纹动态匹配 hmi_profile.ini（内置实车已验 B0909/CIC.C0D、B1009/K10234C、B1203 Build 72 与 Build 105）。
     无法匹配固件时保留原车顶栏和分屏。
-  * v1.1.4 继续只显示实时油温、转速、车速，保留水温旁的就绪等状态提示。
-    可直接覆盖 v1.1.3 或分屏修复测试版。请使用完整安装包，更新期间保持供电稳定。
+  * v1.1.5 继续只显示实时油温、转速、车速，保留水温旁的就绪等状态提示。
+    可直接覆盖 v1.1.3、v1.1.4 或分屏修复测试版。请使用完整安装包，更新期间保持供电稳定。
     使用其他诊断应用前，把 Sport Data -> 后台数据采集切到关闭，再退出页面。
     默认开启时，后台分批采集，批次之间会短暂断开。两个显示都关闭时退出页面会停止采集。
     重启后保留设置。已完成模拟测试，F10 535d 实车待验证。
   * 关闭右侧分屏时恢复原车旅程电脑。重新开启时保留原车焦点，取消自动弹出菜单。
     若右侧已选旅程电脑，开启后直接显示 Sport Data，无需重选。若右侧是地图等其他内容，
     右推旋钮，在「分屏显示内容」里选择「旅程电脑」，然后左推返回。
-    测试版保留原车标题和菜单名称。右推卡死问题仍需实车验证。
+    由 iDrive 管理焦点。标题和菜单名称均保留「旅程电脑」。
     仅支持四种内置分屏布局，其他固件保留原厂分屏。
   * 如需在其他固件适配顶栏，用只读提取盘导出 HmiMain（或 fs0.img）并运行 tools/gen_hmi_profile.py，
     将生成的 hmi_profile.ini 放入 SDATA/ 目录即可。
