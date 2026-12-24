@@ -352,6 +352,7 @@ class TestLiveKshInstallerAndDumper(unittest.TestCase):
             hdd.mkdir(parents=True)
             custom_pid = "# user custom\nWT=12,224000,19,u8,3,4,-48,-40,150,verified\n"
             (hdd / "pid_map.ini").write_text(custom_pid, encoding="utf-8")
+            (hdd / "poll_bg.cfg").write_bytes(b"0\n")
             (hdd / "hmi_profile.ini").write_text("[profile:OLD]\nname=OLD\n", encoding="utf-8")
             (sb / "usb/SDATA/hmi_profile.ini").write_text("[profile:NEW]\nname=NEW\n", encoding="utf-8")
 
@@ -367,6 +368,8 @@ class TestLiveKshInstallerAndDumper(unittest.TestCase):
             r = self._run_sandboxed(_sandbox_install_script(inst_mod.INSTALL_SH, sb), sb, extra_path=path_no_grep)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertEqual((hdd / "pid_map.ini").read_text(encoding="utf-8"), custom_pid)
+            self.assertEqual((hdd / "poll_bg.cfg").read_bytes(), b"0\n")
+            self.assertEqual((sb / "usb/SDATA_EXPORT/poll_bg.cfg").read_bytes(), b"0\n")
             self.assertEqual((hdd / "hmi_profile.ini").read_text(encoding="utf-8"), "[profile:NEW]\nname=NEW\n")
             self.assertEqual((sb / "usb/SDATA_EXPORT/hmi_profile.ini").read_text(encoding="utf-8"),
                              "[profile:OLD]\nname=OLD\n")
@@ -430,7 +433,9 @@ class TestLiveKshInstallerAndDumper(unittest.TestCase):
             # Now test UNINSTALL_SH with first remount_ro failing too
             mount_log.unlink()
             (sb / "ro_fail_cnt").write_text("4", encoding="utf-8")
+            (sb / "mnt/hbdebug/sdata/poll_bg.cfg").write_bytes(b"1\n")
             r_un = self._run_sandboxed(_sandbox_install_script(inst_mod.UNINSTALL_SH, sb), sb)
+            self.assertEqual((sb / "usb/SDATA_EXPORT/poll_bg.cfg").read_bytes(), b"1\n")
             self.assertEqual(r_un.returncode, 0, r_un.stdout + r_un.stderr)
             self.assertEqual((sb / "usb/DONE").read_text(encoding="utf-8").strip(), "OK")
             self.assertFalse((plug / "SDP").exists())

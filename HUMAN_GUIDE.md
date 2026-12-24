@@ -114,6 +114,10 @@ All 5 live numbers are ready to go!
 - **Right Splitscreen**: Turn it ON, then select **Splitscreen content → Sport Data** (dynamic title) on the right side of the screen so you can watch temperatures while navigating.
   - **v1.1.1, pending in-car testing.** Switching from OFF to ON requests the stock content chooser once. Select **Sport Data**. Moving focus right temporarily returns control to iDrive. Switching OFF restores the trip display without closing the CIC pane. This build requires one of the four built-in splitscreen layouts.
 - **Language / 界面语言 / 介面語言**: One-click cycle between **简体中文**, **English**, and **繁體中文** (saved automatically).
+- **Background polling** appears below **Language**. Scroll down to find it.
+  - **Off** keeps diagnostics idle until you open Sport Data. Leave the page before opening CIC Live Monitor, BMW Diagnostics or another diagnostic app. The top bar and split pane stop showing Sport Data outside the page. Your display choices are saved.
+  - **On** (default) keeps data available for either display. The app briefly releases the connection between batches, so updates can pause. Other apps may still encounter contention. With both displays disabled, Sport Data disconnects on exit in either mode.
+  - The setting is saved on the CIC. You can install v1.1.2 over v1.1.1 using the complete installer ZIP.
 - **CarPlay**: Fully compatible — when CarPlay is active, this plugin politely steps aside from the top bar.
 
 ---

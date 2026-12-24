@@ -7,7 +7,7 @@
  *   - 纯 C 实现 Itanium C++ ABI 绑定实车 libAppFramework.A.so / libCoreFramework.A.so
  *   - v7 彻底移除车速 (vehicle.speed)，仅保留原厂续航 (vehicle.tankrange)
  *   - 注册顶栏二级单选菜单跳转 (574 -> triggerEvent 507 -> page 70)、
- *     6 项单选按钮动作 (575..580)、右侧分屏开关动作 (573) 与语言切换动作 (572)
+ *     6 项单选按钮动作 (575..580)、右侧分屏开关动作 (573)、语言切换 (572) 与后台采集 (581)
  *   - 独立 g_log_mtx / g_ui_mtx（HMI 主线程与后台线程双向互斥且支持同线程安全重入）
  *   - loader_thread 采用可 join 生命周期（取消 detach + 短步长睡眠响应 g_quit），
  *     sd_destroy() 等待 loader_thread 彻底退出后再销毁 g_core 与 PluginApp，杜绝 UAF
@@ -123,6 +123,7 @@ typedef const char *(*fn_ccstr_t)(const bmw_bstr_c_t *self);
 typedef void  (*fn_add_data_upd_t)(void *app, uint32_t id, const bmw_delegate_t *cb);
 typedef void  (*fn_act_data_upd_t)(void *app, uint32_t id, int enable);
 typedef void  (*fn_req_data_val_t)(void *app, uint32_t id);
+typedef int   (*fn_parcel_u8_t)(const void *parcel, uint8_t *out);
 typedef int   (*fn_parcel_u32_t)(const void *parcel, uint32_t *out);
 typedef int   (*fn_parcel_i32_t)(const void *parcel, int32_t *out);
 typedef int   (*fn_parcel_u16_t)(const void *parcel, uint16_t *out);
@@ -161,6 +162,9 @@ static sd_tid_t                     g_loader_tid;
 static volatile int                 g_loader_started = 0;
 static volatile int                 g_quit = 0;
 static volatile int                 g_ui_activated = 0;
+/* UI readiness can also come from a range update. Only state events establish visibility. */
+static uint32_t                     g_visible_page;
+static int                          g_bad_focus_logged;
 static const char *volatile         g_load_err_msg = (const char *)0;
 
 /* 原厂 raDataRequestModel (仅保留 vehicle.tankrange) 缓存 */
@@ -189,6 +193,7 @@ static fn_ccstr_t                   g_ccstr = (fn_ccstr_t)0;
 static fn_add_data_upd_t            g_add_data_upd = (fn_add_data_upd_t)0;
 static fn_act_data_upd_t            g_act_data_upd = (fn_act_data_upd_t)0;
 static fn_req_data_val_t            g_req_data_val = (fn_req_data_val_t)0;
+static fn_parcel_u8_t               g_parcel_u8;
 static fn_parcel_u32_t              g_parcel_u32 = (fn_parcel_u32_t)0;
 static fn_parcel_i32_t              g_parcel_i32 = (fn_parcel_i32_t)0;
 static fn_parcel_u16_t              g_parcel_u16 = (fn_parcel_u16_t)0;
@@ -602,7 +607,7 @@ static int on_data_tankrange(void *obj, const void *parcel)
     return 1;
 }
 
-/* ---------------- 按钮动作回调（9 项） ---------------- */
+/* ---------------- 按钮动作回调（10 项） ---------------- */
 static void dispatch_action(uint32_t act_id)
 {
     const sd_core_ops_t *core;
@@ -617,6 +622,7 @@ static void dispatch_action(uint32_t act_id)
     }
 }
 
+static int on_act_toggle_bg(void *o, const void *p)     { (void)o; (void)p; dispatch_action(SD_ACT_TOGGLE_BG);     return 1; }
 static int on_act_toggle_lang(void *o, const void *p)   { (void)o; (void)p; dispatch_action(SD_ACT_TOGGLE_LANG);   return 1; }
 static int on_act_toggle_split(void *o, const void *p)  { (void)o; (void)p; dispatch_action(SD_ACT_TOGGLE_SPLIT);  return 1; }
 static int on_act_open_top(void *o, const void *p)     { (void)o; (void)p; dispatch_action(SD_ACT_OPEN_TOP_MENU); return 1; }
@@ -642,6 +648,22 @@ static int vt_start(void *self)
     return rc;
 }
 
+/* Serialize loader replay and actual page changes. The UI lock is reentrant
+ * because on_page_focus can publish models back into this shim. */
+static void publish_visibility(void)
+{
+    int locked;
+    ui_lock(&locked);
+    if (!g_quit && g_ui_activated) {
+        if (g_core && g_core->on_page_focus) {
+            g_core->on_page_focus(g_visible_page != 0u);
+        } else {
+            push_load_error_if_needed();
+        }
+    }
+    ui_unlock(locked);
+}
+
 static int vt_activate(void *self)
 {
     int rc = 0;
@@ -654,15 +676,9 @@ static int vt_activate(void *self)
     sdata_append_i32(buf, sizeof(buf), rc);
     shim_trace(buf);
     if (rc != 0) {
-        const sd_core_ops_t *core;
         g_ui_activated = 1;
         arm_rhmi_data_updates(self);
-        core = g_core;
-        if (core && core->on_page_focus) {
-            core->on_page_focus(1);
-        } else {
-            push_load_error_if_needed();
-        }
+        publish_visibility();
     }
     return rc;
 }
@@ -703,19 +719,61 @@ static void vt_on_init(void *self)
 }
 
 /* ---------------- 页面焦点回调 ---------------- */
-static int on_page_focus(void *obj, const void *parcel)
+/* RHMI state event 1 carries one boolean. Reject unrecognized payloads so
+ * a missing or malformed focus notification cannot start background reads. */
+static int page_focus_value(const void *parcel)
 {
-    const sd_core_ops_t *core;
-    (void)obj; (void)parcel;
+    uint32_t size, left;
+    uint8_t value = 0;
+    int ok;
+    if (!parcel || !g_parcel_u8 || (!g_parcel_avail && !g_parcel_size)) return -1;
+    size = g_parcel_size ? g_parcel_size(parcel) : 0u;
+    left = g_parcel_avail ? g_parcel_avail(parcel) : size;
+    if (left != 1u || (g_parcel_size && size < left)) return -1;
+    ok = g_parcel_u8(parcel, &value);
+    if (g_parcel_size) parcel_reset_pos(parcel, size - left);
+    return ok && value <= 1u ? (int)value : -1;
+}
+
+static int on_state_focus(uint32_t page, const void *parcel)
+{
+    int locked, focused = page_focus_value(parcel);
     g_ui_activated = 1;
     arm_rhmi_data_updates(g_app);
-    shim_trace("CB page_focus");
-    core = g_core;
-    if (core && core->on_page_focus) {
-        core->on_page_focus(1);
-    } else {
-        push_load_error_if_needed();
+    ui_lock(&locked);
+    if (focused == 1) {
+        g_visible_page = page;
+    } else if (g_visible_page == page) {
+        g_visible_page = 0u;
     }
+    if (focused < 0 && !g_bad_focus_logged) {
+        g_bad_focus_logged = 1;
+        shim_trace("Unknown RHMI state focus payload");
+    }
+    publish_visibility();
+    ui_unlock(locked);
+    return 1;
+}
+
+static int on_main_focus(void *obj, const void *parcel)
+{
+    (void)obj;
+    return on_state_focus(SD_PAGE_MAIN, parcel);
+}
+
+static int on_top_focus(void *obj, const void *parcel)
+{
+    (void)obj;
+    return on_state_focus(SD_PAGE_TOP_MENU, parcel);
+}
+
+static int on_component_focus(void *obj, const void *parcel)
+{
+    (void)obj; (void)parcel;
+    /* Moving between controls never implies leaving the page. */
+    g_ui_activated = 1;
+    arm_rhmi_data_updates(g_app);
+    push_load_error_if_needed();
     return 1;
 }
 
@@ -757,6 +815,8 @@ static void resolve_dynamic_helpers(void *self)
     g_add_data_upd  = (fn_add_data_upd_t)dlsym(self, "_ZN3bmw9PluginApp20addDataUpdateHandlerEjRKNS_8DelegateIbRKNS_6ParcelEvvvEE");
     g_act_data_upd  = (fn_act_data_upd_t)dlsym(self, "_ZN3bmw9PluginApp18activateDataUpdateEjb");
     g_req_data_val  = (fn_req_data_val_t)dlsym(self, "_ZN3bmw9PluginApp16requestDataValueEj");
+    g_parcel_u8     = (fn_parcel_u8_t)dlsym(self, "_ZNK3bmw6Parcel9readUInt8ERh");
+    if (!g_parcel_u8) g_parcel_u8 = (fn_parcel_u8_t)dlsym(self, "_ZNK3bmw6Parcel8readBoolERb");
     g_parcel_u32    = (fn_parcel_u32_t)dlsym(self, "_ZNK3bmw6Parcel10readUInt32ERj");
     g_parcel_i32    = (fn_parcel_i32_t)dlsym(self, "_ZNK3bmw6Parcel9readInt32ERi");
     g_parcel_u16    = (fn_parcel_u16_t)dlsym(self, "_ZNK3bmw6Parcel10readUInt16ERt");
@@ -832,9 +892,7 @@ static void *loader_thread(void *arg)
                         if (!g_quit) {
                             push_rhmi_cached_to_core_ops(ops);
                         }
-                        if (!g_quit && g_ui_activated && ops->on_page_focus) {
-                            ops->on_page_focus(1);
-                        }
+                        publish_visibility();
                         return (void *)0;
                     }
                     if (ops && ops->destroy) {
@@ -943,6 +1001,8 @@ static void *sd_create(void *dispatcher, const char *name,
 
     g_quit = 0;
     g_ui_activated = 0;
+    g_visible_page = 0u;
+    g_bad_focus_logged = 0;
     g_load_err_msg = (const char *)0;
     g_data_sub_armed = 0;
     g_has_rhmi_range = 0;
@@ -990,12 +1050,13 @@ static void *sd_create(void *dispatcher, const char *name,
     g_host_ops.trigger_event = &shim_trigger_event;
 
     /* 主页面、二级菜单及首个可聚焦按钮 (id=65) 焦点回调 */
-    add_sub_handler(app, SD_PAGE_MAIN,     1u, &on_page_focus);
-    add_sub_handler(app, SD_PAGE_TOP_MENU, 1u, &on_page_focus);
-    add_sub_handler(app, 60u,              1u, &on_page_focus);
-    add_sub_handler(app, 65u,              1u, &on_page_focus);
+    add_sub_handler(app, SD_PAGE_MAIN,     1u, &on_main_focus);
+    add_sub_handler(app, SD_PAGE_TOP_MENU, 1u, &on_top_focus);
+    add_sub_handler(app, 60u,              1u, &on_component_focus);
+    add_sub_handler(app, 65u,              1u, &on_component_focus);
 
     /* 主页面与二级菜单按钮动作回调 */
+    add_action_handler(app, SD_ACT_TOGGLE_BG,     &on_act_toggle_bg);
     add_action_handler(app, SD_ACT_TOGGLE_LANG,   &on_act_toggle_lang);
     add_action_handler(app, SD_ACT_TOGGLE_SPLIT,  &on_act_toggle_split);
     add_action_handler(app, SD_ACT_OPEN_TOP_MENU, &on_act_open_top);

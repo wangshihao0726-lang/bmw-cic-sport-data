@@ -281,7 +281,7 @@ ls -la /mnt/hbdebug 2>/dev/null || true
 # 1. Backup existing logs/configs back to USB before upgrading
 if [ -d "$HDD_DIR" ]; then
   [ -d "$EXPORT_DIR" ] || mkdir "$EXPORT_DIR" 2>/dev/null || true
-  for f in probe_hits.txt sdata.log shim.log native_try.lock top_bar.cfg split_bar.cfg top_temp.cfg lang.cfg pid_map.ini hmi_profile.ini did_scan.done; do
+  for f in probe_hits.txt sdata.log shim.log native_try.lock top_bar.cfg split_bar.cfg poll_bg.cfg top_temp.cfg lang.cfg pid_map.ini hmi_profile.ini did_scan.done; do
     if [ -f "$HDD_DIR/$f" ]; then
       cp "$HDD_DIR/$f" "$EXPORT_DIR/$f" 2>/dev/null || true
       echo "EXPORTED: $f"
@@ -620,7 +620,7 @@ fi
 # 1. Backup logs & configs to USB before removing
 if [ -d "$HDD_DIR" ]; then
   [ -d "$EXPORT_DIR" ] || mkdir "$EXPORT_DIR" 2>/dev/null || true
-  for f in probe_hits.txt sdata.log shim.log top_bar.cfg split_bar.cfg top_temp.cfg lang.cfg pid_map.ini hmi_profile.ini; do
+  for f in probe_hits.txt sdata.log shim.log top_bar.cfg split_bar.cfg poll_bg.cfg top_temp.cfg lang.cfg pid_map.ini hmi_profile.ini; do
     if [ -f "$HDD_DIR/$f" ]; then
       cp "$HDD_DIR/$f" "$EXPORT_DIR/$f" 2>/dev/null || true
       echo "EXPORTED: $f"
@@ -724,8 +724,11 @@ README_INSTALL = """BMW CIC Sport Data - Universal Installer / 通用内建安�
   * Main Sport Data page works safely on ALL CIC firmware versions.
   * Status-bar clock slot & Splitscreen auto-match hmi_profile.ini (built-in: B0909/CIC.C0D, B1009/K10234C, B1203 Build 72 & Build 105).
     On unknown firmware, they automatically downgrade safely (zero crash / zero bootloop).
-  * v1.1.1 Hotfix 1 fixes the right pane staying on Trip computer after selecting Sport Data and moving left.
-    Install over the earlier v1.1.1 without uninstalling. In-car verification is pending.
+  * v1.1.2 can be installed over v1.1.1. Use the complete package. Keep power stable throughout the update.
+    To use another diagnostic app, set Sport Data -> Background polling -> Off and leave the page.
+    On (default) leaves short gaps between background batches. With both displays off, polling stops on exit.
+    Your preference survives a reboot. Tested in simulation, pending F10 535d verification.
+  * Includes the v1.1.1 splitscreen fix.
     Right focus yields to iDrive. OFF requests a stock trip redraw. Manual ON requests the chooser.
     The overlay requires one of the four built-in layouts. Other builds retain the stock split pane.
   * To prepare a status-bar profile for another firmware, dump HmiMain using the
@@ -754,8 +757,11 @@ Install steps:
   * 主页面「车辆信息 -> Sport Data」在所有 CIC 固件版本安全通用。
   * 顶部时间旁框与右侧分屏通过 11 符号指纹动态匹配 hmi_profile.ini（内置实车已验 B0909/CIC.C0D、B1009/K10234C、B1203 Build 72 与 Build 105）。
     未知固件自动静默降级关闭顶栏/分屏，保证主页面 100% 零崩溃可用。
-  * v1.1.1 热修 1 修复了选中 Sport Data 并退回左侧后仍显示旅程电脑的问题。
-    已安装原版 v1.1.1 的车主可直接覆盖安装，无需卸载。改动待实车验证。
+  * v1.1.2 可直接覆盖 v1.1.1。请使用完整安装包，更新期间保持供电稳定。
+    使用其他诊断应用前，把 Sport Data -> 后台数据采集切到关闭，再退出页面。
+    默认开启时，后台分批采集，批次之间会短暂断开。两个显示都关闭时退出页面会停止采集。
+    重启后保留设置。已完成模拟测试，F10 535d 实车待验证。
+  * 保留 v1.1.1 分屏修复。
     右推时交还 iDrive 控制，关闭时请求恢复旅程电脑，手动开启时请求打开原厂选择菜单。
     仅支持四种内置分屏布局，其他固件保留原厂分屏。
   * 如需在其他固件适配顶栏，用只读提取盘导出 HmiMain（或 fs0.img）并运行 tools/gen_hmi_profile.py，
@@ -831,8 +837,10 @@ def verify_xml_and_ids():
         raise SystemExit(f"SDPlugin.xml must have hmiState 50 and 70, got {sorted(states.keys())!r}")
     main_labels = states["50"].findall(".//components/label")
     main_buttons = states["50"].findall(".//components/button")
-    if len(main_labels) != 5 or len(main_buttons) != 3:
-        raise SystemExit(f"hmiState 50 must have 5 labels and 3 buttons, got labels={len(main_labels)} buttons={len(main_buttons)}")
+    if len(main_labels) != 5 or len(main_buttons) != 4:
+        raise SystemExit(f"hmiState 50 must have 5 labels and 4 buttons, got labels={len(main_labels)} buttons={len(main_buttons)}")
+    if states["50"].find("./components/button[@id='68'][@action='581'][@model='598']") is None:
+        raise SystemExit("Background polling must use button 68, action 581 and model 598")
     sub_labels = states["70"].findall(".//components/label")
     sub_buttons = states["70"].findall(".//components/button")
     if len(sub_labels) != 1 or len(sub_buttons) != 6:
@@ -858,11 +866,11 @@ def verify_xml_and_ids():
                 raise SystemExit(f"Duplicate XML id={eid!r} between <{seen_ids[eid]}> and <{el.tag}>")
             seen_ids[eid] = el.tag
     ra_actions = {el.attrib.get("id") for el in x_root.findall(".//actions/raAction")}
-    for req_a in ("572", "573", "574", "575", "576", "577", "578", "579", "580"):
+    for req_a in ("572", "573", "574", "575", "576", "577", "578", "579", "580", "581"):
         if req_a not in ra_actions:
             raise SystemExit(f"missing raAction id {req_a} in SDPlugin.xml")
     mdl_ids = {el.attrib["id"] for el in x_root.findall(".//models/raDataModel")}
-    for req_m in ("590", "591", "592", "593", "594", "595", "596", "597", "560", "561", "562", "563", "564", "565", "566"):
+    for req_m in ("590", "591", "592", "593", "594", "595", "596", "597", "598", "560", "561", "562", "563", "564", "565", "566"):
         if req_m not in mdl_ids:
             raise SystemExit(f"missing raDataModel id {req_m} in SDPlugin.xml")
     print(f"PASS: universal XML schema, ASCII-only & global ID uniqueness ({len(seen_ids)} unique IDs) verified.")

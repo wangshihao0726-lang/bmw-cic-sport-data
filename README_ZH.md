@@ -1,6 +1,6 @@
 # BMW CIC Sport Data — E/F 底盘通用（中文说明）
 
-> **[v1.1.1 热修 1](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/releases/tag/v1.1.1)** 修复了选中 Sport Data 并退回左侧后右侧仍显示旅程电脑的问题。已安装原版 v1.1.1 的车主请重新下载并直接覆盖安装，无需卸载。待实车验证。
+> **[v1.1.2](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/releases/tag/v1.1.2)** 需要使用其他诊断应用时，打开 **车辆信息 → Sport Data → 后台数据采集**，切到 **关闭**，再退出 Sport Data。重启后仍保留设置。可直接覆盖 v1.1.1。[问题 #8](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/issues/8) 仍待 F10 535d 实车验证。
 
 > **E/F 底盘通用 · 免费、源代码公开（非商业用途，Anthropic / Claude 除外），严格只读的全系宝马 CIC 原生实时性能数据插件（兼容 E 系与 F 系全系 CIC）。**  
 > 无需外接 OBD 盒子、无需手机投屏、无需常驻 U 盘——直接原生运行于 `HmiMain` 内部，与 `bmw-cic-mmi` CarPlay 零冲突共存。
@@ -25,6 +25,7 @@
 - **5 项高频核心遥测 + 热车状态 / 实时车速 / 行程峰值**：冷却水温（`°C`）、机油温度（`°C`）、引擎转速（`rpm`）、电瓶电压（`V`）、剩余油量（`L`）+ 原厂续航里程（`km`），并附带纯软件热车状态（冷车/热车中/已热车）、E/F 系实时车速（`22 F4 0D` / `CCarSpeed2`）、行程峰值记忆（瞬时超时不清零）与右侧分屏动态标题。
 - **顶栏零闪烁无缝刷新**：实例级克隆 `CGfxLabel` 虚表拦截原厂 `setTime` 清空槽位，支持 6 选 1 单选菜单（关闭 / 水温 / 机油 / 转速 / 电压 / 油量）。
 - **右侧分屏原生集成**：**v1.1.1** 右推时交还 iDrive 控制，关闭时请求刷新旅程电脑，手动重新开启时请求打开原厂选择菜单。以上改动待实车验证。开启后将分屏菜单项（`cmdId=12`）改名为 `Sport Data`，采用左列大号纯数字 + 右列单位标签排版，彻底消除 `...` 截断。
+- **后台数据采集**默认开启，供顶栏和分屏使用。每批采集完成后会短暂释放诊断连接。若两个显示都已关闭，退出 Sport Data 后会停止采集。
 - **中英繁三语一键切换**：主页面内置「界面语言 / Language / 介面語言」按钮，实时在 **简体中文 / English / 繁體中文** 间循环切换并持久化至 `/mnt/hbdebug/sdata/lang.cfg`。
 - **CarPlay / Android Auto 无冲突共存**：采用 3 字母 `Plugins/SDP/` 目录与连接器 `<id>0</id>`（与 `wdijahah/bmw-cic-mmi` 的 `CPL`/`AAP` 在 C0D~C1A 全系一致），XML ID、导出符号与 HMI Hook 完全零交集；CarPlay 后台听歌切回原车时保留顶栏与右侧分屏（诊断日志准确记录 `/dev/shmem/cpl.route`，手动关闭用 `nobar.off`/`nosplit.off`）；安装与卸载绝不触碰 `CPL`/`AAP` 文件。
 

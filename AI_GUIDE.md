@@ -21,14 +21,14 @@ Native, strictly read-only live telemetry plugin for **BMW CIC HIGH** head units
 ```text
 HmiMain (SH-4 QNX 6.3.2)
  ├── /mnt/EFS_RO/Hmi/data/ro/Plugins/SDP/        (NOR Flash, ultra-thin shim; 3-letter dir for C1A)
- │     ├── SDPlugin.so          (14,096 B; hard limit <= 24,576 B; exports ONLY pluginAppInfo)
+ │     ├── SDPlugin.so          (~14.4 KiB; hard limit <= 24,576 B; exports ONLY pluginAppInfo)
  │     ├── SDPlugin.manifest    (connector <id>0</id>, matches CPL/AAP coexistence on C0D..C1A)
  │     └── SDPlugin.xml         (pure ASCII RHMI UI tree)
  └── /mnt/hbdebug/sdata/                         (Internal HDD, core engine & persistent state)
-       ├── libsportdata_core.so (~117 KB; exports ONLY sd_core_bind; dlopen'd by shim)
+       ├── libsportdata_core.so (~120 KiB; exports ONLY sd_core_bind; dlopen'd by shim)
        ├── pid_map.ini          (optional user ECU PID rules; commented => builtin autoprobe)
        ├── hmi_profile.ini      (optional firmware profile for status bar / splitscreen)
-       ├── lang.cfg / top_bar.cfg / split_bar.cfg
+       ├── lang.cfg / top_bar.cfg / split_bar.cfg / poll_bg.cfg
        ├── native_try.lock      (65s boot-guard fuse; delete to reset after GUARD_TRIPPED)
        ├── nobar.off / nosplit.off (optional manual disable flags)
        └── sdata.log / shim.log / probe_hits.txt / snapshot.txt
@@ -80,7 +80,7 @@ HmiMain (SH-4 QNX 6.3.2)
 1. **Zero libgcc helpers**: Never emit non-power-of-two integer `/` or `%` (always use `sdata_udiv32` / `sdata_sdiv32` / `sdata_umod32`). Never emit large struct value assignments that lower to `__movmem*` (use `memcpy`). Forbidden prefixes: `__udivsi3`, `__sdivsi3`, `__umodsi3`, `__modsi3`, `__stack_chk`, `__movmem`, `__ashl`, `__ashr`, `__lshr`.
 2. **Strict libc allowlist**: Never import `fcntl`, `__get_errno_ptr`, `errno`, `ioctl`, `printf`, `snprintf`, `fprintf`, `stdout`, `stderr`, `_Files`.
 3. **ELF layout**: `ELF32`, little-endian, `EM_SH (42)`, SysV `.hash` (**no `.gnu.hash`**), no `.ctors`/`.dtors`/`.init_array`/`.fini_array`, no `DT_TEXTREL`/`DF_TEXTREL`, non-executable `PT_GNU_STACK`, exact `DT_SONAME`, exact `DT_NEEDED`, exact single export per `.so`.
-4. **Size ceiling**: `SDPlugin.so <= 24,576 B` (currently `14,096 B`).
+4. **Size ceiling**: `SDPlugin.so <= 24,576 B` (currently `~14.4 KiB`).
 5. **Small QNX thread stack**: Place large frame/text buffers in static globals or persistent structs (e.g. `sdata_moip_t.rx`, `frame_buf`, `ev_tmp`, `g_snap_buf`), **never** as large stack locals.
 
 ### C. HMI Main-Thread Safety, Boot-Guard & CarPlay Coexistence (`src/core/hmi_native_b0909.c`)
@@ -103,9 +103,16 @@ HmiMain (SH-4 QNX 6.3.2)
 ### `include/sdata/sd_core_abi.h` (ABI v2)
 - **Pages**: `50` (Main), `70` (Top-Bar 6-way radio submenu)
 - **Events**: `506` (open main), `507` (open top menu)
-- **Actions**: `572` toggle lang, `573` toggle splitscreen, `574` open top menu, `575..580` top slot (`OFF / WT / OIL / RPM / VOLT / FUEL`)
-- **Models**: `590..594` (5 telemetry lines), `595..597` (3 buttons), `560..565` (6 radio options), `566` (submenu hint)
+- **Actions**: `572` toggle lang, `573` toggle splitscreen, `574` open top menu, `575..580` top slot (`OFF / WT / OIL / RPM / VOLT / FUEL`), `581` toggle background polling
+- **Models**: `590..594` (5 telemetry lines), `595..598` (4 buttons), `560..565` (6 radio options), `566` (submenu hint)
 - **RHMI OEM Data**: `531` (`vehicle.tankrange`), `532` (`mileage`). **`vehicle.speed` was permanently removed in v7.**
+
+### Diagnostic session lifetime (v1.1.2)
+
+- Main button `68` uses action `581` and model `598`. The default for a missing `poll_bg.cfg` is `1` (background enabled). A saved `0` limits diagnostics to the main screen or its top-bar submenu. The previous display and language settings survive an upgrade.
+- The shim decodes RHMI event 1 for states 50 and 70. Activation, cached data and control selection cannot establish page focus. With no page and no enabled background display, the worker closes the current session and suppresses retries, including the HSFZ fallback.
+- With a background display enabled, the worker yields after a full round once the connected batch reaches five seconds. It waits about two seconds before registering again. A new foreground visit interrupts the gap. This is best-effort sharing. Use foreground-only mode when another client needs uninterrupted access.
+- Run `python3 tools/build.py --host` to exercise the state handlers and diagnostic server tests, including `tests/test_polling.py`.
 
 ### Dual-Mode Bus Transport & Real-Car Lessons Learned
 - Primary: QNX native channel `/dev/name/local/mtp03-out` (RX) & `mtp03-in` (TX), **GMTP v1** (`04DB`/`0BDB` device IDs + heartbeat auto-reply).

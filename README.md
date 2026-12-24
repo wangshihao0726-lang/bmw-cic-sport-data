@@ -1,6 +1,6 @@
 # BMW CIC Sport Data — Universal for E & F-Series（E/F 底盘通用）
 
-> **[v1.1.1 Hotfix 1](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/releases/tag/v1.1.1)** addresses the right pane staying on Trip computer after selecting Sport Data and moving left. If you installed the original v1.1.1, download the ZIP again and install over it. In-car verification is pending.
+> **[v1.1.2](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/releases/tag/v1.1.2)** To use another diagnostic app, set **Vehicle Information → Sport Data → Background polling → Off**, then leave Sport Data. The setting survives a restart. You can install over v1.1.1. [Issue #8](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/issues/8) still needs confirmation on the F10 535d.
 
 > **E/F 底盘通用（Universal for BMW E-Series & F-Series CIC）** — Free, source-available (non-commercial, excluding Anthropic / Claude), strictly read-only native live telemetry plugin for BMW CIC head units.
 > No external OBD dongle, no phone mirroring, no permanent USB stick required — runs natively inside `HmiMain` and coexists cleanly with `bmw-cic-mmi` CarPlay.
@@ -25,6 +25,7 @@
 - **Live Telemetry (5 Focused Metrics) + Warmup / Live Speed / Peaks**: Coolant Temp (`°C`), Oil Temp (`°C`), Engine RPM, Battery Voltage (`V`), Remaining Fuel (`L`) + OEM `vehicle.tankrange` (`km`), plus pure-software warmup state (`Cold` / `Warming` / `Warm`), E/F-series live vehicle speed (`22 F4 0D` / `CCarSpeed2`), session peak tracking (preserved across transient drops), and dynamic right-splitscreen title.
 - **Flicker-Free Status Bar Slot**: Per-instance cloned `CGfxLabel` vtable hook prevents BMW's stock `setTime` from clearing the slot every minute (configurable 6-in-1 selector: Off / Coolant / Oil / RPM / Voltage / Fuel).
 - **Right Splitscreen Integration**: In **v1.1.1**, moving focus right hands control to iDrive. Switching the overlay off requests a trip display refresh. Manually switching it back on opens the chooser on supported builds. In-car verification is pending. The plugin renames the splitscreen trip-computer entry (`cmdId=12`) to `Sport Data` when enabled, with numeric-left / label-right layout so zero truncation (`...`) occurs.
+- **Background polling** defaults to **On** for the status bar and split pane. Between batches the diagnostic connection closes briefly. With both displays off, leaving Sport Data stops polling in either mode.
 - **Multilingual UI**: Cycle between **简体中文**, **English**, and **繁體中文** directly from the main page (persists to `/mnt/hbdebug/sdata/lang.cfg`).
 - **CarPlay / Android Auto Coexistence**: Uses a 3-letter `Plugins/SDP/` directory and connector `<id>0</id>` (matching `wdijahah/bmw-cic-mmi` `CPL`/`AAP` across C0D–C1A) with zero XML ID, symbol, or HMI hook overlap; keeps the status bar and splitscreen visible during CarPlay background audio (tracks `/dev/shmem/cpl.route` in diagnostics and honors manual `nobar.off`/`nosplit.off`); never touches `CPL`/`AAP` files on install/uninstall.
 

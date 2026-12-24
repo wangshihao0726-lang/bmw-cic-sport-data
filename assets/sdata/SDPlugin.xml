@@ -14,6 +14,7 @@
       <raAction id="578" />
       <raAction id="579" />
       <raAction id="580" />
+      <raAction id="581" />
     </actions>
     <models>
       <raDataModel id="590" />
@@ -24,6 +25,7 @@
       <raDataModel id="595" />
       <raDataModel id="596" />
       <raDataModel id="597" />
+      <raDataModel id="598" />
       <raDataModel id="560" />
       <raDataModel id="561" />
       <raDataModel id="562" />
@@ -44,6 +46,7 @@
           <button id="65" action="574" text="Top Bar" model="595" />
           <button id="66" action="573" text="Splitscreen" model="596" />
           <button id="67" action="572" text="Language" model="597" />
+          <button id="68" action="581" text="Background polling" model="598" />
         </components>
       </hmiState>
       <hmiState id="70" text="Top Bar">

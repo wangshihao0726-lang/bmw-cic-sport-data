@@ -1,5 +1,12 @@
 # Changelog / 更新日志
 
+## v1.1.2 (2026-12-24) — Background polling / 后台数据采集
+
+- [#8](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/issues/8) 新增「后台数据采集」开关，默认开启。关闭后只在 Sport Data 页面内采集，退出释放诊断连接。开关状态保存在车机上。
+- 保留 v1.1.1 的分屏修复。后台按批次让出连接。顶栏和分屏同时关闭时，退出页面会停止采集。已完成模拟测试，F10 535d 实车兼容性待确认。
+- Added **Background polling** below Language. Choose **Off** to connect only while viewing Sport Data and release the session on exit. The preference persists across restarts.
+- **On** remains the default. Background batches leave brief gaps for other clients. With both displays disabled the session closes on exit in either mode. Includes the v1.1.1 splitscreen fix. Tested in simulation, pending F10 535d verification.
+
 ## v1.1.1 (2026-12-23) — Splitscreen focus and trip display / 分屏焦点与旅程电脑恢复
 
 - **热修 1** 修复了选中 Sport Data 并退回左侧后右侧仍显示旅程电脑的问题。现在会检查选择菜单的父控件是否可见。已安装早期 v1.1.1 的车主请重新下载安装包并直接覆盖，无需卸载。待实车验证。

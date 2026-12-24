@@ -137,6 +137,8 @@ def build_and_test_host():
     run([sys.executable, str(ROOT / "tests/test_e2e_moip.py"),
          str(probe_nt_bin), str(mod_test_bin), str(sd_test_bin)],
         label="运行端到端 MOIP / GMTP 仿真集成测试")
+    run([sys.executable, str(ROOT / "tests/test_polling.py")],
+        label="验证后台采集开关、页面退出和诊断连接释放")
     # 4b. 编译宿主机辅助工具 sdata_helper（dry-run sysreboot，供 test_tools.py 仿真调用）
     helper_host_bin = BUILD_HOST / "sdata_helper"
     run([cc] + cflags + [str(ROOT / "tools/sdata_helper.c"), "-o", str(helper_host_bin)],

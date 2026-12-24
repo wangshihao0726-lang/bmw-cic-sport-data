@@ -3,7 +3,7 @@
  * 以及针对 #8 审计报告 P0/P1 缺陷（P0-1, P0-2, P1-1..P1-7）的完整回归测试套件。
  *
  * 覆盖内容：
- *   1. 原生 B0909 GMTP v1 联调：4-ECU 只读探测、7/8 行主界面、二级菜单、顶栏/分屏/中英持久化、RHMI 续航
+ *   1. 原生 B0909 GMTP v1 联调：4-ECU 只读探测、9 行主界面、二级菜单、顶栏/分屏/中英持久化、RHMI 续航
  *   2. P1-4 & P1-5: hmi_profile.c >24KB 流式解析不截断、超长畸形行拒收、4B/2B 对齐与虚表槽/偏移上界校验
  *   3. P0-1, P1-3, P1-6: hmi_native_b0909.c 熔断锁计数(2 次 GUARD_TRIPPED)/写锁失败拒 arm/12h AM/PM 拦截/
  *      navi_lbl 晚就绪补刷/关机等待在途回调与实时全局指针防 UAF 恢复
@@ -314,6 +314,7 @@ static void test_f18_cds_hsfz_mode(uint16_t hsfz_port, const char *tmpdir)
 
     ops = sd_core_bind(&host);
     assert(ops != NULL);
+    ops->on_page_focus(1);
 
     memset(&cds, 0, sizeof(cds));
     cds.wt_valid = 1;    cds.wt_c = 86;
@@ -390,6 +391,7 @@ static void test_to_cap_mode(uint16_t moip_port, const char *tmpdir)
 
     ops = sd_core_bind(&host);
     assert(ops != NULL);
+    ops->on_page_focus(1);
 
     snprintf(hits_path, sizeof(hits_path), "%s/probe_hits.txt", tmpdir);
     for (i = 0; i < 120; ++i) {
@@ -437,6 +439,7 @@ static void test_fseries_mode(uint16_t moip_port, const char *tmpdir, int expect
 
     ops = sd_core_bind(&host);
     assert(ops != NULL);
+    ops->on_page_focus(1);
 
     for (i = 0; i < 120; ++i) {
         char wbuf[128], obuf[128], rbuf[128], vbuf[128], fbuf[128];
@@ -504,6 +507,7 @@ static void test_fseries_silent_mode(uint16_t moip_port, const char *tmpdir)
 
     ops = sd_core_bind(&host);
     assert(ops != NULL);
+    ops->on_page_focus(1);
 
     snprintf(log_path, sizeof(log_path), "%s/sdata.log", tmpdir);
     for (i = 0; i < 150; ++i) {
@@ -526,6 +530,41 @@ static void test_fseries_silent_mode(uint16_t moip_port, const char *tmpdir)
     printf("[PASS] test_fseries_silent_mode\n");
 }
 
+/* Drive the real worker from test_polling.py. Acknowledgements include the
+ * model and native display state, not worker internals. */
+static int polling_driver(uint16_t port, const char *dir, uint16_t hsfz_port)
+{
+    sd_core_test_cfg_t cfg = { port, hsfz_port, dir, 0, 100u, 15000u };
+    sd_host_ops_t host = { SD_CORE_ABI_VERSION, NULL, mock_update_utf8, NULL, mock_trigger_event };
+    const sd_core_ops_t *ops;
+    int ch;
+    sd_core_set_test_cfg(&cfg);
+    ops = sd_core_bind(&host);
+    assert(ops);
+    while ((ch = getchar()) != EOF && ch != 'Q') {
+        char text[128], wt[128], top[24], col1[5][32], col2[5][16];
+        int split;
+        switch (ch) {
+        case 'F': ops->on_page_focus(1); break;
+        case 'B': ops->on_page_focus(0); break;
+        case 'P': ops->on_action(SD_ACT_TOGGLE_BG); break;
+        case 'T': ops->on_action(SD_ACT_TOP_OPT_OFF); break;
+        case 'W': ops->on_action(SD_ACT_TOP_OPT_WT); break;
+        case 'X': ops->on_action(SD_ACT_TOGGLE_SPLIT); break;
+        case 'L': ops->on_action(SD_ACT_TOGGLE_LANG); break;
+        case 'R': ops->on_rhmi_data(SD_DATA_TANKRANGE, "210"); break;
+        default: assert(ch == '?'); break;
+        }
+        get_model(SD_MODEL_BTN_BG, text, sizeof(text));
+        get_model(SD_MODEL_LINE_WT, wt, sizeof(wt));
+        sdata_native_get_published(top, sizeof(top), &split, col1, col2);
+        printf("%s|%s|%d|%s\n", text, top, split, wt);
+        fflush(stdout);
+    }
+    ops->destroy();
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     sd_core_test_cfg_t tcfg;
@@ -536,6 +575,10 @@ int main(int argc, char **argv)
     int split_en = 0;
     int i, got_live = 0;
 
+    if (argc >= 4 && strcmp(argv[1], "--polling") == 0) {
+        return polling_driver((uint16_t)atoi(argv[2]), argv[3],
+                              argc >= 5 ? (uint16_t)atoi(argv[4]) : 0u);
+    }
     if (argc >= 4 && strcmp(argv[1], "--f18") == 0) {
         test_f18_cds_hsfz_mode((uint16_t)atoi(argv[2]), argv[3]);
         return 0;
@@ -581,6 +624,7 @@ int main(int argc, char **argv)
 
     ops = sd_core_bind(&host);
     assert(ops != NULL && ops->abi_version == SD_CORE_ABI_VERSION);
+    ops->on_page_focus(1);
 
     /* 等待 B0909 仿真完成握手 + 4 ECU 探测 + 多轮自动锁存 */
     for (i = 0; i < 80; ++i) {
@@ -853,10 +897,14 @@ typedef struct mock_shim_env {
     int             vt_match;
     int             sync_reenter_on_trigger;
     int             expose_setpos;
+    int             bool_only;
     int             hide_global_op_new;
     int             ecpp_dlopen_hits;
 
     int             sub_65_registered;
+    bmw_delegate_t  main_cb, top_cb, poll_cb;
+    volatile int    focused, focus_calls;
+    uint32_t        last_action;
     bmw_delegate_t  focus_65_cb;
     bmw_delegate_t  act_open_top_cb;
     bmw_delegate_t  data_range_cb;
@@ -897,6 +945,14 @@ static void mock_add_data_upd(void *app, uint32_t id, const bmw_delegate_t *cb)
 {
     (void)app;
     if (id == SD_DATA_TANKRANGE && cb) g_env.data_range_cb = *cb;
+}
+
+static int mock_parcel_u8(const void *p, uint8_t *out)
+{
+    mock_parcel_t *mp = (mock_parcel_t *)(uintptr_t)p;
+    if (mp->pos >= mp->size) return 0;
+    *out = mp->data[mp->pos++];
+    return 1;
 }
 
 static int mock_parcel_u32(const void *p, uint32_t *out)
@@ -978,8 +1034,8 @@ static int mock_usleep_fn(uint32_t usec)
     return usleep(usec);
 }
 
-static void mock_core_on_action(uint32_t act_id) { (void)act_id; }
-static void mock_core_on_focus(int f) { (void)f; }
+static void mock_core_on_action(uint32_t act_id) { g_env.last_action = act_id; }
+static void mock_core_on_focus(int f) { g_env.focused = f; ++g_env.focus_calls; }
 static void mock_core_on_rhmi(uint32_t m, const char *v) { (void)m; (void)v; }
 static void mock_core_destroy(void)
 {
@@ -1048,13 +1104,17 @@ void *shim_mock_dlsym(void *handle, const char *sym)
     if (strcmp(sym, "_ZN3bmw9PluginApp20addDataUpdateHandlerEjRKNS_8DelegateIbRKNS_6ParcelEvvvEE") == 0) return (void *)(uintptr_t)&mock_add_data_upd;
     if (strcmp(sym, "_ZN3bmw9PluginApp18activateDataUpdateEjb") == 0) return (void *)(uintptr_t)&mock_act_data_upd;
     if (strcmp(sym, "_ZN3bmw9PluginApp16requestDataValueEj") == 0) return (void *)(uintptr_t)&mock_req_data_val;
+    if (strcmp(sym, "_ZNK3bmw6Parcel9readUInt8ERh") == 0)
+        return g_env.bool_only ? NULL : (void *)(uintptr_t)&mock_parcel_u8;
+    if (strcmp(sym, "_ZNK3bmw6Parcel8readBoolERb") == 0) return (void *)(uintptr_t)&mock_parcel_u8;
     if (strcmp(sym, "_ZNK3bmw6Parcel10readUInt32ERj") == 0) return (void *)(uintptr_t)&mock_parcel_u32;
     if (strcmp(sym, "_ZNK3bmw6Parcel9readInt32ERi") == 0) return (void *)(uintptr_t)&mock_parcel_i32;
     if (strcmp(sym, "_ZNK3bmw6Parcel10readUInt16ERt") == 0) return (void *)(uintptr_t)&mock_parcel_u16;
     if (strcmp(sym, "_ZNK3bmw6Parcel11readWStringERNS_11BasicStringItEE") == 0) return (void *)(uintptr_t)&mock_parcel_wstr;
     if (strcmp(sym, "_ZN3bmw6Parcel10setDataPosEj") == 0) return g_env.expose_setpos ? (void *)(uintptr_t)&mock_parcel_setpos : NULL;
     if (strcmp(sym, "_ZNK3bmw6Parcel4sizeEv") == 0) return (void *)(uintptr_t)&mock_parcel_size;
-    if (strcmp(sym, "_ZNK3bmw6Parcel9dataAvailEv") == 0) return (void *)(uintptr_t)&mock_parcel_avail;
+    if (strcmp(sym, "_ZNK3bmw6Parcel9dataAvailEv") == 0)
+        return g_env.bool_only ? NULL : (void *)(uintptr_t)&mock_parcel_avail;
     if (strcmp(sym, "usleep") == 0) return (void *)(uintptr_t)&mock_usleep_fn;
     return NULL;
 }
@@ -1093,11 +1153,14 @@ void shim_mock_add_handler(void *self, uint32_t id, const bmw_delegate_t *cb)
 {
     (void)self;
     if (id == SD_ACT_OPEN_TOP_MENU && cb) g_env.act_open_top_cb = *cb;
+    if (id == SD_ACT_TOGGLE_BG && cb) g_env.poll_cb = *cb;
 }
 
 void shim_mock_add_sub_handler(void *self, uint32_t id, uint32_t sub_id, const bmw_delegate_t *cb)
 {
     (void)self;
+    if (id == SD_PAGE_MAIN && sub_id == 1u && cb) g_env.main_cb = *cb;
+    if (id == SD_PAGE_TOP_MENU && sub_id == 1u && cb) g_env.top_cb = *cb;
     if (id == 65u && sub_id == 1u && cb) {
         g_env.sub_65_registered = 1;
         g_env.focus_65_cb = *cb;
@@ -1156,9 +1219,63 @@ static void reset_shim_env(const char *tmpdir)
     g_env.expose_setpos = 1;
 }
 
+static void test_page_visibility(const char *tmpdir)
+{
+    void *app;
+    int i;
+    mock_parcel_t gain = { .data = {1}, .size = 1 };
+    mock_parcel_t loss = { .data = {0}, .size = 1 };
+    mock_parcel_t bad = { .data = {2}, .size = 1 };
+    reset_shim_env(tmpdir);
+    g_env.vt_match = g_env.core_exists = 1;
+    g_env.bind_delay_ms = 100;
+    app = pluginAppInfo.create(NULL, "SportData", NULL, NULL);
+    assert(app && g_env.main_cb.stub && g_env.top_cb.stub);
+    vt_activate(app);
+    g_env.data_range_cb.stub(app, NULL);
+    for (i = 0; i < 200 && !g_env.focus_calls; ++i) usleep(5000);
+    assert(g_env.focus_calls > 0 && !g_env.focused);
+    g_env.main_cb.stub(app, &gain);
+    assert(g_env.focused && gain.pos == 0);
+    g_env.focus_65_cb.stub(app, &loss);
+    assert(g_env.focused);
+    assert(g_env.poll_cb.stub);
+    g_env.poll_cb.stub(app, NULL);
+    assert(g_env.last_action == SD_ACT_TOGGLE_BG);
+    g_env.top_cb.stub(app, &gain);
+    g_env.main_cb.stub(app, &loss); /* delayed loss for previous page */
+    assert(g_env.focused);
+    g_env.top_cb.stub(app, &loss);
+    assert(!g_env.focused && loss.pos == 0);
+    g_env.data_range_cb.stub(app, NULL);
+    vt_activate(app);
+    assert(!g_env.focused);
+    g_env.main_cb.stub(app, &gain);
+    g_env.main_cb.stub(app, &bad);
+    assert(!g_env.focused);
+    g_env.main_cb.stub(app, NULL);
+    assert(!g_env.focused);
+    pluginAppInfo.destroy(app);
+
+    reset_shim_env(tmpdir);
+    g_env.core_exists = 1;
+    g_env.bool_only = 1;
+    g_env.expose_setpos = 0;
+    g_env.bind_delay_ms = 100;
+    app = pluginAppInfo.create(NULL, "SportData", NULL, NULL);
+    g_env.main_cb.stub(app, &gain);
+    for (i = 0; i < 200 && !g_env.focus_calls; ++i) usleep(5000);
+    assert(g_env.focused); /* loader replays a real focus gain */
+    g_env.main_cb.stub(app, &loss);
+    assert(!g_env.focused);
+    pluginAppInfo.destroy(app);
+    printf("[PASS] test_page_visibility\n");
+}
+
 static void test_shim_p0_p1_regressions(const char *tmpdir)
 {
     void *app;
+    test_page_visibility(tmpdir);
 
     /* 1. P0-2: loader_thread 正在执行耗时 bind_fn 期间并发 sd_destroy -> 无 UAF，局部 ops->destroy 被调用 */
     reset_shim_env(tmpdir);
