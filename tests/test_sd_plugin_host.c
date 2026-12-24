@@ -30,6 +30,7 @@ typedef struct sd_core_test_cfg {
     int         use_qnx_channel;
     uint32_t    poll_interval_ms;
     uint32_t    timeout_ms;
+    uint16_t    native_port;
 } sd_core_test_cfg_t;
 
 extern void sd_core_set_test_cfg(const sd_core_test_cfg_t *cfg);
@@ -41,6 +42,8 @@ static uint32_t g_event_count = 0u;
 static uint32_t g_model_updates = 0u;
 static pthread_t g_interrupt_thread;
 static int g_interrupting, g_after_right;
+static pthread_cond_t g_range_cond = PTHREAD_COND_INITIALIZER;
+static int g_hold_range, g_range_waiting;
 
 static void mock_update_utf8(void *user, uint32_t model_id, const char *utf8)
 {
@@ -48,6 +51,11 @@ static void mock_update_utf8(void *user, uint32_t model_id, const char *utf8)
     (void)user;
     if (model_id >= 640u || !utf8) return;
     pthread_mutex_lock(&g_mtx);
+    if (g_hold_range && model_id == SD_MODEL_LINE_FUEL && strstr(utf8, "200 km")) {
+        g_range_waiting = 1;
+        pthread_cond_signal(&g_range_cond);
+        while (g_hold_range) pthread_cond_wait(&g_range_cond, &g_mtx);
+    }
     ++g_model_updates;
     if (g_interrupting && pthread_equal(pthread_self(), g_interrupt_thread))
         right = ++g_after_right == 1;
@@ -538,11 +546,19 @@ static void test_fseries_silent_mode(uint16_t moip_port, const char *tmpdir)
     printf("[PASS] test_fseries_silent_mode\n");
 }
 
+static void *send_older_range(void *arg)
+{
+    const sd_core_ops_t *ops = arg;
+    ops->on_rhmi_data(SD_DATA_TANKRANGE, "200");
+    return NULL;
+}
+
 /* Drive the real worker from test_polling.py. Acknowledgements include the
  * model and native display state, not worker internals. */
-static int polling_driver(uint16_t port, const char *dir, uint16_t hsfz_port)
+static int polling_driver(uint16_t port, const char *dir, uint16_t hsfz_port,
+                          uint16_t native_port)
 {
-    sd_core_test_cfg_t cfg = { port, hsfz_port, dir, 0, 100u, 15000u };
+    sd_core_test_cfg_t cfg = { port, hsfz_port, dir, native_port != 0, 100u, 15000u, native_port };
     sd_host_ops_t host = { SD_CORE_ABI_VERSION, NULL, mock_update_utf8, NULL, mock_trigger_event };
     const sd_core_ops_t *ops;
     int ch;
@@ -576,6 +592,27 @@ static int polling_driver(uint16_t port, const char *dir, uint16_t hsfz_port)
             get_model(SD_MODEL_LINE_FUEL, fuel, sizeof(fuel));
             for (p = volt; *p; ++p) if (*p == '|') *p = '/';
             printf("%s|%s|%s|%s\n", oil, rpm, volt, fuel);
+            fflush(stdout);
+            continue;
+        }
+        case 'A': { /* The older host callback returns after a newer update. */
+            pthread_t older;
+            char first[128], last[128];
+            pthread_mutex_lock(&g_mtx);
+            g_hold_range = 1;
+            g_range_waiting = 0;
+            assert(pthread_create(&older, NULL, send_older_range, (void *)ops) == 0);
+            while (!g_range_waiting) pthread_cond_wait(&g_range_cond, &g_mtx);
+            pthread_mutex_unlock(&g_mtx);
+            ops->on_rhmi_data(SD_DATA_TANKRANGE, "210");
+            get_model(SD_MODEL_LINE_FUEL, first, sizeof(first));
+            pthread_mutex_lock(&g_mtx);
+            g_hold_range = 0;
+            pthread_cond_signal(&g_range_cond);
+            pthread_mutex_unlock(&g_mtx);
+            assert(pthread_join(older, NULL) == 0);
+            get_model(SD_MODEL_LINE_FUEL, last, sizeof(last));
+            printf("%s|%s||\n", first, last);
             fflush(stdout);
             continue;
         }
@@ -622,7 +659,8 @@ int main(int argc, char **argv)
 
     if (argc >= 4 && strcmp(argv[1], "--polling") == 0) {
         return polling_driver((uint16_t)atoi(argv[2]), argv[3],
-                              argc >= 5 ? (uint16_t)atoi(argv[4]) : 0u);
+                              argc >= 5 ? (uint16_t)atoi(argv[4]) : 0u,
+                              argc >= 6 ? (uint16_t)atoi(argv[5]) : 0u);
     }
     if (argc >= 4 && strcmp(argv[1], "--f18") == 0) {
         test_f18_cds_hsfz_mode((uint16_t)atoi(argv[2]), argv[3]);

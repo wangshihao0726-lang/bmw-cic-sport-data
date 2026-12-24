@@ -279,7 +279,9 @@ def build_and_verify_sh4(qnx_root_arg: str = None):
     # 编译原生 HmiMain 硬盘核心引擎 libsportdata_core.so (mtp03 原生直连 + 主线程顶栏/分屏桥接)
     sd_core_dir = OUT / "build" / "sh4_sd_core"
     (sd_core_dir / "asm").mkdir(parents=True, exist_ok=True)
-    sd_core_cflags = cflags + ["-D__QNXNTO__"]
+    # Keep the disk core under the existing SH-4 limit as ECU maps grow.
+    # The version script exports sd_core_bind. Drop unreachable probe/CFW helpers.
+    sd_core_cflags = cflags + ["-D__QNXNTO__", "-ffunction-sections", "-fdata-sections"]
     sd_core_units = CORE_SRCS + ["src/core/hmi_native_b0909.c", "src/plat/plat_qnx_sh4.c", "src/plugin/sd_core_main.c"]
     sd_core_objs = []
     for rel in sd_core_units:
@@ -295,7 +297,7 @@ def build_and_verify_sh4(qnx_root_arg: str = None):
         tc["ld"], "-EL", "-m", "shlelf_nto", "-shared", "-e", "0",
         "-z", "defs", "-z", "now", "-z", "noexecstack", "-z", "text",
         "-Bsymbolic", "--hash-style=sysv",
-        "-soname", "libsportdata_core.so",
+        "--gc-sections", "-soname", "libsportdata_core.so",
         f"--version-script={ROOT / 'src/plugin/sd_core_exports.map'}",
         "-o", str(out_sd_core),
     ] + [str(o) for o in sd_core_objs] + [str(s) for s in stub_libs],

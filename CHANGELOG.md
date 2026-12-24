@@ -1,11 +1,15 @@
 # Changelog / 更新日志
 
-## v1.1.6 (2026-12-24) — 分屏菜单名称 / Splitscreen menu label
+## v1.1.6 (2026-12-24) — 海外 F10、柴油适配与分屏菜单 / F10 gateways, diesel readings and splitscreen
 
+- 合入 #3 和 #4 的海外 F10 诊断通道回退，减少重复界面刷新。已识别的 F 系柴油电脑使用标准读数，535d 的实际覆盖范围仍待回传确认。
+- 合入 #2 X1 E84 20d 等匹配的 E 系 DDE7 读数，以及 #11 E70 N62_TUE2 水温、转速。#10 E60 B1003 Build 51 自动选 ID 124，仅支持主页。保留有效的自定义标定。
 - 在支持的车机上开启 Sport Data 的「右侧分屏」后，「分屏显示内容」里的「旅程电脑」改名为 **Sport Data**。右侧标题仍为「旅程电脑」，焦点由 iDrive 管理。关闭后恢复原车菜单名称和旅程数据。
 - RightFocus Test3 已通过实车测试。合并后的 v1.1.6 仍待实车复验。保留 v1.1.5 Hotfix 1 的断线重连、固定分屏读数保护和 M57 DDE606 适配。
 - 可直接覆盖安装 v1.1.5（含 Hotfix 1）或 RightFocus Test3。请查看 U 盘根目录 `SD116.TXT` 的最后一段记录。
 
+- Added the overseas F10 local TCP fallback from #3 and #4 and reduced duplicate UI updates. Recognized F-series diesels use standard readings. 535d coverage still needs an in-car check.
+- Added readings for matching E-series DDE7 units including X1 E84 20d (#2), and coolant and RPM for E70 N62_TUE2 (#11). B1003 Build 51 (#10) uses ID 124 and the main page only. Active custom maps take priority.
 - On supported CIC units, enabling the overlay changes **Trip computer** to **Sport Data** only in the **Splitscreen content** menu. The pane title stays **Trip computer** and iDrive controls focus. Turning the overlay off restores the menu label and trip readings.
 - RightFocus Test3 passed an in-car test. The merged v1.1.6 build still needs an in-car check. It retains automatic reconnection, stable pinned readings and M57 DDE606 support from v1.1.5 Hotfix 1.
 - Install directly over v1.1.5, including Hotfix 1, or RightFocus Test3. Check the last entry in `SD116.TXT` at the root of the USB drive.

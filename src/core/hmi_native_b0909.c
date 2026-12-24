@@ -53,6 +53,19 @@ extern int         pthread_mutex_unlock(void *mutex);
 typedef FILE nat_file_t;
 #endif
 
+int sdata_native_b1003_main_only(const uint32_t *syms, uint32_t comm_adapter)
+{
+    static const uint32_t fingerprint[SDATA_HMI_SYM_COUNT] = {
+        0x08d02178u, 0x08d0e1b4u, 0x08d0e3acu, 0x08dc72f4u, 0x08d19278u,
+        0x08ce069cu, 0x08cbbf44u, 0x08d01bdcu, 0x08d3fdd0u, 0x08d47f3cu, 0x08d3e900u
+    };
+    unsigned i;
+    if (!syms || comm_adapter != 0x08d3ff20u) return 0;
+    for (i = 0u; i < SDATA_HMI_SYM_COUNT; ++i)
+        if (syms[i] != fingerprint[i]) return 0;
+    return 1;
+}
+
 static const char *native_status_to_str(int st)
 {
     switch (st) {
@@ -714,6 +727,14 @@ static int resolve_and_match_profile(void)
     syms11[8]  = (uint32_t)g_nat.ztv_local_conn;
     syms11[9]  = (uint32_t)g_nat.ztv_local_msgr;
     syms11[10] = (uint32_t)g_nat.ztv_chmitimer;
+
+    /* #10. An external profile can match the symbols yet use incompatible
+     * peer offsets. Leave the factory UI and startup guard untouched. */
+    if (sdata_native_b1003_main_only(syms11, (uint32_t)g_nat.ztv_comm_adapter)) {
+        g_nat.status = SDATA_NATIVE_NO_PROFILE;
+        nat_log("native: B1003 Build 51, main page only");
+        return 0;
+    }
 
     /* 1) 优先匹配外部 hmi_profile.ini（要求 arch=b1203 且第 12 符号 ztv_comm_adapter 精确一致） */
     if (g_nat.profile_path[0] != '\0' &&

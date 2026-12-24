@@ -64,6 +64,37 @@ class Gmtp(Observed, FakeGmtpB0909Server):
     pass
 
 
+class NativeRoute(Gmtp):
+    """An mtp03 handshake can succeed even if all ECU reads time out."""
+    mode = "silent"
+
+    def _read_frame(self, conn):
+        while True:
+            f = super()._read_frame(conn)
+            if not f or len(f) < 15 or f[2] != 2 or f[8:10] != b"\x00\x50":
+                return f
+            if self.mode == "normal" or (self.mode == "gateway" and f[13] != 0x12):
+                return f
+            if self.mode == "f190":
+                if f[13] == 0x12 and f[14:] in (b"\x1a\x80", b"\x22\xf1\x50"):
+                    continue
+                if f[14:] != b"\x22\xf1\x90":
+                    return f
+                conn.sendall(make_gmtp_diag_reply(0x0100, f[12], f[13],
+                                                  bytes.fromhex("62 F1 90") + b"\xab"*17))
+
+
+class AlternateRoute(Moip):
+    silent = False
+
+    def __init__(self):
+        super().__init__()
+        self.only_fa = self.pending_sent_once = True
+
+    def _make_ecu_reply(self, ecu, req):
+        return None if self.silent else super()._make_ecu_reply(ecu, req)
+
+
 class GmtpRouteFailure(Gmtp):
     """The local CIC keeps responding when both vehicle routes fail."""
     broken = False
@@ -128,6 +159,33 @@ class IntermittentCar(Moip):
         return bytes((127, req[0], 0x31))
 
 
+class N62(Moip):
+    """Issue 11 replay. Only signal bytes, protocol IDs and ECU family retained."""
+    family = b"7Q"
+    length = 55
+
+    def _make_ecu_reply(self, ecu, req):
+        key = req.hex()
+        if ecu == 0x60 and key == "2121":
+            return bytes.fromhex("612138E4")
+        if ecu == 0x60 and key == "210a":
+            return bytes.fromhex("610A0000000000001A6D01")
+        if ecu != 0x12:
+            return super()._make_ecu_reply(ecu, req)
+        if key == "1a80":
+            ident = bytearray(31)
+            ident[:14] = bytes.fromhex("5A8000000760092300220020") + self.family
+            ident[18] = 8
+            return bytes(ident)
+        if key == "224000":
+            frame = bytearray(self.length)
+            frame[:3] = bytes.fromhex("624000")
+            frame[10:12] = bytes.fromhex("08F4")
+            frame[17:19] = bytes.fromhex("588A")
+            return bytes(frame)
+        return bytes((127, req[0], 17))
+
+
 class M57(Moip):
     """#9. Nonidentifying 1A80 fields and the 4000 filler pattern.
     All 2C10 data below are synthetic, not measurements from the car."""
@@ -171,6 +229,54 @@ class M57(Moip):
         return bytes([127, req[0], 18])
 
 
+class Dde7Kwp(M57):
+    """Synthetic ECU identity. Primary read responses from issue #2."""
+    variant = b"XY"
+    index = 0x20
+
+    def _make_ecu_reply(self, ecu, req):
+        if ecu != 0x12:
+            return super()._make_ecu_reply(ecu, req)
+        if req == bytes.fromhex("1A80"):
+            ident = bytearray(60)
+            ident[:2] = bytes.fromhex("5A80")
+            ident[11] = self.index
+            ident[12:14] = self.variant
+            ident[18] = 8
+            return bytes(ident)
+        frames = {"2c1018810547": "6C10 068B 4516", "2c100458": "6C10 451A", "2c10000d": "6C10 00"}
+        if self.mode == "fallback":
+            # Synthetic malformed primary pair, alternate block and missing oil channel.
+            frames = {"2c1018810547": "6C10 068B 45", "2c10000c0005": "6C10 0CE4 74",
+                      "2c100458": "6C10 FFFF", "2c10000d": "6C10 FF"}
+        if req.hex() in frames:
+            return bytes.fromhex(frames[req.hex()])
+        return bytes((127, req[0], 18))
+
+
+class FSeriesDiesel(M57):
+    """Synthetic UDS DDE. Reject petrol and KWP reads even if they look plausible."""
+    diag = "0F17B8"
+    standard = True
+
+    def _make_ecu_reply(self, ecu, req):
+        if ecu != 0x12:
+            return super()._make_ecu_reply(ecu, req)
+        key = req.hex()
+        if key == "22f150":
+            return bytes.fromhex("62F150" + self.diag)
+        if key == "224000":
+            frame = bytearray(47)
+            frame[:3] = bytes.fromhex("624000")
+            frame[22] = 160  # Decodes as 72 C on a petrol DME.
+            return bytes(frame)
+        frames = {"22f405": "62F40572", "22f45c": "62F45C76", "22f40c": "62F40C0CE4",
+                  "22f40d": "62F40D00"}
+        if self.standard and key in frames:
+            return bytes.fromhex(frames[key])
+        return bytes((127, req[0], 0x31))
+
+
 class Unavailable(Moip):
     def _handle_client(self, conn):
         conn.close()
@@ -200,9 +306,9 @@ class Polling(unittest.TestCase):
         return srv
 
     @contextmanager
-    def plugin(self, srv, other_port=0):
+    def plugin(self, srv, other_port=0, native_port=0):
         with subprocess.Popen([str(HOST), "--polling", str(srv.port),
-                               str(self.path), str(other_port)],
+                               str(self.path), str(other_port), str(native_port)],
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               text=True, encoding="utf-8") as p:
             def send(cmd="?"):
@@ -314,6 +420,224 @@ class Polling(unittest.TestCase):
             srv.state = "back"
             self.wait(lambda: "95 °C" in send()[3], "resumed on same session")
             self.assertEqual(srv.accept_count, 1)
+
+    def test_issue11_n62(self):
+        srv = self.server(N62)
+        with self.plugin(srv) as send:
+            self.wait(lambda: (0x60, "210A") in srv.requests_seen, "background polling")
+            send("F")
+            self.wait(lambda: "52.8 L" in send("D")[3], "KOMBI")
+            self.assertIn("55 °C", send()[3])
+            self.assertIn("Background polling", send()[0])
+            oil, rpm, volt, fuel = send("D")
+            self.assertIn("--", oil)
+            self.assertIn("573 rpm", rpm)
+            self.assertIn("14.5 V", volt)
+            self.assertIn("52.8 L", fuel)
+            self.assertFalse(srv.forbidden_seen)
+            self.assertEqual({s for e,s in srv.requests_seen if e == 0x12}, {"1A80", "224000"})
+            self.assertIn("背景", send("L")[0])
+            self.assertEqual((self.path / "lang.cfg").read_text(), "tw\n")
+        with self.plugin(srv) as send:
+            send("F")
+            self.wait(lambda: "573 rpm" in send("D")[1], "restart")
+            self.assertIn("背景", send()[0])
+
+    def test_issue11_guard(self):
+        for family, size in ((b"5Q", 55), (b"7Q", 54), (b"7Q", 56)):
+            with self.subTest(family=family, size=size):
+                srv = self.server(N62)
+                srv.family, srv.length = family, size
+                with self.plugin(srv) as send:
+                    send("F")
+                    self.wait(lambda: "52.8 L" in send("D")[3], "KOMBI")
+                    self.assertIn("--", send()[3])
+                    self.assertIn("--", send("D")[1])
+                    if family != b"7Q":
+                        self.assertIn("开启", send()[0])
+                        self.assertIn((0x12,"225805"), srv.requests_seen)
+                    self.assertFalse(srv.forbidden_seen)
+
+    def test_issue11_custom(self):
+        srv = self.server(N62)
+        custom = b"VOLT=60,2121,2,u16be,1,100,0,90,165,verified,len=4\n"
+        (self.path / "pid_map.ini").write_bytes(custom)
+        with self.plugin(srv) as send:
+            send("F")
+            self.wait(lambda: "14.5 V" in send("D")[2], "custom KOMBI")
+            self.assertNotIn((0x12, "224000"), srv.requests_seen)
+            self.assertIn("--", send("D")[1])
+            self.assertEqual((self.path / "pid_map.ini").read_bytes(), custom)
+
+    def test_issue2_e84(self):
+        srv = self.server(Dde7Kwp)
+        with self.plugin(srv) as send:
+            send("F")
+            self.wait(lambda: "5.9 L" in send("D")[3], "KOMBI")
+            send("R")
+            self.assertIn("76 °C", send()[3])
+            oil, rpm, volt, fuel = send("D")
+            self.assertIn("76 °C", oil)
+            self.assertIn("837 rpm", rpm)
+            self.assertIn("0 km/h", volt)
+            self.assertIn("12.8 V", volt)
+            self.assertFalse(srv.forbidden_seen)
+            self.assertEqual({s for e, s in srv.requests_seen if e == 0x12},
+                             {"1A80", "22F442", "2C1018810547", "2C100458", "2C10000D"})
+
+    def test_issue2_dde7_fallback(self):
+        srv = self.server(Dde7Kwp)
+        srv.variant, srv.index, srv.mode = b"WD", 0x30, "fallback"
+        with self.plugin(srv) as send:
+            send("F")
+            self.wait(lambda: "5.9 L" in send("D")[3], "KOMBI")
+            send("R")
+            self.assertIn("76 °C", send()[3])
+            oil, rpm, volt, fuel = send("D")
+            self.assertIn("--", oil)
+            self.assertIn("825 rpm", rpm)
+            self.assertNotIn("km/h", volt)
+            self.assertIn((0x12, "2C10000C0005"), srv.requests_seen)
+            self.assertNotIn((0x12, "224000"), srv.requests_seen)
+
+    def test_issue2_dde7_guard(self):
+        for custom in (False, True):
+            with self.subTest(custom=custom):
+                srv = self.server(Dde7Kwp)
+                if custom:
+                    (self.path / "pid_map.ini").write_text("VOLT=60,2121,2,u16be,1,100,0,90,165,len=4\n")
+                else:
+                    srv.variant, srv.index = b"WB", 0x20  # No verified block for D71N47B0.
+                with self.plugin(srv) as send:
+                    send("F")
+                    self.wait(lambda: "12.8 V" in send("D")[2], "KOMBI")
+                    self.assertFalse(any(s.startswith("2C10") for _, s in srv.requests_seen))
+                    self.assertEqual((0x12, "224000") in srv.requests_seen, not custom)
+
+    def test_f_series_diesel(self):
+        for idx, standard in (("0F17B8", True), ("0F1920", False)):
+            with self.subTest(idx=idx):
+                srv = self.server(FSeriesDiesel)
+                srv.diag, srv.standard = idx, standard
+                with self.plugin(srv) as send:
+                    send("F")
+                    self.wait(lambda: "5.9 L" in send("D")[3], "KOMBI")
+                    self.assertIn("74 °C" if standard else "--", send()[3])
+                    oil, rpm, volt, fuel = send("D")
+                    self.assertIn("78 °C" if standard else "--", oil)
+                    self.assertIn("825 rpm" if standard else "--", rpm)
+                    self.assertIn("12.8 V", volt)
+                    if standard:
+                        self.assertIn("0 km/h", volt)
+                    dme = {s for e, s in srv.requests_seen if e == 0x12}
+                    self.assertEqual(dme, {"1A80", "22F150", "22F442", "22F405", "22F45C", "22F40C", "22F40D"})
+                    self.assertFalse(srv.forbidden_seen)
+
+    def test_f_series_diesel_bosch_f7(self):
+        class BoschF7(FSeriesDiesel):
+            standard = False
+
+            def _make_ecu_reply(self, ecu, req):
+                if ecu == 0x12 and req.hex() == "1a80":
+                    ident = bytearray(31)
+                    ident[:2] = bytes.fromhex("5A80")
+                    ident[18] = 8
+                    return bytes(ident)
+                return super()._make_ecu_reply(ecu, req)
+        srv = self.server(BoschF7)
+        with self.plugin(srv) as send:
+            send("F")
+            self.wait(lambda: "5.9 L" in send("D")[3], "KOMBI")
+            self.assertIn((0x12, "22F150"), srv.requests_seen)
+            self.assertNotIn((0x12, "224000"), srv.requests_seen)
+            self.assertIn("--", send()[3])
+
+    def test_f_series_diesel_short_ident_on_reconnect(self):
+        class ShortIdent(FSeriesDiesel):
+            def _make_ecu_reply(self, ecu, req):
+                if ecu == 0x12 and self.accept_count > 1:
+                    if req.hex() == "1a80":
+                        return bytes.fromhex("5A80")
+                    if req.hex() == "22f150":
+                        return bytes.fromhex("62F1500F17")
+                return super()._make_ecu_reply(ecu, req)
+        srv = self.server(ShortIdent)
+        self.setting.write_bytes(b"0\n")
+        with self.plugin(srv) as send:
+            send("F")
+            self.wait(lambda: "825 rpm" in send("D")[1], "DDE7 identified")
+            send("B")
+            self.wait(lambda: not srv.active, "release")
+            srv.standard = False
+            start = len(srv.requests_seen)
+            send("F")
+            self.wait(lambda: (0x60, "210A") in srv.requests_seen[start:], "second session")
+            self.assertNotIn((0x12, "224000"), srv.requests_seen[start:])
+            self.assertNotIn("72 °C", send()[3])
+
+    def test_f_series_diesel_most_error(self):
+        class UdsOnly(Gmtp):
+            def _read_frame(self, conn):
+                while True:
+                    f = super()._read_frame(conn)
+                    if not f or len(f) < 15 or f[2] != 2 or f[13] != 0x12:
+                        return f
+                    tester, req = f[12], f[14:].hex()
+                    if req == "1a80":
+                        conn.sendall(make_gmtp_fblock_error(0x0100, tester))
+                    elif req == "22f150":
+                        conn.sendall(make_gmtp_diag_reply(0x0100, tester, 0x12, bytes.fromhex("62F1500F17B0")))
+                    elif req == "22f40c":
+                        conn.sendall(make_gmtp_diag_reply(0x0100, tester, 0x12, bytes.fromhex("62F40C0CE4")))
+                    else:
+                        return f
+        srv = self.server(UdsOnly)
+        with self.plugin(srv) as send:
+            send("F")
+            self.wait(lambda: "825 rpm" in send("D")[1], "DDE after MOST error")
+            self.assertNotIn(bytes.fromhex("224000"), [q for _, q in srv.reads])
+
+    def test_f10_diesel_over_tcp_fallback(self):
+        srv, native = self.server(FSeriesDiesel), self.server(NativeRoute)
+        srv.only_fa = True
+        with self.plugin(srv, native_port=native.port) as send:
+            send("F")
+            self.wait(lambda: "825 rpm" in send("D")[1], "F10 DDE over alternate transport")
+            self.assertIn("74 °C", send()[3])
+            self.assertIn("78 °C", send("D")[0])
+            self.assertIn("mtp03 silent", (self.path / "sdata.log").read_text())
+            self.assertNotIn((0x12, "224000"), srv.requests_seen)
+            self.assertFalse(any(s.startswith("2C") for _, s in srv.requests_seen))
+            self.assertFalse(srv.forbidden_seen or native.forbidden_seen)
+
+    def test_f_series_diesel_custom(self):
+        srv = self.server(FSeriesDiesel)
+        custom = b"VOLT=60,2121,2,u16be,1,100,0,90,165,len=4\n"
+        (self.path / "pid_map.ini").write_bytes(custom)
+        with self.plugin(srv) as send:
+            send("F")
+            self.wait(lambda: "12.8 V" in send("D")[2], "custom map")
+            self.assertIn("--", send()[3])
+            self.assertFalse(any(s.startswith(("2C", "224000", "22F40")) for _, s in srv.requests_seen))
+            self.assertEqual((self.path / "pid_map.ini").read_bytes(), custom)
+
+    def test_issue9_log_replay(self):
+        class Replay(M57):
+            def _make_ecu_reply(self, ecu, req):
+                frames = {"2c10009e0095": "6C10 153F 1E22", "2c1000c1": "6C10 1ACE", "2c1000e5": "6C10 0000"}
+                if ecu == 0x12 and req.hex() in frames:
+                    return bytes.fromhex(frames[req.hex()])
+                return super()._make_ecu_reply(ecu, req)
+        srv = self.server(Replay)
+        with self.plugin(srv) as send:
+            send("F")
+            self.wait(lambda: "5.9 L" in send("D")[3], "KOMBI")
+            self.assertIn("79 °C", send()[3])
+            oil, rpm, volt, _ = send("D")
+            self.assertIn("65 °C", oil)
+            self.assertIn("680 rpm", rpm)
+            self.assertIn("0 km/h", volt)
+            self.assertNotIn((0x12, "224000"), srv.requests_seen)
 
     def test_issue9_m57(self):
         srv = self.server(M57)
@@ -600,6 +924,87 @@ class Polling(unittest.TestCase):
             self.quiet(srv, 2)
         self.assertFalse(srv.forbidden_seen)
         self.assertFalse(srv.bad_ctrl_seen)
+
+    def test_f10_responding_native_route(self):
+        for mode in ("normal", "gateway", "f190"):
+            with self.subTest(mode=mode):
+                tcp, native = self.server(), self.server(NativeRoute)
+                native.mode = mode
+                log = self.path / "sdata.log"
+                log.write_text("")
+                with self.plugin(tcp, native_port=native.port) as send:
+                    send("F")
+                    marker = "route=0x40" if mode == "gateway" else "route=0x12"
+                    self.wait(lambda: marker in log.read_text(), "native route match")
+                    if mode == "f190":
+                        self.wait(lambda: "92 °C" in send()[3], "F190-only engine")
+                        self.assertEqual([q.hex() for _, q in native.reads[:3]],
+                                         ["1a80", "22f150", "22f190"])
+                        for path in self.path.iterdir():
+                            self.assertNotIn(b"AB AB AB AB", path.read_bytes())
+                    self.assertEqual(tcp.accept_count, 0)
+                    self.assertFalse(native.bad_ctrl_seen or native.forbidden_seen)
+
+    def test_f10_silent_native_and_reconnect(self):
+        tcp, native = self.server(AlternateRoute), self.server(NativeRoute)
+        self.setting.write_bytes(b"0\n")
+        with self.plugin(tcp, native_port=native.port) as send:
+            send("F")
+            self.wait(lambda: "92 °C" in send()[3], "data via TCP fallback")
+            self.assertIn("mtp03 silent", (self.path / "sdata.log").read_text())
+            self.assertEqual((tcp.active, native.active), (1, 0))
+            send("B")
+            self.wait(lambda: not tcp.active, "release alternate transport")
+            send("F")
+            self.wait(lambda: tcp.accept_count == 2 and "92 °C" in send()[3], "reuse healthy TCP")
+            self.assertEqual(native.accept_count, 1)
+            send("B")
+            self.wait(lambda: not tcp.active, "second release")
+            tcp.silent, native.mode = True, "normal"
+            send("F")
+            self.wait(lambda: native.accept_count >= 2 and "92 °C" in send()[3], "recover mtp03")
+            self.assertEqual(tcp.active, 0)
+        self.assertFalse(tcp.bad_ctrl_seen or tcp.forbidden_seen)
+
+    def test_f10_two_silent_routes_restore_native(self):
+        tcp, native = self.server(AlternateRoute), self.server(NativeRoute)
+        tcp.silent = True
+        with self.plugin(tcp, native_port=native.port) as send:
+            send("F")
+            self.wait(lambda: native.accept_count == 2 and not tcp.active, "restore native", 9)
+            native.mode = "normal"
+            self.wait(lambda: "92 °C" in send()[3], "late native data")
+            self.assertNotIn("mtp03 silent", (self.path / "sdata.log").read_text())
+
+    def test_f10_ui_dedup_and_focus(self):
+        self.setting.write_bytes(b"0\n")
+        with self.plugin(self.server()) as send:
+            send("R")
+            before = int(send("#")[0])
+            for _ in range(5):
+                send("R")
+            self.assertEqual(int(send("#")[0]), before)
+            send("F")
+            self.assertGreaterEqual(int(send("#")[0]), before + 9)
+            send("L")
+            self.assertIn("Background polling", send()[0])
+
+    def test_f10_ui_reordered_updates(self):
+        # Stay unfocused with polling off. Only the two RHMI callers can change range.
+        class Offline:
+            port = 0
+
+        self.setting.write_bytes(b"0\n")
+        with self.plugin(Offline()) as send:
+            self.wait(lambda: send("D")[3], "initial fuel row")
+            newer, late, _, _ = send("A")
+            self.assertIn("210 km", newer)
+            self.assertIn("200 km", late)
+            send("R")  # Same 210 km input must repair the stale model on the next push.
+            self.assertEqual(send("D")[3], newer)
+            after = send("#")
+            send("R")
+            self.assertEqual(send("#"), after)
 
     def test_background_moip(self):
         self.background(Moip)

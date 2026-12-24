@@ -11,7 +11,7 @@ Safety:
   - Only writes /mnt/EFS_RO/Hmi/data/ro/Plugins/SDP/ (~20 KB thin shim; 3-letter dir for C1A compatibility)
   - Only writes /mnt/hbdebug/sdata/ (core engine, configs, optional hmi_profile.ini & logs)
   - Checks /mnt/EFS_RO free space before fresh install and migrates legacy Plugins/SDATA only after SDP succeeds
-  - Uses MOST connector 17 on B0909-500-0920E Build 84, otherwise 0.
+  - Uses MOST connector 17 on B0909-500-0920E Build 84, 124 on B1003-500-0947B Build 51, otherwise 0.
   - Never touches CarPlay Plugins/CPL, Android Auto Plugins/AAP, /mnt/hbdebug/cpl, HmiMain, or dvd_dm642.bin
   - trap ensures sync and remount -ur /mnt/EFS_RO on every exit path
 """
@@ -126,6 +126,7 @@ HELPER="/tmp/sdata_helper"
 REBOOT_FLAG="/tmp/sdata_need_reboot"
 CHANGED=0
 EFS_RW=0
+KEEP_SDP=0
 
 rm -f "$REBOOT_FLAG" "$HELPER" 2>/dev/null || true
 
@@ -175,6 +176,7 @@ fail() {
 rollback_efs_and_fail() {
   CODE="$1"
   MSG="$2"
+  [ "$KEEP_SDP" -eq 0 ] || fail "$CODE" "$MSG"
   echo "ERROR: $MSG -> rolling back partial $EFS_DIR (Plugins/CPL untouched)"
   if [ "$EFS_RW" -eq 1 ] && [ "$EFS_DIR" = "$PLUG/SDP" ] && [ -d "$EFS_DIR" ]; then
     rm -rf "$EFS_DIR" 2>/dev/null || true
@@ -260,7 +262,7 @@ inst_file() {
     return 0
   fi
   rm -f "$IDST.new"
-  if [ "$ALLOW_LOWSPACE" = "1" ] && [ -f "$IDST" ]; then
+  if [ "$ALLOW_LOWSPACE" = "1" ] && [ "$KEEP_SDP" -eq 0 ] && [ -f "$IDST" ]; then
     echo "INFO: low-space fallback replace for $IDST"
     rm -f "$IDST" || return 1
     flush
@@ -323,18 +325,7 @@ echo "--- dir state before ---"
 ls -la "$PLUG" 2>/dev/null || echo "(Plugins dir does not exist yet)"
 ls -la /mnt/hbdebug 2>/dev/null || true
 
-# 1. Backup existing logs/configs back to USB before upgrading
-if [ -d "$HDD_DIR" ]; then
-  [ -d "$EXPORT_DIR" ] || mkdir "$EXPORT_DIR" 2>/dev/null || true
-  for f in probe_hits.txt sdata.log shim.log native_try.lock top_bar.cfg split_bar.cfg poll_bg.cfg top_temp.cfg lang.cfg pid_map.ini hmi_profile.ini did_scan.done; do
-    if [ -f "$HDD_DIR/$f" ]; then
-      cp "$HDD_DIR/$f" "$EXPORT_DIR/$f" 2>/dev/null || true
-      echo "EXPORTED: $f"
-    fi
-  done
-fi
-
-# 2. Validate package integrity
+# 1. Validate package integrity
 for f in SDPlugin.so SDPlugin.manifest SDPlugin.xml libsportdata_core.so pid_map.ini sdata_helper; do
   if [ ! -s "$SRC/$f" ]; then
     fail "FAIL_MISSING_$f" "missing or empty $SRC/$f"
@@ -349,16 +340,22 @@ else
   fail "FAIL_HELPER" "sdata_helper copy or self-test failed, no installation attempted"
 fi
 
-# 3. Identify the current HMI before any live file changes. Old logs and
+# 2. Identify the current HMI before any live file changes. Old logs and
 # optional status-bar profiles may refer to previous firmware.
 progress "HMI_CHECK"
 HMI_BUILD=""
 HMI_SOURCE="unknown"
+B1003="B1003-500-0947B-Build51"
 for cand in /usr/Hmi/bin/HmiMain /mnt/EFS_RO/Hmi/bin/HmiMain /mnt/EFS_RO/usr/Hmi/bin/HmiMain /mnt/hbuser/Hmi/bin/HmiMain /dev/fs0; do
   if detected=$("$HELPER" hmi-build "$cand" 2>/dev/null) && [ -n "$detected" ]; then
+    # Only the ID 124 exception needs corroboration from all visible HMI copies.
+    if [ -n "$HMI_BUILD" ]; then
+      [ "$detected" = "$HMI_BUILD" ] || fail FAIL_B1003_BUILD "conflicting build $detected from $cand"
+      continue
+    fi
     HMI_BUILD="$detected"
     HMI_SOURCE="$cand"
-    break
+    [ "$HMI_BUILD" = "$B1003" ] || break
   fi
 done
 
@@ -370,10 +367,14 @@ read_version() {
   read -r value < "$1" || true
   echo "${value%[[:cntrl:]]}"
 }
+l6=$(read_version /etc/L6Version.txt)
+hb=$(read_version /mnt/hbdata/.version)
 if [ -z "$HMI_BUILD" ]; then
-  if [ "$(read_version /etc/L6Version.txt)" = "H09451A" ] &&
-     [ "$(read_version /mnt/hbdata/.version)" = "LxH_A_H09252A_CL13681_asn|3.11.3" ]; then
+  if [ "$l6" = "H09451A" ] && [ "$hb" = "LxH_A_H09252A_CL13681_asn|3.11.3" ]; then
     HMI_BUILD="B0909-500-0920E-Build84"
+    HMI_SOURCE="L6Version+hbdata"
+  elif [ "$l6" = "I09466A" ] && [ "$hb" = "LxH_A_I09471A_CL34325_asn|4.6.11" ]; then
+    HMI_BUILD="$B1003"
     HMI_SOURCE="L6Version+hbdata"
   else
     HMI_BUILD="unknown"
@@ -384,6 +385,30 @@ case "$HMI_BUILD" in
     CONNECTOR_ID=17
     MANIFEST_SRC="$SRC/SDPlugin_0920E.manifest"
     ;;
+  "$B1003")
+    if [ -n "$l6" ] && [ "$l6" != "I09466A" ]; then
+      fail FAIL_B1003_BUILD "unexpected L6Version"
+    fi
+    if [ -n "$hb" ] && [ "$hb" != "LxH_A_I09471A_CL34325_asn|4.6.11" ]; then
+      fail FAIL_B1003_BUILD "unexpected hbdata version"
+    fi
+    CONNECTOR_ID=124
+    MANIFEST_SRC="$SRC/SDPlugin_B1003.manifest"
+    # Only the standard NOR layout has been identified for this firmware.
+    for old in "$LEGACY_EFS_DIR" /mnt/hbuser/*/ro/Plugins/SDATA /mnt/hbuser/*/ro/Plugins/SDP; do
+      [ ! -d "$old" ] || fail FAIL_B1003_LAYOUT "unexpected legacy or remapped plugin $old"
+    done
+    if [ -d "$EFS_DIR" ]; then
+      case "$(cat "$EFS_DIR/SDPlugin.manifest" 2>/dev/null)" in
+        *"<name>SDPlugin</name>"*"<file>/usr/Hmi/data/ro/Plugins/SDP/SDPlugin.so</file>"*) ;;
+        *) fail FAIL_B1003_LAYOUT "cannot identify previous SDP plugin" ;;
+      esac
+      for prior in "$EFS_DIR"/*.manifest; do
+        [ ! -f "$prior" ] || [ "$prior" = "$EFS_DIR/SDPlugin.manifest" ] || fail FAIL_B1003_LAYOUT "other manifest in SDP"
+      done
+      KEEP_SDP=1
+    fi
+    ;;
   *)
     CONNECTOR_ID=0
     MANIFEST_SRC="$SRC/SDPlugin.manifest"
@@ -391,6 +416,7 @@ case "$HMI_BUILD" in
 esac
 progress "INFO: HMI build=$HMI_BUILD source=$HMI_SOURCE connector id=$CONNECTOR_ID"
 case "$(cat "$MANIFEST_SRC" 2>/dev/null)" in
+  *"<pluginAppConnector>"*"<pluginAppConnector>"*|*"<id>"*"<id>"*) fail FAIL_MANIFEST_ID "ambiguous manifest" ;;
   *"<plugin>"*"<name>SDPlugin</name>"*"<pluginAppConnector>"*"<type>MOST</type>"*"<id>$CONNECTOR_ID</id>"*"</pluginAppConnector>"*"</plugin>"*) ;;
   *) fail "FAIL_MANIFEST_ID" "missing or wrong connector id in $MANIFEST_SRC" ;;
 esac
@@ -406,6 +432,7 @@ fi
 for mf in "$PLUG"/*/*.manifest /mnt/hbuser/*/ro/Plugins/*/*.manifest; do
   [ -f "$mf" ] || continue
   case "$mf" in
+    "$EFS_DIR/SDPlugin.manifest") ;; # protect an installed ID 124 if identification failed
     *"/SDP/"*|*"/SDATA/"*) continue ;;
   esac
   # Inspect every connector, including compact and multiline XML.
@@ -428,12 +455,32 @@ for mf in "$PLUG"/*/*.manifest /mnt/hbuser/*/ro/Plugins/*/*.manifest; do
     while [ "${MID#0}" != "$MID" ] && [ "$MID" != 0 ]; do
       MID="${MID#0}"
     done
+    if [ "$mf" = "$EFS_DIR/SDPlugin.manifest" ]; then
+      if [ "$MID" = 124 ] && [ "$CONNECTOR_ID" != 124 ]; then
+        fail FAIL_B1003_BUILD "cannot confirm Build 51 for installed ID 124"
+      fi
+      continue
+    fi
     echo "INFO: existing plugin $mf uses connector id=$MID"
     if [ "$CONNECTOR_ID" = 17 ] && [ "$MID" = 17 ]; then
       fail "FAIL_ID17_IN_USE" "connector id=17 already used by $mf"
     fi
+    if [ "$CONNECTOR_ID" = 124 ] && [ "$MID" = 124 ] && [ "$mf" != "$PLUG/A4AApp/A4AApp.manifest" ]; then
+      fail FAIL_ID124_IN_USE "connector id=124 already used by $mf"
+    fi
   done
 done
+
+# 3. Back up existing logs/configs only after the build and connector checks.
+if [ -d "$HDD_DIR" ]; then
+  [ -d "$EXPORT_DIR" ] || mkdir "$EXPORT_DIR" 2>/dev/null || true
+  for f in probe_hits.txt sdata.log shim.log native_try.lock top_bar.cfg split_bar.cfg poll_bg.cfg top_temp.cfg lang.cfg pid_map.ini hmi_profile.ini did_scan.done; do
+    if [ -f "$HDD_DIR/$f" ]; then
+      cp "$HDD_DIR/$f" "$EXPORT_DIR/$f" 2>/dev/null || true
+      echo "EXPORTED: $f"
+    fi
+  done
+fi
 
 # 3b. Ensure /usr/Hmi/data/rw/hmigen exists
 if [ -d /usr/Hmi/data/rw ] && [ ! -d /usr/Hmi/data/rw/hmigen ]; then
@@ -447,16 +494,16 @@ inst_file "$SRC/libsportdata_core.so" "$HDD_DIR/libsportdata_core.so" 755 0 || f
 if [ ! -f "$HDD_DIR/pid_map.ini" ]; then
   inst_file "$SRC/pid_map.ini" "$HDD_DIR/pid_map.ini" 644 0 || fail "FAIL_COPY_PIDMAP" "failed to install pid_map.ini"
   echo "INFO: deployed default universal pid_map.ini"
-elif ! has_active_pid_rules "$HDD_DIR/pid_map.ini"; then
+elif [ "$CONNECTOR_ID" != 124 ] && ! has_active_pid_rules "$HDD_DIR/pid_map.ini"; then
   inst_file "$SRC/pid_map.ini" "$HDD_DIR/pid_map.ini" 644 0 || fail "FAIL_COPY_PIDMAP" "failed to refresh pid_map.ini"
   echo "INFO: refreshed comment-only pid_map.ini"
 else
   echo "INFO: preserved customized pid_map.ini"
 fi
 
-# Optional hmi_profile.ini on USB: always overwrite when explicitly provided
+# Build 51 stays on the main page. Keep its original profile and startup guard.
 # (previous copy was already backed up to SDATA_EXPORT/hmi_profile.ini above)
-if [ -s "$SRC/hmi_profile.ini" ]; then
+if [ "$CONNECTOR_ID" != 124 ] && [ -s "$SRC/hmi_profile.ini" ]; then
   inst_file "$SRC/hmi_profile.ini" "$HDD_DIR/hmi_profile.ini" 644 0 && echo "INFO: deployed/updated hmi_profile.ini" || echo "WARN: failed to copy hmi_profile.ini"
 fi
 
@@ -509,6 +556,7 @@ fi
 # 6. Compatibility sync for custom-remapped region plugin directories (/mnt/hbuser/*/ro/Plugins)
 # Note: Stock B0909 HmiMain scans /usr/Hmi/data/ro/Plugins only; this branch only aids remapped setups.
 for ALT in /mnt/hbuser/*/ro/Plugins; do
+  [ "$CONNECTOR_ID" != 124 ] || break
   [ -d "$ALT" ] || continue
   [ -d "$ALT/SDP" ] || mkdir "$ALT/SDP" || {
     echo "WARN: cannot create $ALT/SDP"
@@ -547,7 +595,7 @@ if [ "$EFS_RW" -eq 1 ]; then
   fi
 fi
 
-if [ "$CHANGED" -eq 1 ]; then
+if [ "$CHANGED" -eq 1 ] && [ "$CONNECTOR_ID" != 124 ]; then
   rm -f "$HDD_DIR/shim.log" "$HDD_DIR/native_try.lock"
   echo "INFO: cleared old shim.log & native_try.lock for fresh boot (kept user configs)"
 fi
@@ -808,6 +856,18 @@ the five pinned readings. Sport Data retries previously working readings after a
 dropout and attempts to reconnect after sustained loss of both engine and cluster
 data. Expired readings still show --.
 
+海外 F10（#3、#4）在原生诊断通道无应答时尝试本机 TCP。已识别的 F 系柴油电脑
+采用标准只读数据。匹配的 E 系 DDE7（含 X1 E84 20d）使用独立测量表。保留转速。
+E70 X5 4.8i 的匹配版本 N62_TUE2 支持水温、转速，机油温度显示 --。
+若文字是方块，可在第 8 行切换英文。缺少支持的车机布局时请使用主页。
+
+For overseas F10s (#3 and #4), a silent native connection now triggers a local TCP
+retry. Recognized F-series diesels use standard readouts. Supported E-series DDE7
+variants, including X1 E84 20d, use their own measurement blocks. RPM stays on screen.
+Matching E70 X5 4.8i N62_TUE2 units report coolant and RPM. Oil stays blank.
+If the text looks like boxes, switch to English on row 8. Use the main page on
+firmware without a supported native layout. Active custom PID rules take priority.
+
 E61 525d（#9）使用默认设置即可自动匹配相应的 M57 DDE606 硬件。
 此车的 B1107 Build 11 请在「车辆信息 -> Sport Data」主页查看。车主已反馈能看到水温、油温和转速。
 请保留默认 pid_map.ini。自行启用的标定优先。无法取得有效读数时显示 --。
@@ -845,8 +905,10 @@ If no new record appears, check the USB root, format, write access and glovebox 
   Unplug the USB after install to keep your glovebox USB free for CarPlay!
 - Prerequisite: CIC coding must have REMOTE_HMI = aktiv (same as bmw-cic-mmi CarPlay).
 - Universal across CIC firmware versions (C08..C1A):
-  * The installer selects MOST ID 17 on B0909-500-0920E Build 84 and ID 0 on other or unknown builds.
-    Copy both manifests. The installer chooses one on each run, including upgrades.
+  * Copy all three manifests. The installer selects MOST ID 17 on B0909-500-0920E Build 84,
+    ID 124 on B1003-500-0947B Build 51 and ID 0 on other or unknown builds.
+    Build 51 uses the Sport Data main page only. Its stock clock and split pane stay in place.
+    Upgrades on this build preserve hmi_profile.ini and native_try.lock.
   * Status-bar clock slot & Splitscreen auto-match hmi_profile.ini (built-in: B0909/CIC.C0D, B1009/K10234C, B1203 Build 72 & Build 105).
     Unknown firmware keeps the stock clock and split pane.
   * Oil temperature, RPM and speed show live values. Coolant status including Ready remains.
@@ -864,12 +926,15 @@ If no new record appears, check the USB root, format, write access and glovebox 
   * The four profiles are built in. Reference files are available under profiles/hmi_profiles/ in the source repository.
 - Upgrade behavior:
   * Existing customized pid_map.ini on CIC is preserved on upgrade (uninstall first to switch templates).
-  * Placing SDATA/hmi_profile.ini on the USB overwrites the existing profile (previous copy backed up to SDATA_EXPORT/).
+  * Except on the Build 51 above, SDATA/hmi_profile.ini on the USB replaces the existing profile
+    after a backup attempt to SDATA_EXPORT/.
 - Strictly read-only diagnostic allowlist (1A / 21 / 22 / 2C10 / 2C01|03(F2xx/F3xx) / 3E only). 0x14 & writes blocked.
 - Only the selected manifest is installed in Plugins/SDP. The installer leaves CPL and AAP files untouched.
   Check SDATA_INSTALL.log for the HMI build, detection source and connector id.
-  FAIL_ID17_IN_USE means another plugin has ID 17. FAIL_MANIFEST_ID means the selected file is missing or incorrect.
-  Both checks stop installation before changing any installed plugin.
+  FAIL_ID17_IN_USE or FAIL_ID124_IN_USE indicates a connector conflict. FAIL_MANIFEST_ID means
+  the selected file is missing or incorrect. FAIL_B1003_BUILD indicates inconsistent firmware data
+  or an unconfirmed ID 124 upgrade. FAIL_B1003_LAYOUT indicates a nonstandard plugin layout.
+  These checks stop installation before changing any installed plugin.
 - Language toggle (简体中文 / English / 繁體中文) built into the main page (persists to lang.cfg).
 
 Install steps:
@@ -885,8 +950,9 @@ Install steps:
 - 直接写入 CIC 内部持久运行（装完即可拔掉 U 盘，把原车手套箱 USB 口空出来接 CarPlay）。
 - 前置条件：CIC 编码需为 REMOTE_HMI = aktiv（与 bmw-cic-mmi CarPlay 相同）。
 - 全系 CIC 通用（C08~C1A）：
-  * 安装时自动匹配 MOST 连接器。B0909-500-0920E Build 84 用 17，其他版本及识别不到的版本用 0。
-    两份 manifest 都要复制到 U 盘。覆盖安装时也会重新匹配。
+  * 请将三份 manifest 一起复制到 U 盘。安装时自动匹配 MOST 连接器。B0909-500-0920E Build 84 用 17，
+    B1003-500-0947B Build 51 用 124，其他版本及识别不到的版本用 0。
+    该 Build 51 仅启用 Sport Data 主页面，保留原车顶栏和分屏，升级时保留 hmi_profile.ini 和 native_try.lock。
   * 顶部时间旁框与右侧分屏通过 11 符号指纹动态匹配 hmi_profile.ini（内置实车已验 B0909/CIC.C0D、B1009/K10234C、B1203 Build 72 与 Build 105）。
     无法匹配固件时保留原车顶栏和分屏。
   * 油温、转速、车速只显示实时值，保留水温旁的就绪等状态提示。
@@ -902,12 +968,13 @@ Install steps:
   * 四套配置均已内置，参考文件见源码仓库的 profiles/hmi_profiles/。
 - 升级说明：
   * 升级时默认保留车机上已自定义的 pid_map.ini（如需更换模板请先用卸载盘清理）。
-  * 手动放入 SDATA/hmi_profile.ini 会直接覆盖更新车机配置（旧版自动备份至 SDATA_EXPORT/）。
+  * 除上述 Build 51 外，手动放入 SDATA/hmi_profile.ini 会覆盖更新车机配置，更新前尝试备份到 SDATA_EXPORT/。
 - 严格只读诊断白名单（仅 1A/21/22/2C10/2C01|03(F2xx/F3xx)/3E），永久禁绝 0x14 清码与一切写/刷写服务。
 - 只把选中的配置装进 Plugins/SDP，不改动 CarPlay 和 Android Auto 文件。
   在 SDATA_INSTALL.log 里查 HMI build、source 和 connector id 可确认识别结果。
-  DONE 为 FAIL_ID17_IN_USE 表示其他插件已占用 17，FAIL_MANIFEST_ID 表示所选配置缺失或 ID 不符。
-  遇到这两种情况，安装器都会在改动车机插件前停止。
+  FAIL_ID17_IN_USE 或 FAIL_ID124_IN_USE 表示连接器冲突，FAIL_MANIFEST_ID 表示所选配置缺失或 ID 不符。
+  FAIL_B1003_BUILD 表示版本信息冲突或无法确认原有 ID 124 适用，FAIL_B1003_LAYOUT 表示插件目录结构不兼容。
+  遇到这些情况，安装器都会在改动车机插件前停止。
 - 主页面内置「界面语言」按钮，支持简体中文 / English / 繁體中文 三语一键循环切换并持久化。
 
 安装步骤：
@@ -1033,7 +1100,8 @@ def make_zip(src_dir: Path, zip_path: Path):
 def make_compact_installer(src: Path, archive: Path):
     """Ship only the installer pair and required files, never old status or user overrides."""
     payload = ("install.sh", "SDPlugin.so", "SDPlugin.manifest", "SDPlugin_0920E.manifest",
-               "SDPlugin.xml", "libsportdata_core.so", "sdata_helper", "pid_map.ini")
+               "SDPlugin_B1003.manifest", "SDPlugin.xml", "libsportdata_core.so",
+               "sdata_helper", "pid_map.ini")
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
         z.write(src / "copie_scr.sh", "copie_scr.sh")
         for name in payload:
@@ -1071,6 +1139,7 @@ def build_packages():
     if manifest.count(b"<id>0</id>") != 1:
         raise SystemExit("Expected exactly one default MOST connector in SDPlugin.manifest")
     (pay / "SDPlugin_0920E.manifest").write_bytes(manifest.replace(b"<id>0</id>", b"<id>17</id>"))
+    (pay / "SDPlugin_B1003.manifest").write_bytes(manifest.replace(b"<id>0</id>", b"<id>124</id>"))
     shutil.copy2(ASSETS / "SDPlugin.xml", pay / "SDPlugin.xml")
     shutil.copy2(ASSETS / "pid_map.ini", pay / "pid_map.ini")
     if HMI_PROFILES_DIR.exists():
@@ -1114,7 +1183,7 @@ def build_packages():
     print("=== USB Install & Uninstall Packages Built ===")
     for s in sums:
         print(" ", s)
-    nor_total = sum((pay / fn).stat().st_size for fn in ("SDPlugin.so", "SDPlugin_0920E.manifest", "SDPlugin.xml"))
+    nor_total = sum((pay / fn).stat().st_size for fn in ("SDPlugin.so", "SDPlugin_B1003.manifest", "SDPlugin.xml"))
     print(f"Max NOR Flash footprint (/mnt/EFS_RO/Hmi/data/ro/Plugins/SDP): {nor_total} bytes")
 
 

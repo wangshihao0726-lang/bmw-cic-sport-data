@@ -24,7 +24,7 @@ Native, strictly read-only live telemetry plugin for **BMW CIC HIGH** head units
 HmiMain (SH-4 QNX 6.3.2)
  ├── /mnt/EFS_RO/Hmi/data/ro/Plugins/SDP/        (NOR Flash, ultra-thin shim; 3-letter dir for C1A)
  │     ├── SDPlugin.so          (~14.4 KiB; hard limit <= 24,576 B; exports ONLY pluginAppInfo)
- │     ├── SDPlugin.manifest    (MOST ID 17 on 0920E Build 84, otherwise 0)
+ │     ├── SDPlugin.manifest    (17 on 0920E Build 84, 124 on 0947B Build 51, otherwise 0)
  │     └── SDPlugin.xml         (pure ASCII RHMI UI tree)
  └── /mnt/hbdebug/sdata/                         (Internal HDD, core engine & persistent state)
        ├── libsportdata_core.so (~120 KiB; exports ONLY sd_core_bind; dlopen'd by shim)
@@ -121,7 +121,7 @@ HmiMain (SH-4 QNX 6.3.2)
 - Fallback: TCP `127.0.0.1:10200` (**MOIP 1.2**).
 - **Pitfall 1 — Cold-boot race**: On real E92 B0909 hardware, `SDPlugin.so` starts at ~16.7s after power-on, whereas `CicHighAsnSecond` creates `mtp03-out` at ~34–42s. **Never permanently clear `qnx_allowed` on early open failure**; `sd_core_main.c` keeps `qnx_allowed` sticky and retries both modes each cycle (backoff capped at 3s before first connect).
 - **Pitfall 2 — Transient MOST `EV_ERROR` isolation**: A single MOST FBlock error (`OpType 0x0F/0x09`) returns `-2` from `sdata_moip_recv()` and `3` from `sdata_diag_query()`. **Do NOT tear down the session on `3`**; only `-1` (transport failure) triggers reconnect.
-- **Pitfall 3 — MOST connector selection.** Keep the three-letter `Plugins/SDP/` directory on all builds. The installer reads the HmiMain release string first, then checks the flash image if needed. Only when both are unavailable does it try the exact `H09451A` and `LxH_A_H09252A_CL13681_asn|3.11.3` pair. On `B0909-500-0920E Build 84`, the installer copies `SDPlugin_0920E.manifest` (ID 17) as `SDPlugin.manifest` and checks for conflicts before writing. Other and unidentified builds keep ID 0, including C1A (`M11432B`). Preserve the `dlopen("libecpp-ne.so.4")` fallback for `_Znwj` in `sd_plugin_shim.c`.
+- **MOST connector selection.** Keep the three-letter `Plugins/SDP/` directory. Use ID 17 for `B0909-500-0920E Build 84` and ID 124 for `B1003-500-0947B Build 51`. Where no HMI build is readable, require the exact L6Version and hbdata pair from `tools/make_install_usb.py`. All other builds use ID 0. Stop on a conflicting manifest or an unconfirmed existing 124. The only known coexistence exception for 124 is the stock A4AApp path. The 12-symbol Build 51 fingerprint blocks native hooks before an external profile or startup guard can take effect. Preserve `dlopen("libecpp-ne.so.4")` for `_Znwj` in `sd_plugin_shim.c`.
 - **Pitfall 4 — GMTP v1 (`mtp03`) control-channel flag `b[11]`**: Offline disassembly of `CicHighAsnSecond` `CGEventDeserializer` (identical across F18, F02, and B1009) proved that `b[11]=0x00` maps to `transType=0x10` (AsyncMost/MHP), causing remote F-series ZGW (`01 03`) to bounce back a 12-byte empty frame. `sdata_moip_send()` must set `pkt[11]=0x01u` (`transType=0x00`, standard MOST Control Channel/AMS) strictly when `m->proto_gmtp` is true, while keeping TCP `10200` MOIP 1.2 and `sdata_moip_build_request()` default `out[11]=0x00u` unchanged.
 - **F-series multi-tester UDS telemetry (`src/core/moip_ro.c`, `src/plugin/sd_core_main.c`)**: Parses and logs the full `registry 06:` table, probes `F7 -> FA -> F4 -> registered addresses`, locks onto the reachable route, always issues one read-only `22 F1 50` on non-default F-series tester routes (even when `1A 80` already returned a vendor) to activate the matching profile, supports generalized `22 40 00` lengths, and uses allowlisted read-only dynamic RAM block `2C 03 F3 03 -> 2C 01 F3 03 44 02 01 02 -> 22 F3 03` for oil temp (single-step NRC 31 does not break the session).
 
@@ -174,6 +174,10 @@ HmiMain (SH-4 QNX 6.3.2)
 | `MOIP reg06 dev:` | Registry 0x06 device addresses discovered during F-series multi-tester autoprobe. |
 | `MOIP raw[...]` | One-shot raw diagnostic frame dump for root-causing ZGW / GMTP protocol mismatches. |
 | `DME UDS F150` | F-series read-only `22 F1 50` ECU identification result used to select MSV90/MEVD17/MSD87 rules. |
+| `Fallback to TCP MOIP 1.2` | The native tester registered but engine and gateway probes stayed silent. TCP answered. Recheck engine identification before reporting support. |
+| `DDE7 UDS matched` | A recognized F-series `22 F1 50` index selects standard measurements without KWP blocks or gasoline offsets. |
+| `DDE7 KWP matched` | An E-series Bosch `1A 80` variant and diagnostic index matched. Check `2C1018810547` and `2C100458`. |
+| `N62_TUE2 matched` | A 31-byte DME identity matched. Expect a 55-byte `624000` reply with coolant and RPM only. |
 | `M57 DDE606 matched` | The stock map matched both hardware fields on the E61 525d. Check fresh `2C10` replies in `probe_hits.txt`. The paired request reads RPM then coolant. Each can fall back independently. Active user rules override automatic selection. |
 | `REVIVE` / `revive_count` | Autoprobe cleared dead candidates after 15s cooldown and resumed probing. |
 | `mtp03` open fails early then succeeds | Normal B0909 cold-boot timing (34–42s until `CicHighAsnSecond` publishes channel). |

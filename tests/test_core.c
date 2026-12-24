@@ -1431,6 +1431,117 @@ static void test_retry_interrupted_readings(void)
     puts("[PASS] test_retry_interrupted_readings");
 }
 
+static void test_n62_tue2(void)
+{
+    uint8_t id[32] = {0x5a, 0x80, 0, 0, 7, 0x60, 9, 0x23, 0, 0x22, 0, 0x20, '7', 'Q'};
+    uint8_t data[56] = {0x62, 0x40, 0};
+    sdata_pid_map_t map;
+    sdata_telemetry_t tel;
+    unsigned i, n;
+    id[18] = SDATA_DME_VENDOR_BOSCH;
+    assert(!sdata_is_n62_tue2(NULL, 31u));
+    for (i = 0; i <= sizeof(id); ++i)
+        assert(sdata_is_n62_tue2(id, i) == (i == 31u));
+    for (i = 0; i < 31u; ++i) {
+        int relevant = i < 2u || (i >= 4u && i <= 7u) || (i >= 10u && i <= 13u) || i == 18u;
+        id[i] ^= 1u;
+        assert(sdata_is_n62_tue2(id, 31u) == !relevant);
+        id[i] ^= 1u;
+    }
+    sdata_pid_map_load_n62_tue2(&map);
+    sdata_telemetry_init(&tel, 0u);
+    data[10] = 8u; data[11] = 0xf4u;
+    data[17] = 0x58u; data[18] = 0x8au;
+    assert(map.count >= 4u);
+    for (i = 0; i < map.count; ++i) {
+        sdata_pid_rule_t *rule = &map.rules[i];
+        assert(sdata_diag_allowed(rule->req, rule->req_len));
+        if (i >= 2u) {
+            assert(rule->ecu != SDATA_ECU_DME);
+            assert(rule->channel == SDATA_CH_VOLT || rule->channel == SDATA_CH_FUEL);
+            continue;
+        }
+        assert(rule->ecu == SDATA_ECU_DME && rule->dme_vendor == SDATA_DME_VENDOR_BOSCH);
+        assert(rule->req_len == 3u && rule->req[0] == 0x22u && rule->req[1] == 0x40u && !rule->req[2]);
+        for (n = 0u; n <= sizeof(data); ++n)
+            assert(sdata_pid_decode_and_apply(rule, data, n, &tel, 1u) == (n == 55u));
+        for (n = 0u; n < 3u; ++n) {
+            data[n] ^= 1u;
+            assert(!sdata_pid_decode_and_apply(rule, data, 55u, &tel, 2u));
+            data[n] ^= 1u;
+        }
+    }
+    assert(tel.ch[SDATA_CH_WT].value == 55 && tel.ch[SDATA_CH_RPM].value == 573);
+    assert(!tel.ch[SDATA_CH_OIL].valid);
+    data[10] = data[11] = data[18] = 0xffu;
+    for (i = 0u; i < 2u; ++i)
+        assert(!sdata_pid_decode_and_apply(&map.rules[i], data, 55u, &tel, 3u));
+    data[10] = data[11] = 0u; data[18] = 192u;
+    for (i = 0u; i < 2u; ++i)
+        assert(sdata_pid_decode_and_apply(&map.rules[i], data, 55u, &tel, 4u));
+    assert(tel.ch[SDATA_CH_RPM].value == 0 && tel.ch[SDATA_CH_WT].value == 96);
+    assert(!tel.ch[SDATA_CH_OIL].valid);
+    printf("[PASS] test_n62_tue2\n");
+}
+
+static void test_dde7_kwp(void)
+{
+    /* DIAG high/low, VAR ASCII. Nearby unsupported variants must stay generic. */
+    static const uint8_t ids[][3] = {
+        {0x10, 'W', 'A'}, {0x11, 'W', 'A'}, {0x20, 'W', 'A'},
+        {0x10, 'W', 'B'}, {0x11, 'W', 'B'}, {0x30, 'W', 'B'},
+        {0x40, 'W', 'B'}, {0x60, 'W', 'B'}, {0x10, 'W', 'D'},
+        {0x30, 'W', 'D'}, {0x10, 'W', 'E'}, {0x10, 'X', 'Y'},
+        {0x20, 'X', 'Y'}, {0x20, 'Z', 'Z'}
+    };
+    uint8_t ident[61] = {0x5a, 0x80};
+    uint8_t pair[7] = {0x6c, 0x10, 0x06, 0x8b, 0x45, 0x16};
+    sdata_pid_map_t map, sample;
+    sdata_telemetry_t t;
+    unsigned i;
+    ident[18] = SDATA_DME_VENDOR_BOSCH;
+    assert(!sdata_is_dde7_kwp(NULL, 60u));
+    for (i = 0; i < sizeof(ids) / sizeof(ids[0]); ++i) {
+        memcpy(ident + 11, ids[i], 3);
+        assert(sdata_is_dde7_kwp(ident, 31u));
+        assert(sdata_is_dde7_kwp(ident, 60u));
+        ident[10] = 1;
+        assert(!sdata_is_dde7_kwp(ident, 60u));
+        ident[10] = 0;
+    }
+    for (i = 0; i <= sizeof(ident); ++i)
+        assert(sdata_is_dde7_kwp(ident, i) == (i == 31u || i == 60u));
+    ident[12] = 'W'; ident[13] = 'B';
+    assert(!sdata_is_dde7_kwp(ident, 60u));  /* D71N47B0 */
+    ident[11] = 0x50;
+    assert(!sdata_is_dde7_kwp(ident, 60u));  /* D71N47D0 */
+    ident[11] = 0x10; ident[18] = SDATA_DME_VENDOR_SIEMENS;
+    assert(!sdata_is_dde7_kwp(ident, 60u));
+    ident[18] = SDATA_DME_VENDOR_BOSCH; ident[0] = 0x62;
+    assert(!sdata_is_dde7_kwp(ident, 60u));
+
+    sdata_pid_map_load_dde7_kwp(&map);
+    assert(!map.loaded_from_file && map.count == 16u);
+    assert(sdata_pid_map_load_file(&sample, "profiles/pid_maps/e84_20d_n47.ini") == 0);
+    assert(sample.loaded_from_file && sample.count == map.count);
+    assert(memcmp(sample.rules, map.rules, sizeof(map.rules)) == 0);
+    for (i = 0; i < map.count; ++i)
+        assert(sdata_diag_allowed(map.rules[i].req, map.rules[i].req_len));
+    sdata_telemetry_init(&t, 0u);
+    assert(!sdata_pid_decode_and_apply(&map.rules[0], pair, 5u, &t, 1u));
+    assert(!sdata_pid_decode_and_apply(&map.rules[0], pair, 7u, &t, 1u));
+    pair[1] = 0x11;
+    assert(!sdata_pid_decode_and_apply(&map.rules[1], pair, 6u, &t, 1u));
+    pair[1] = 0x10;
+    assert(sdata_pid_decode_and_apply(&map.rules[0], pair, 6u, &t, 1u));
+    assert(sdata_pid_decode_and_apply(&map.rules[1], pair, 6u, &t, 1u));
+    assert(t.ch[SDATA_CH_RPM].value == 837 && t.ch[SDATA_CH_WT].value == 76);
+    memset(pair + 2, 0xff, 4);
+    for (i = 0; i < 6u; ++i)
+        assert(!sdata_pid_decode_and_apply(&map.rules[i], pair, map.rules[i].min_rsp_len, &t, 2u));
+    puts("[PASS] test_dde7_kwp");
+}
+
 static void test_dde606_measurements(void)
 {
     uint8_t id[60] = { 0x5au, 0x80u, 0, 0, 0x07u, 0x81u, 0x11u, 0x51u };
@@ -1898,6 +2009,23 @@ static void test_thermal_live_values_and_split_title(void)
     printf("[PASS] test_thermal_live_values_and_split_title\n");
 }
 
+static void test_b1003_main_only(void)
+{
+    uint32_t syms[SDATA_HMI_SYM_COUNT] = {
+        0x08d02178u, 0x08d0e1b4u, 0x08d0e3acu, 0x08dc72f4u, 0x08d19278u,
+        0x08ce069cu, 0x08cbbf44u, 0x08d01bdcu, 0x08d3fdd0u, 0x08d47f3cu, 0x08d3e900u
+    };
+    unsigned i;
+    assert(sdata_native_b1003_main_only(syms, 0x08d3ff20u));
+    assert(!sdata_native_b1003_main_only(syms, 0x08d3ff24u));
+    for (i = 0u; i < SDATA_HMI_SYM_COUNT; ++i) {
+        syms[i] ^= 4u;
+        assert(!sdata_native_b1003_main_only(syms, 0x08d3ff20u));
+        syms[i] ^= 4u;
+    }
+    puts("[PASS] test_b1003_main_only");
+}
+
 static void test_f_series_uds_and_f303(void)
 {
     uint32_t idx = 0u;
@@ -1933,6 +2061,30 @@ static void test_f_series_uds_and_f303(void)
 
     assert(sdata_extract_f150_dme_info(r_dde7, sizeof(r_dde7), &idx, &prof) == SDATA_DME_VENDOR_BOSCH);
     assert(idx == 0x0f10a0u && prof == SDATA_F150_PROF_BOSCH_DIESEL);
+    {
+        static const uint32_t diesel[] = {0x0f10a0u, 0x0f17b0u, 0x0f17b4u, 0x0f17b8u,
+            0x0f17bcu, 0x0f1ef0u, 0x0f1740u, 0x0f18a0u, 0x0f1920u, 0x0f1f70u,
+            0x0f1f80u, 0x0f1f90u, 0x0f1fa0u};
+        uint8_t id[6] = {0x62, 0xf1, 0x50, 0x0f};
+        sdata_pid_map_t map;
+        unsigned i;
+        for (i = 0; i < sizeof(diesel) / sizeof(diesel[0]); ++i) {
+            id[4] = (uint8_t)(diesel[i] >> 8);
+            id[5] = (uint8_t)diesel[i];
+            assert(sdata_extract_f150_dme_info(id, 6u, &idx, &prof) == SDATA_DME_VENDOR_BOSCH);
+            assert(idx == diesel[i] && prof == SDATA_F150_PROF_BOSCH_DIESEL);
+            id[5] ^= 1u;
+            assert(sdata_extract_f150_dme_info(id, 6u, &idx, &prof) == SDATA_DME_VENDOR_ANY);
+        }
+        sdata_pid_map_load_dde7_uds(&map);
+        assert(!map.loaded_from_file && map.count == 10u);
+        for (i = 0; i < map.count; ++i) {
+            const sdata_pid_rule_t *r = &map.rules[i];
+            assert(sdata_diag_allowed(r->req, r->req_len));
+            if (r->ecu == SDATA_ECU_DME)
+                assert(r->req_len == 3u && r->req[0] == 0x22u && r->req[1] == 0xf4u);
+        }
+    }
 
     assert(sdata_extract_f150_dme_info(r_unk, sizeof(r_unk), &idx, &prof) == SDATA_DME_VENDOR_ANY);
     assert(idx == 0x123456u && prof == SDATA_F150_PROF_NONE);
@@ -2203,9 +2355,12 @@ int main(void)
     test_hmi_profile_i18n_and_pid_templates();
     test_bosch_mevd17_and_vendor_isolation();
     test_retry_interrupted_readings();
+    test_n62_tue2();
+    test_dde7_kwp();
     test_dde606_measurements();
     test_b1203_b105_and_cds_decode();
     test_thermal_live_values_and_split_title();
+    test_b1003_main_only();
     test_f_series_uds_and_f303();
     test_moip_fseries_enhancements();
     printf("ALL CORE UNIT TESTS PASSED.\n");

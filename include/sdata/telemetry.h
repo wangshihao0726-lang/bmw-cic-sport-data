@@ -149,12 +149,19 @@ uint8_t sdata_extract_1a80_vendor(const uint8_t *rsp, size_t len);
 /* #9. Match only the DDE606 hardware pair reported on the E61 525d. */
 int sdata_is_dde606_m57(const uint8_t *rsp, size_t len);
 void sdata_pid_map_load_dde606(sdata_pid_map_t *map);
+int sdata_is_n62_tue2(const uint8_t *rsp, size_t len);
+void sdata_pid_map_load_n62_tue2(sdata_pid_map_t *map);
+int sdata_is_dde7_kwp(const uint8_t *rsp, size_t len);
+/* The KWP map also has the standard UDS fallback. The UDS-only map never
+ * queries a KWP measurement block or interprets a gasoline DME offset. */
+void sdata_pid_map_load_dde7_kwp(sdata_pid_map_t *map);
+void sdata_pid_map_load_dde7_uds(sdata_pid_map_t *map);
 
 /* F 系 0x12 22 F1 50 (24-bit 诊断索引) 精细引擎配置类型 */
 #define SDATA_F150_PROF_NONE         0u
 #define SDATA_F150_PROF_SIEMENS_GAS  1u /* MSV90 (0F13E0) / MSD87 (0F1370/0F1380) */
 #define SDATA_F150_PROF_BOSCH_GAS    2u /* MEVD172 (0F13F0) / MEVD1724 (0F1810) / MEVD1725 / MEVD172Y / N55_ALP / DME_BX8 */
-#define SDATA_F150_PROF_BOSCH_DIESEL 3u /* DDE7 (0F10A0 / 0F17B0..BC / 0F1EF0) */
+#define SDATA_F150_PROF_BOSCH_DIESEL 3u /* DDE7, exact ECU 12 diagnostic index */
 
 /* 从 0x12 22 F1 50 应答 (62 F1 50 <b3 b4 b5>) 提取 DME 供应商、24-bit 诊断索引与引擎配置类型 */
 uint8_t sdata_extract_f150_dme_info(const uint8_t *rsp, size_t len,

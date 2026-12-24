@@ -61,6 +61,8 @@ void sdata_native_publish(const char *top_slot_utf8,
                           char col1[5][32],
                           char col2[5][16]);
 void sdata_native_publish_split_title(const char *title_utf8);
+/* B1003 Build 51 supports only the RHMI page, even with a locally generated profile. */
+int  sdata_native_b1003_main_only(const uint32_t *syms, uint32_t comm_adapter);
 int  sdata_native_decode_cds_speed(int spd_valid, uint16_t raw_spd, int32_t *out_kmh);
 int  sdata_native_decode_cds_raw(int temp_valid, uint8_t raw_wt, uint8_t raw_oil,
                                  int rpm_valid, uint16_t raw_rpm,

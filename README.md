@@ -2,6 +2,8 @@
 
 > **[v1.1.6](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/releases/tag/v1.1.6)** On supported CIC units, enabling the right pane in Sport Data changes the **Trip computer** menu item to **Sport Data**. The pane title stays **Trip computer**. RightFocus Test3 passed an in-car test. The merged v1.1.6 build still needs an in-car check.
 
+> **Overseas F10 and diesel support** includes automatic local TCP fallback for silent native gateways and separate E-series and F-series diesel profiles. See the compatibility tables below for the X1 20d, 525d, 535d and X5 4.8i.
+
 > **E/F 底盘通用（Universal for BMW E-Series & F-Series CIC）** — Free, source-available (non-commercial, excluding Anthropic / Claude), strictly read-only native live telemetry plugin for BMW CIC head units.
 > No external OBD dongle, no phone mirroring, no permanent USB stick required — runs natively inside `HmiMain` and coexists cleanly with `bmw-cic-mmi` CarPlay.
 
@@ -27,7 +29,7 @@
 - **Right splitscreen** uses the factory trip pane on supported builds. Turn on **Splitscreen** in Sport Data. If another view is open, push the controller right, select **Splitscreen content → Sport Data** and push left to return. If the menu still says **Trip computer**, select that entry. iDrive controls focus. Turning the setting off restores the **Trip computer** menu label and trip readings.
 - **Background polling** defaults to **On** for the status bar and split pane. Between batches the diagnostic connection closes briefly. With both displays off, leaving Sport Data stops polling in either mode.
 - **Multilingual UI**: Cycle between **简体中文**, **English**, and **繁體中文** directly from the main page (persists to `/mnt/hbdebug/sdata/lang.cfg`).
-- **Automatic MOST connector selection** uses ID `17` for `B0909-500-0920E Build 84` and ID `0` for all other or unidentified builds. Extract the complete installer each time. Only one manifest is installed in `Plugins/SDP/`. Check `SDATA_INSTALL.log` for the build, detection source and selected ID. The installer stops with `FAIL_ID17_IN_USE` if it detects a conflict.
+- **Automatic MOST connector selection** uses ID `17` on `B0909-500-0920E Build 84`, `124` on `B1003-500-0947B Build 51` and `0` otherwise. Keep all three manifests on the USB. The installer installs one and stops if it detects a conflict or cannot confirm an existing ID 124. See `SDATA_INSTALL.log` for details.
 - **CarPlay and Android Auto** keep their own `CPL` and `AAP` files. Sport Data keeps the status bar and splitscreen visible during CarPlay background audio, records `/dev/shmem/cpl.route` in diagnostics and honors `nobar.off` and `nosplit.off`.
 
 ---
@@ -38,7 +40,7 @@
 HmiMain (SH-4 QNX 6.3.2)
  ├── /mnt/EFS_RO/Hmi/data/ro/Plugins/SDP/     (~15–20 KB NOR Flash thin shim; 3-letter dir for C1A)
  │     ├── SDPlugin.so                        (exports 20-byte pluginAppInfo)
- │     ├── SDPlugin.manifest                  (MOST ID 17 on 0920E Build 84, otherwise 0)
+ │     ├── SDPlugin.manifest                  (17 on 0920E Build 84, 124 on 0947B Build 51, otherwise 0)
  │     └── SDPlugin.xml                       (pure ASCII, VehicleInformation -> Sport Data)
  └── /mnt/hbdebug/sdata/                      (internal HDD core engine & configs)
        ├── libsportdata_core.so               (native mtp03 GMTP v1 + TCP MOIP 1.2 fallback)
@@ -59,6 +61,8 @@ HmiMain (SH-4 QNX 6.3.2)
 | Firmware | Main Page + Live Bus | Status Bar + Splitscreen | Status |
 |---|---|---|---|
 | **CIC.C0D (`B0909-500-0920E Build 84`)** | Yes | Yes (built-in profile) | **Real-car verified (E92 330i N52 — full features)** |
+| **B1003-500-0947B Build 51** | ID 124 | Main page only | E60 530Li in #10. Existing profiles and the startup guard are preserved. |
+| **B1107 Build 11** | Yes | No built-in profile | Use the main page with #9 and #11. |
 | **CIC.C10 / K10234C (`B1009-500-1023AJ Build 100`, F02 etc.)** | Yes | Yes (built-in B1009 profile) | **F02 N52 main page / right splitscreen / speed / fuel / voltage real-car verified; engine coolant/oil/RPM `v1.1.0` includes GMTP `b[11]=0x01` & F-series UDS fix (Mock-verified, pending real-car re-test)** |
 | **CIC.C1A (`B1203-490-1143A Build 72` / `M11432B`)** | Yes | Yes (built-in B1203 profile, `sub1`/`sub4` MI hooks included) | **Real-car verified: E89 Z4 28i N20 (all 5 telemetry items + right splitscreen working perfectly); E82 1M N54 (main + split verified); E84 X1 N20 / E9x LCI `M11432B` (main verified); `v1.0.4` `sub4` bar fix included** |
 | **CIC.C1A (`B1203-490-1215A Build 105`, F-series)** | Yes | Yes (built-in Build 105 profile + 65s boot-guarded native CDS source) | **F18 main page / speed / fuel / battery voltage real-car verified; engine coolant/oil/RPM `v1.1.0` includes native `mtp03` + GMTP `b[11]=0x01` fix & multi-tester autoprobe UDS polling (Mock-verified, pending real-car re-test)** |
@@ -73,6 +77,10 @@ HmiMain (SH-4 QNX 6.3.2)
 | **N55 / N20 / late N46 (`MEVD17.2` / `MEVD17.2.4` / `MEV17N46`)** | **E89 Z4 28i (N20)**, **E84 X1 (N20)**, E82/E9x LCI, F10, F25 | `e8x_e9x_f10_n55_n20_mevd172.ini` | **E89 Z4 28i (N20 / `MEVD17.2.4`) real-car verified (all 5 telemetry items + right splitscreen working perfectly)**; **E84 X1 load & `mtp03` verified**; Bosch vendor auto-detect & DIDs built in |
 | **S65 / S85 (`MSS60` / `MSS65`)** | E9x M3, E60 M5, E63 M6 | `e9x_m3_e60_m5_s65_s85.ini` | Candidate (community verify) |
 | **N63 / S63 V8 (`MSD85` / `MEVD17.2.8`)** | E70/E71, F01, F10/F12 | `e70_f01_f10_n63_s63_v8.ini` | Candidate (community verify) |
+| **Overseas F10** | 523i MSV90 (#3), 535d (#4) | Automatic | If native routing receives no replies, try local TCP. EU/US in-car confirmation is pending. Gateway access alone does not establish engine readings or native UI support. |
+| **F-series UDS diesel** | Recognized N47/N57 DDE7 variants | Automatic by `22 F1 50` | Standard `22 F4xx` readings where supported. Silent or invalid signals show `--`. No 535d-specific temperature calibration has been confirmed. |
+| **E-series KWP diesel** | X1 E84 20d N47 (#2) and matching DDE7 variants | Automatic by `1A 80` | Replayed the X1 temperature and RPM samples. The optional [E84 map](profiles/pid_maps/e84_20d_n47.ini) is for a confirmed matching ECU only. |
+| **N62_TUE2** | E70 X5 4.8i (#11) | Automatic on a matching DME | Coolant and RPM replayed from a 55-byte reply. Oil temperature remains blank. |
 | **M57 DDE606** | E61 LCI 525d in [#9](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/issues/9) | Automatic with the default `pid_map.ini` | The [owner’s photo](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/issues/9#issuecomment-8028837571) shows coolant, oil and RPM on this car. |
 | **Other M57 / N47 / N57 Diesel (`DDE6` / `DDE7`)** | E60/E70/E9x/F10 | `diesel_m57_n47_n57_dde.ini` | Candidate (community verify) |
 | **Generic OBD-II / UDS (`22 F4xx` + `21 0A`)** | Most BMW engines | `obd_uds_generic_fallback.ini` | Built-in fallback |

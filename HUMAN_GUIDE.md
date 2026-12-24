@@ -88,7 +88,7 @@ Keep power stable. Some early systems take longer to identify the firmware. The 
 - In `SD116.TXT` at the root of the drive, find the last `SD116 START`. `INSTALLED_REBOOTING` means an update was written. `UP_TO_DATE_NO_REBOOT` means the files matched on that pass. Both can appear after a second scan.
 - If there is no new record, check the USB root, format, write access and glovebox port. `FAIL_LAYOUT` means the matching `SDATA/install.sh` is missing. `FAIL_HELPER` means verification could not start. Extract the same complete ZIP to a clean drive and try again.
 - Check the USB drive on a computer. `OK` in `DONE` confirms the file checks passed. Confirm the menu entry on the CIC.
-- Look for `HMI build=` in `SDATA_INSTALL.log`. Expect `connector id=17` on `B0909-500-0920E Build 84` and `0` on all other or unknown builds. If `DONE` contains `FAIL_ID17_IN_USE`, the log identifies the other plugin.
+- Look for `HMI build=` in `SDATA_INSTALL.log`. Expect `connector id=17` on `B0909-500-0920E Build 84`, `124` on `B1003-500-0947B Build 51` and `0` otherwise. If you see `FAIL_ID17_IN_USE`, `FAIL_ID124_IN_USE` or `FAIL_B1003_BUILD`, keep the log and check the firmware and existing plugins before retrying.
 - *Optional manual reboot*: Place an empty file named `noreboot.off` inside `SDATA/` to skip auto-reboot.
 
 ### Step 5: Enjoy!
@@ -119,6 +119,9 @@ All 5 live numbers are ready to go!
   - **Off** keeps diagnostics idle until you open Sport Data. Leave the page before opening CIC Live Monitor, BMW Diagnostics or another diagnostic app. The top bar and split pane stop showing Sport Data outside the page. Your display choices are saved.
   - **On** (default) keeps data available for either display. The app briefly releases the connection between batches, so updates can pause. Other apps may still encounter contention. With both displays disabled, Sport Data disconnects on exit in either mode.
   - The CIC remembers this setting after a restart.
+- **F10 523i and 535d**. If the native gateway stays silent, Sport Data tries the CIC’s local TCP connection automatically. A responsive gateway can still lack individual readings. On units without Chinese fonts, use row 8 to select English.
+- **Diesel models**. Leave the default `pid_map.ini` in place for automatic detection. Supported E-series DDE7 units use the X1 E84 20d measurement blocks. F-series diesels use supported standard readings. Active custom maps take priority. A missing value shows `--`.
+- **E70 X5 4.8i N62_TUE2**. Check the main page for coolant and RPM on a matching ECU. The oil field stays blank. **E60 530Li B1003 Build 51** also uses only the main page. Keep the existing HMI profile and startup guard in place.
 - **E61 525d, M57 ([#9](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/issues/9))**. Keep the default `pid_map.ini`. A matching DDE606 selects the new readings automatically. Active custom rules take priority. On B1107 Build 11, check the main Sport Data page. The factory clock and split pane stay unchanged. If a reading is missing, insert the same installer again after using the new version and check the newest `SDATA_EXPORT/sdata.log` and `probe_hits.txt`. Remove vehicle identifiers before sharing logs.
 - **CarPlay**: Fully compatible — when CarPlay is active, this plugin politely steps aside from the top bar.
 

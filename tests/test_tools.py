@@ -181,6 +181,8 @@ exec "{real_cp}" "$@"
     shutil.copy2(ROOT / "assets" / "sdata" / "SDPlugin.manifest", pay / "SDPlugin.manifest")
     (pay / "SDPlugin_0920E.manifest").write_bytes(
         (pay / "SDPlugin.manifest").read_bytes().replace(b"<id>0</id>", b"<id>17</id>"))
+    (pay / "SDPlugin_B1003.manifest").write_bytes(
+        (pay / "SDPlugin.manifest").read_bytes().replace(b"<id>0</id>", b"<id>124</id>"))
     shutil.copy2(ROOT / "assets" / "sdata" / "SDPlugin.xml", pay / "SDPlugin.xml")
     shutil.copy2(ROOT / "assets" / "sdata" / "pid_map.ini", pay / "pid_map.ini")
     host_helper = _get_host_sdata_helper(sb)
@@ -196,7 +198,8 @@ class TestKshScriptsAndSyntax(unittest.TestCase):
             src = Path(td) / "usb"
             (src / "SDATA").mkdir(parents=True)
             payload = ("install.sh", "SDPlugin.so", "SDPlugin.manifest", "SDPlugin_0920E.manifest",
-                       "SDPlugin.xml", "libsportdata_core.so", "sdata_helper", "pid_map.ini")
+                       "SDPlugin_B1003.manifest", "SDPlugin.xml", "libsportdata_core.so",
+                       "sdata_helper", "pid_map.ini")
             for name in ("copie_scr.sh", "LICENSE", "README.txt", "DONE", "SD115.TXT", "SD116.TXT",
                          "SDATA/noreboot.off", "SDATA/hmi_profile.ini", "SDATA_INSTALL.log"):
                 (src / name).write_text(name)
@@ -207,6 +210,7 @@ class TestKshScriptsAndSyntax(unittest.TestCase):
             with zipfile.ZipFile(archive) as z:
                 expected = {"copie_scr.sh", "SDATA/LICENSE", "SDATA/README.txt"}
                 expected.update("SDATA/" + name for name in payload)
+                self.assertEqual(len(z.namelist()), 12)
                 self.assertEqual(set(z.namelist()), expected)
                 for name in expected:
                     self.assertEqual(z.read(name), Path(name).name.encode())
@@ -393,6 +397,108 @@ class TestLiveKshInstallerAndDumper(unittest.TestCase):
                 mf = sb / "mnt/EFS_RO/Hmi/data/ro/Plugins/SDP/SDPlugin.manifest"
                 self.assertEqual(ET.parse(mf).findtext(".//pluginAppConnector/id"), str(expected),
                                  r.stdout)
+
+    def test_b1003_match_and_reinstall(self):
+        banner = b"CIC_L6_Release B1003-500-0947B Build 51 - Rev:34870(+LC)\0"
+        for source in ("direct", "flash", "pair", "fresh", "partial", "other", "near"):
+            with self.subTest(source=source), tempfile.TemporaryDirectory() as td:
+                sb = Path(td)
+                mounts = _create_sandbox_base(sb, "/dev/fs0p3 32768 26830 5938 82% /mnt/EFS_RO")
+                plug, hdd = sb / "mnt/EFS_RO/Hmi/data/ro/Plugins", sb / "mnt/hbdebug/sdata"
+                stock = plug / "A4AApp/A4AApp.manifest"
+                stock.parent.mkdir()
+                a4a = b"<pluginAppConnector><type>MOST</type><id>124</id></pluginAppConnector>"
+                stock.write_bytes(a4a)
+                alt = sb / "mnt/hbuser/eu/ro/Plugins"
+                alt.mkdir(parents=True)
+                if source in ("pair", "partial"):
+                    (sb / "etc").mkdir()
+                    (sb / "etc/L6Version.txt").write_bytes(b" I09466A\r\n")
+                    if source == "pair":
+                        (sb / "mnt/hbdata").mkdir()
+                        (sb / "mnt/hbdata/.version").write_bytes(b"LxH_A_I09471A_CL34325_asn|4.6.11\n")
+                else:
+                    path = sb / ("dev/fs0" if source == "flash" else "usr/Hmi/bin/HmiMain")
+                    path.parent.mkdir(parents=True)
+                    raw = banner.replace(b"0947B", b"0947A") if source == "other" else banner
+                    if source == "near":
+                        raw = banner.replace(b"51 -", b"510 -")
+                    path.write_bytes(bytes(4094) + raw)
+                target = plug / "SDP/SDPlugin.manifest"
+                expected = 0 if source in ("partial", "other", "near") else 124
+                saved = {}
+                if source in ("direct", "flash", "pair"):
+                    target.parent.mkdir()
+                    prev = "SDPlugin_B1003.manifest" if source == "pair" else "SDPlugin.manifest"
+                    shutil.copy2(sb / "usb/SDATA" / prev, target)
+                    hdd.mkdir()
+                    saved = {"hmi_profile.ini": b"owner profile\n", "native_try.lock": b"2\n",
+                             "pid_map.ini": b"# owner map\n", "lang.cfg": b"zh\n", "poll_bg.cfg": b"0\n",
+                             "shim.log": b"GUARD_TRIPPED\n", "split_bar.cfg": b"1\n", "top_bar.cfg": b"3\n"}
+                    for name, data in saved.items():
+                        (hdd / name).write_bytes(data)
+                    (sb / "usb/SDATA/hmi_profile.ini").write_bytes(b"stale USB profile\n")
+                for repeat in (False, True):
+                    if mounts.exists():
+                        mounts.unlink()
+                    r = self._run_sandboxed(_sandbox_install_script(inst_mod.INSTALL_SH, sb), sb)
+                    self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                    self.assertIn("UP_TO_DATE_NO_REBOOT" if repeat else "INSTALLED_REBOOTING", r.stdout)
+                    self.assertEqual(mounts.exists(), not repeat)
+                    self.assertEqual(ET.parse(target).findtext(".//pluginAppConnector/id"), str(expected))
+                    self.assertEqual(stock.read_bytes(), a4a)
+                    self.assertEqual((alt / "SDP").exists(), expected == 0)
+                    for name, data in saved.items():
+                        self.assertEqual((hdd / name).read_bytes(), data)
+                        self.assertEqual((sb / "usb/SDATA_EXPORT" / name).read_bytes(), data)
+
+    def test_b1003_protect_existing_install_on_mismatch_or_failed_copy(self):
+        for cause, error in (("unknown", "FAIL_B1003_BUILD"), ("mixed", "FAIL_B1003_BUILD"),
+                             ("conflicting", "FAIL_B1003_BUILD"), ("remap", "FAIL_B1003_LAYOUT"),
+                             ("conflict", "FAIL_ID124_IN_USE"), ("wrong", "FAIL_MANIFEST_ID"),
+                             ("copy", "FAIL_COPY_MANIFEST")):
+            with self.subTest(cause=cause), tempfile.TemporaryDirectory() as td:
+                sb = Path(td)
+                mounts = _create_sandbox_base(sb, "/dev/fs0p3 32768 26830 5938 82% /mnt/EFS_RO",
+                                               fail_cp_substr="SDPlugin.manifest" if cause == "copy" else "")
+                stock = sb / "usb/SDATA/SDPlugin.manifest"
+                selected = sb / "usb/SDATA/SDPlugin_B1003.manifest"
+                target = sb / "mnt/EFS_RO/Hmi/data/ro/Plugins/SDP/SDPlugin.manifest"
+                target.parent.mkdir()
+                before = (stock if cause == "copy" else selected).read_bytes()
+                target.write_bytes(before)
+                hdd = sb / "mnt/hbdebug/sdata"
+                hdd.mkdir()
+                (hdd / "native_try.lock").write_bytes(b"2\n")
+                if cause != "unknown":
+                    (sb / "usr/Hmi/bin").mkdir(parents=True)
+                    (sb / "usr/Hmi/bin/HmiMain").write_bytes(b"CIC_L6_Release B1003-500-0947B Build 51\0")
+                if cause == "mixed":
+                    (sb / "etc").mkdir()
+                    (sb / "etc/L6Version.txt").write_bytes(b"H09451A\n")
+                elif cause == "conflicting":
+                    (sb / "dev").mkdir()
+                    (sb / "dev/fs0").write_bytes(b"CIC_L6_Release B0909-500-0920E Build 84\0")
+                elif cause == "remap":
+                    (sb / "mnt/hbuser/eu/ro/Plugins/SDP").mkdir(parents=True)
+                elif cause == "conflict":
+                    other = sb / "mnt/hbuser/eu/ro/Plugins/A4AApp/A4AApp.manifest"
+                    other.parent.mkdir(parents=True)
+                    other.write_bytes(b"<pluginAppConnector><id>5</id></pluginAppConnector>"
+                                      b"<pluginAppConnector><id> 00124\n</id></pluginAppConnector>")
+                elif cause == "wrong":
+                    shutil.copy2(stock, selected)
+                r = self._run_sandboxed(_sandbox_install_script(inst_mod.INSTALL_SH, sb), sb)
+                self.assertNotEqual(r.returncode, 0, r.stdout)
+                self.assertEqual((sb / "usb/DONE").read_text().strip(), error, r.stdout)
+                self.assertEqual(target.read_bytes(), before)
+                self.assertEqual((hdd / "native_try.lock").read_bytes(), b"2\n")
+                self.assertFalse((sb / "tmp/sdata_need_reboot").exists())
+                if cause == "copy":
+                    self.assertIn("mount -ur", mounts.read_text())
+                else:
+                    self.assertFalse(mounts.exists())
+                    self.assertFalse((hdd / "libsportdata_core.so").exists())
 
     def test_auto_connector_preflight(self):
         for reason in ("conflict", "second_conflict", "missing", "wrong", "truncated"):
@@ -1112,6 +1218,8 @@ class TestPackagingAndCompliance(unittest.TestCase):
                         self.assertEqual(default.count(b"<id>0</id>"), 1)
                         self.assertEqual(zf.read("SDATA/SDPlugin_0920E.manifest"),
                                          default.replace(b"<id>0</id>", b"<id>17</id>"))
+                        self.assertEqual(zf.read("SDATA/SDPlugin_B1003.manifest"),
+                                         default.replace(b"<id>0</id>", b"<id>124</id>"))
                     elif zname == "BMW-CIC-SportData-Uninstall.zip":
                         self.assertIn("SDATA_UNINSTALL/sdata_helper", names)
                     readme = zf.read(prefix + "README.txt").decode("utf-8")
