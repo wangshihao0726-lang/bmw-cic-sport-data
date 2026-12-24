@@ -422,6 +422,9 @@ typedef struct sdata_native_state {
     unsigned            split_pending_count;
     const char         *split_pending[8];
     int                 split_ok_logged;
+    int                 split_in_set;
+    int                 split_filtered;
+    int                 split_filter_logged;
 
     /* 原生 CDS/Proxy 遥测快照（受 g_nat_mtx 保护）与主线程状态 */
     sdata_native_cds_sample_t cds_sample;
@@ -1539,19 +1542,29 @@ typedef struct {
     unsigned sc_model, model_focus;
     unsigned tree_slot;
     uintptr_t tree_visible, list_locked;
+    uintptr_t list_table, set_text, find_cmd;
+    unsigned words, text_slot, cmd_slot; /* words include the two ABI header words */
 } split_layout_t;
 
 static const split_layout_t *split_layout(void)
 {
     static const split_layout_t layouts[] = {
         { SDATA_B0909_ZTV_BC2_CTRL, SDATA_B0909_ZTV_SPLITSCREEN_CTRL,
-          0x08c42bd0u, 0x084e7054u, 44u, 216u, 23u, 0x086d0588u, 0x086cfde8u },
+          0x08c42bd0u, 0x084e7054u, 44u, 216u, 23u, 0x086d0588u, 0x086cfde8u,
+          SDATA_B0909_ZTV_CHMILIST, SDATA_B0909_FN_LIST_SET_TEXT, SDATA_B0909_FN_LIST_FIND_CMD,
+          129u, 59u, 76u },
         { SDATA_B1009_ZTV_BC2_CTRL, SDATA_B1009_ZTV_SPLITSCREEN_CTRL,
-          0x08f1bae8u, 0x085f240cu, 44u, 112u, 24u, 0x0883d8a4u, 0x0883d14cu },
+          0x08f1bae8u, 0x085f240cu, 44u, 112u, 24u, 0x0883d8a4u, 0x0883d14cu,
+          SDATA_B1009_ZTV_CHMILIST, SDATA_B1009_FN_LIST_SET_TEXT, SDATA_B1009_FN_LIST_FIND_CMD,
+          127u, 58u, 74u },
         { SDATA_B1203_ZTV_BC2_CTRL, SDATA_B1203_ZTV_SPLITSCREEN_CTRL,
-          0x091f5260u, 0x0868b264u, 48u, 112u, 24u, 0x088ff3f8u, 0x088febd4u },
+          0x091f5260u, 0x0868b264u, 48u, 112u, 24u, 0x088ff3f8u, 0x088febd4u,
+          SDATA_B1203_ZTV_CHMILIST, SDATA_B1203_FN_LIST_SET_TEXT, SDATA_B1203_FN_LIST_FIND_CMD,
+          120u, 58u, 74u },
         { SDATA_B1203_B105_ZTV_BC2_CTRL, SDATA_B1203_B105_ZTV_SPLITSCREEN_CTRL,
-          0x091f6b0cu, 0x0868b464u, 48u, 112u, 24u, 0x088ff6bcu, 0x088fee98u }
+          0x091f6b0cu, 0x0868b464u, 48u, 112u, 24u, 0x088ff6bcu, 0x088fee98u,
+          SDATA_B1203_B105_ZTV_CHMILIST, SDATA_B1203_B105_FN_LIST_SET_TEXT,
+          SDATA_B1203_B105_FN_LIST_FIND_CMD, 120u, 58u, 74u }
     };
     unsigned i;
     for (i = 0; i < sizeof(layouts)/sizeof(layouts[0]); ++i) {
@@ -1559,6 +1572,11 @@ static const split_layout_t *split_layout(void)
         if (g_nat.ztv_bc2_ctrl == l->bc2 && g_nat.ztv_splitscreen_ctrl == l->sc &&
             g_nat.ztv_split_model == l->model && (uintptr_t)g_nat.fn_bc2_units == l->units &&
             (uintptr_t)g_nat.fn_list_isvis1 == l->list_locked &&
+            g_nat.ztv_chmilist == l->list_table &&
+            (uintptr_t)g_nat.fn_list_set_text == l->set_text &&
+            (uintptr_t)g_nat.fn_list_find_cmd == l->find_cmd &&
+            g_nat.prof.vt_list_settext == l->text_slot &&
+            g_nat.prof.vt_list_findcmd == l->cmd_slot &&
             g_nat.prof.off_sc_optlist == l->sc_model + 12u &&
             g_nat.prof.off_bc2_list == l->sc_model + 28u) return l;
     }
@@ -1987,15 +2005,123 @@ int sdata_native_split_busy(void)
     return phase == SPLIT_RIGHT || phase == SPLIT_PICKER || phase == SPLIT_SETTLING;
 }
 
+/* The trip computer publishes its start, travel and average pairs between
+ * timer ticks. Only its secondary list gets a private copy of the dispatch
+ * table. Keep the original setter available for late calls across shutdown
+ * and reinitialization. Nothing in this table refers to a cached CIC object. */
+static struct {
+    void *table[129];
+    void **factory;
+    list_set_text_fn original;
+} g_trip_text;
+
+static void *split_live_trip(const split_layout_t *l, void **ctrl)
+{
+    void *list;
+    void **vt;
+    *ctrl = find_controller_ro("CVehBoardComputer2Controller");
+    if (!is_valid_hmi_ptr(*ctrl) || *(void ***)*ctrl != (void **)(l->bc2 + 8u))
+        return (void *)0;
+    list = *(void **)((char *)*ctrl + g_nat.prof.off_bc2_list);
+    if (!is_valid_hmi_ptr(list)) return (void *)0;
+    vt = *(void ***)list;
+    if (vt == (void **)l->list_table + 2 ||
+        (vt == &g_trip_text.table[2] && g_trip_text.factory == (void **)l->list_table))
+        return list;
+    return (void *)0;
+}
+
+static int split_trip_visible(const split_layout_t *l, void *list)
+{
+    return ((obj_is_vis_fn)g_nat.fn_list_isvis2)(list) &&
+           split_list_visible(list, l->tree_slot, l->tree_visible) == 1;
+}
+
+/* Native updates normally own a CListLock. Do not lock, unlock, call a
+ * setter, or log inside that batch. Leave an already painted pair in place
+ * only while this exact pane is passive. A right push or picker can occur
+ * before the next timer tick, so sample live focus before any BC2 lookup. */
+static int split_keep_cell(void *list, int row, int col)
+{
+    split_rows_t *s = &g_nat.split_rows;
+    const split_layout_t *l;
+    void *ctrl;
+    int cmd = split_cell_command(s, list, row, col);
+    if (!cmd) return 0;
+    l = split_layout();
+    if (l && g_nat.split_phase == SPLIT_LEFT && split_sample(l, 1) == SPLIT_LEFT &&
+        split_live_trip(l, &ctrl) == list && ctrl == s->controller &&
+        *(void ***)list == &g_trip_text.table[2] && split_trip_visible(l, list) &&
+        ((list_find_cmd_fn)g_nat.fn_list_find_cmd)(list, cmd) == row &&
+        !g_nat.shutting_down && g_nat.armed) return 1;
+    s->visible_last = 0; /* a passed-through pair needs a full repaint on return */
+    return 0;
+}
+
+static void split_trip_set_text(void *list, const void *item, int row, int col)
+{
+    ++g_nat.in_hook;
+    ++g_nat.split_in_set;
+    if (g_nat.split_in_set == 1 && g_nat.armed && g_nat.fp_ok &&
+        !g_nat.shutting_down && !g_nat.guard_tripped && split_keep_cell(list, row, col)) {
+        g_nat.split_filtered = 1;
+    } else {
+        if (g_nat.split_in_set > 1 && split_cell_command(&g_nat.split_rows, list, row, col))
+            g_nat.split_rows.visible_last = 0;
+        g_trip_text.original(list, item, row, col);
+    }
+    --g_nat.split_in_set;
+    --g_nat.in_hook;
+}
+
+static int split_attach_text(const split_layout_t *l, void *list)
+{
+    void **base = (void **)l->list_table;
+    if (g_nat.shutting_down || !g_nat.armed || g_nat.guard_tripped) return 0;
+    if (*(void ***)list == &g_trip_text.table[2]) return g_trip_text.factory == base;
+    if (*(void ***)list != base + 2 || l->words > sizeof(g_trip_text.table)/sizeof(void *) ||
+        l->text_slot + 2u >= l->words || l->cmd_slot + 2u >= l->words ||
+        l->tree_slot + 2u >= l->words ||
+        base[l->text_slot + 2u] != g_nat.fn_list_set_text ||
+        base[l->cmd_slot + 2u] != g_nat.fn_list_find_cmd ||
+        (uintptr_t)base[l->tree_slot + 2u] != l->tree_visible) return 0;
+    if (!g_trip_text.factory) {
+        memcpy(g_trip_text.table, base, l->words * sizeof(void *));
+        g_trip_text.original = (list_set_text_fn)g_nat.fn_list_set_text;
+        g_trip_text.table[l->text_slot + 2u] = (void *)&split_trip_set_text;
+        g_trip_text.factory = base;
+    }
+    if (g_trip_text.factory != base ||
+        g_trip_text.table[l->text_slot + 2u] != (void *)&split_trip_set_text) return 0;
+    *(void ***)list = &g_trip_text.table[2];
+    return 1;
+}
+
+static void split_detach_text(void *list)
+{
+    if (list && g_trip_text.factory && *(void ***)list == &g_trip_text.table[2])
+        *(void ***)list = g_trip_text.factory + 2;
+}
+
+static void split_restore_live_text(void)
+{
+    const split_layout_t *l;
+    void *ctrl;
+    if (!g_trip_text.factory || g_nat.in_cb || g_nat.in_hook) return;
+    l = split_layout();
+    if (l) split_detach_text(split_live_trip(l, &ctrl));
+}
+
 static void split_tick(int enabled, char values[5][32], char units[5][16])
 {
     const split_layout_t *l = split_layout();
     split_rows_t *s = &g_nat.split_rows;
     void *ctrl, *list;
-    int shown, k, row[5], force;
+    int shown, k, row[5], force, guarded;
     enum split_phase phase;
     enum split_action action;
     if (!l) {
+        s->visible_last = 0;
         if (!g_nat.split_layout_miss && enabled) {
             g_nat.split_layout_miss = 1;
             split_trace("native: split focus/refresh layout unavailable; retaining factory panel");
@@ -2010,47 +2136,54 @@ static void split_tick(int enabled, char values[5][32], char units[5][16])
     if (g_nat.shutting_down || !g_nat.armed ||
         split_trip_blocked(s, phase != SPLIT_LEFT, enabled)) return;
 
-    ctrl = find_controller_ro("CVehBoardComputer2Controller");
-    if (!is_valid_hmi_ptr(ctrl) || *(void ***)ctrl != (void **)(l->bc2 + 8u)) {
-        s->visible_last = 0;
-        return;
-    }
-    list = *(void **)((char *)ctrl + g_nat.prof.off_bc2_list);
-    if (!is_valid_hmi_ptr(list) || *(void ***)list != (void **)(g_nat.ztv_chmilist + 8u)) {
+    list = split_live_trip(l, &ctrl);
+    if (!list) {
         s->visible_last = 0;
         return;
     }
     split_bind_trip(s, ctrl, list);
+    if (g_nat.split_filtered && !g_nat.split_filter_logged) {
+        g_nat.split_filter_logged = 1;
+        split_trace("R2: kept passive trip cells on native update");
+    }
     /* The historical profile name is "isvis1". This is the lock-state
      * predicate used by both the stock setter and CListLock destructor.
      * Only the GUI thread may update a ready, passive list. */
-    shown = ((obj_is_vis_fn)g_nat.fn_list_isvis2)(list)
-            ? split_list_visible(list, l->tree_slot, l->tree_visible) : 0;
+    shown = split_trip_visible(l, list);
     if (shown == 1 && ((obj_is_vis_fn)g_nat.fn_list_isvis1)(list)) shown = 0;
+    if (*(void ***)list != &g_trip_text.table[2]) s->visible_last = 0;
     action = split_plan(s, enabled, shown, phase != SPLIT_LEFT, values, units);
     if (action == SPLIT_IDLE || g_nat.shutting_down || !g_nat.armed) return;
     if (action == SPLIT_RESTORE) {
         /* OFF only, once, on the same visible list after focus has returned.
          * The native call may replace the list. Do not touch it afterwards. */
         s->painted = 0;
+        split_detach_text(list);
         ((bc2_units_fn)g_nat.fn_bc2_units)(ctrl, (void *)0);
         split_trace("RF1: stock trip restored on OFF");
         return;
     }
-    for (k = 0; k < 5; ++k) {
+    for (k = 0; k < 5; ++k)
         row[k] = ((list_find_cmd_fn)g_nat.fn_list_find_cmd)(list, k + 1);
-        if (row[k] < 0) return;
-    }
+    if (!split_track_rows(s, row)) return;
+    /* Install only on this verified instance, before any setter can
+     * replace it. No cells are claimed until the first paint completes. */
+    guarded = split_attach_text(l, list);
+    if (g_nat.shutting_down || !g_nat.armed) return;
     /* The factory text setter supports direct cell updates. Never lock the
      * list, change its selection, modify its parent labels or send a key. */
     force = split_full_refresh(s);
     for (k = 0; k < 5; ++k) {
-        if (force || !sdata_str_eq(s->values[k], values[k]))
+        if (force || !sdata_str_eq(s->values[k], values[k]) ||
+            !sdata_str_eq(s->units[k], units[k])) {
             list_set_cell_utf8(list, values[k], row[k], 1);
-        if (force || !sdata_str_eq(s->units[k], units[k]))
             list_set_cell_utf8(list, units[k], row[k], 2);
+        }
     }
     split_painted(s, values, units);
+    /* A plain factory table falls back to paired timer updates. Never
+     * dereference a list after its final setter has returned. */
+    if (!guarded) s->visible_last = 0;
     g_nat.native_op_done = 1;
     if (!g_nat.split_ok_logged) {
         g_nat.split_ok_logged = 1;
@@ -2465,7 +2598,7 @@ void sdata_native_try_arm(void)
         g_nat.armed = 1;
         g_nat.status = SDATA_NATIVE_ACTIVE;
         nat_log("native: HMI main-thread 500ms timer armed");
-        nat_log("native: v1.1.5 passive trip rows");
+        nat_log("native: v1.1.5-Recovery-Test2 passive trip rows");
     } else {
         guard_rollback_lock(SD_NATIVE_TRY_LOCK, prev_fails);
         if (!g_nat.arm_fail_logged) {
@@ -2538,6 +2671,7 @@ void sdata_native_shutdown(void)
         (void)usleep(5000u);
     }
 
+    split_restore_live_text();
     restore_label_hooks();
     restore_pxy_diag_hooks();
 

@@ -197,7 +197,7 @@ class TestKshScriptsAndSyntax(unittest.TestCase):
             (src / "SDATA").mkdir(parents=True)
             payload = ("install.sh", "SDPlugin.so", "SDPlugin.manifest", "SDPlugin_0920E.manifest",
                        "SDPlugin.xml", "libsportdata_core.so", "sdata_helper", "pid_map.ini")
-            for name in ("copie_scr.sh", "LICENSE", "README.txt", "DONE", "SD115R1.TXT",
+            for name in ("copie_scr.sh", "LICENSE", "README.txt", "DONE", "SD115R2.TXT",
                          "SDATA/noreboot.off", "SDATA/hmi_profile.ini", "SDATA_INSTALL.log"):
                 (src / name).write_text(name)
             for name in payload:
@@ -748,13 +748,13 @@ class TestLiveKshInstallerAndDumper(unittest.TestCase):
                 if error == "mixed":
                     script.write_text("#!/bin/ksh\n# SD113R2\nexit 0\n")
                 elif error == "bad_script":
-                    script.write_text("#!/bin/ksh\n# SD115R1\nexit 7\n")
+                    script.write_text("#!/bin/ksh\n# SD115R2\nexit 7\n")
                 elif error == "incomplete":
                     script.write_text(_sandbox_install_script(inst_mod.INSTALL_SH, sb))
                     (usb / "SDATA/SDPlugin.xml").unlink()
                 r = self._run_sandboxed(_sandbox_copie_script(inst_mod.INSTALL_COPIE, sb), sb)
                 self.assertNotEqual(r.returncode, 0)
-                trace = (usb / "SD115R1.TXT").read_text()
+                trace = (usb / "SD115R2.TXT").read_text()
                 expected = {"missing": "FAIL_LAYOUT", "mixed": "FAIL_LAYOUT",
                             "bad_script": "FAIL_SCRIPT_7", "incomplete": "FAIL_MISSING_SDPlugin.xml"}
                 self.assertIn(expected[error], trace)
@@ -778,8 +778,8 @@ class TestLiveKshInstallerAndDumper(unittest.TestCase):
             r = self._run_sandboxed(_sandbox_copie_script(inst_mod.INSTALL_COPIE, sb), sb)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertFalse((first / "SDATA_INSTALL.log").exists())
-            self.assertFalse((first / "SD115R1.TXT").exists())
-            self.assertIn("NO_REBOOT_FLAG", (second / "SD115R1.TXT").read_text())
+            self.assertFalse((first / "SD115R2.TXT").exists())
+            self.assertIn("NO_REBOOT_FLAG", (second / "SD115R2.TXT").read_text())
             self.assertEqual((second / "DONE").read_text().strip(), "OK")
             self.assertFalse((sb / "tmp/sdata_need_reboot").exists())
 
@@ -795,8 +795,8 @@ class TestLiveKshInstallerAndDumper(unittest.TestCase):
             _write_exec(sb / "bin/sleep", f'#!/bin/sh\nmv "{sb}/waiting" "{usb}/SDATA"\n')
             r = self._run_sandboxed(_sandbox_copie_script(inst_mod.INSTALL_COPIE, sb), sb)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-            trace = (usb / "SD115R1.TXT").read_text()
-            self.assertEqual(trace.count("SD115R1 START"), 1)
+            trace = (usb / "SD115R2.TXT").read_text()
+            self.assertEqual(trace.count("SD115R2 START"), 1)
             self.assertIn("NO_REBOOT_FLAG", trace)
             self.assertNotIn("FAIL_", trace)
 
@@ -814,14 +814,14 @@ class TestLiveKshInstallerAndDumper(unittest.TestCase):
                     (sb / "no_usb1").mkdir()
                     (usb / "SDATA").rename(sb / "no_usb1/SDATA")
                 else:
-                    name = {"status": "SD115R1.TXT", "done": "DONE", "log": "SDATA_INSTALL.log"}[error]
+                    name = {"status": "SD115R2.TXT", "done": "DONE", "log": "SDATA_INSTALL.log"}[error]
                     (usb / name).mkdir()
                 r = self._run_sandboxed(_sandbox_copie_script(inst_mod.INSTALL_COPIE, sb), sb)
                 self.assertNotEqual(r.returncode, 0)
                 if error != "status":
                     expected = {"duplicate": "FAIL_MULTIPLE_USB", "orphan": "FAIL_LAYOUT",
                                 "done": "FAIL_USB_WRITE", "log": "FAIL_USB_WRITE"}
-                    self.assertIn(expected[error], (usb / "SD115R1.TXT").read_text())
+                    self.assertIn(expected[error], (usb / "SD115R2.TXT").read_text())
                 self.assertFalse(mounts.exists())
                 self.assertFalse((sb / "mnt/hbdebug/sdata").exists())
                 self.assertFalse((sb / "tmp/sdata_need_reboot").exists())
@@ -850,8 +850,8 @@ exec "{real_helper}" "$@"
             self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
             inst_log1 = (sb / "usb" / "SDATA_INSTALL.log").read_text(encoding="utf-8")
             self.assertIn("INSTALLED_REBOOTING", inst_log1)
-            trace = sb / "usb/SD115R1.TXT"
-            self.assertIn("SD115R1 START", trace.read_text())
+            trace = sb / "usb/SD115R2.TXT"
+            self.assertIn("SD115R2 START", trace.read_text())
             self.assertIn("INSTALLED_REBOOTING", trace.read_text())
             self.assertTrue(reboot_log.is_file(), "INSTALL_COPIE should invoke sdata_helper sysreboot 3")
             self.assertEqual(reboot_log.read_text(encoding="utf-8").splitlines(), ["sysreboot 3"])
@@ -1084,11 +1084,11 @@ class TestPackagingAndCompliance(unittest.TestCase):
                         self.assertEqual(zf.read("SDATA/install.sh"), inst_mod.INSTALL_SH.encode())
                         self.assertEqual(encdec_sh.transform(zf.read("copie_scr.sh")), inst_mod.INSTALL_COPIE.encode())
                         for item in ("SDATA/README.txt", "SDATA/install.sh"):
-                            self.assertIn(b"v1.1.5-Recovery-Test1", zf.read(item))
+                            self.assertIn(b"v1.1.5-Recovery-Test2", zf.read(item))
                         self.assertIn("旅程电脑", zf.read("SDATA/README.txt").decode())
                         self.assertNotIn("Splitscreen content -> Sport Data", inst_mod.README_INSTALL)
                         for script in (inst_mod.INSTALL_COPIE, inst_mod.INSTALL_SH, inst_mod.README_INSTALL):
-                            self.assertIn("SD115R1.TXT", script)
+                            self.assertIn("SD115R2.TXT", script)
                             self.assertNotIn("SD113R2", script)
                             self.assertNotIn("SD114", script)
                         self.assertIn("SDATA/sdata_helper", names)

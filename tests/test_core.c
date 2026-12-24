@@ -199,6 +199,52 @@ static void test_split_handoff(void)
     puts("[PASS] test_split_handoff");
 }
 
+/* A native trip update can arrive after any paint and before the next
+ * 500 ms tick. Letting it through even for one frame is a regression. */
+static void test_split_trip_writes(void)
+{
+    split_rows_t s = {0};
+    int ctrl = 0, trip = 0, other = 0, i, col;
+    int rows[5] = {6, 2, 1, 8, 5};
+    int duplicate[5] = {6, 2, 1, 2, 5};
+    int missing[5] = {6, 2, -1, 8, 5};
+    char v[5][32] = {"66", "58", "1337", "14.3", "14.0"};
+    char u[5][16] = {"C", "C", "rpm", "V", "L"};
+    assert(split_bind_trip(&s, &ctrl, &trip));
+    assert(split_track_rows(&s, rows));
+    assert(!split_cell_command(&s, &trip, 2, 1)); /* not painted yet */
+    split_painted(&s, v, u);
+    /* The video shows travel time/distance replacing commands 2/3,
+     * then consumption/average speed replacing 4/5 on a different tick. */
+    for (i = 0; i < 5; ++i) {
+        for (col = 1; col <= 2; ++col) {
+            assert(split_cell_command(&s, &trip, rows[i], col) == i + 1);
+            assert(!split_cell_command(&s, &other, rows[i], col));
+        }
+        assert(!split_cell_command(&s, &trip, rows[i], 0));
+        assert(!split_cell_command(&s, &trip, rows[i], 3));
+    }
+    assert(!split_cell_command(&s, &trip, -1, 2));
+    assert(!split_cell_command(&s, &trip, 4, 1));
+    assert(split_trip_blocked(&s, 1, 1));
+    assert(!split_cell_command(&s, &trip, 2, 1));
+    split_painted(&s, v, u);
+    assert(split_plan(&s, 0, 1, 0, v, u) == SPLIT_RESTORE);
+    assert(!split_cell_command(&s, &trip, 2, 1));
+    split_painted(&s, v, u);
+    assert(!split_track_rows(&s, duplicate));
+    assert(!split_cell_command(&s, &trip, 2, 1));
+    assert(!split_track_rows(&s, missing));
+    rows[1] = 3;
+    assert(split_track_rows(&s, rows) && split_full_refresh(&s));
+    split_painted(&s, v, u);
+    assert(!split_cell_command(&s, &trip, 2, 1));
+    assert(split_cell_command(&s, &trip, 3, 1) == 2);
+    assert(split_bind_trip(&s, &ctrl, &other));
+    assert(!split_cell_command(&s, &other, 3, 1));
+    puts("[PASS] test_split_trip_writes");
+}
+
 static void test_math(void)
 {
     char buf[64];
@@ -2150,6 +2196,7 @@ int main(void)
     test_autoprobe_and_utf16();
     test_v7_topbar_menu_and_split();
     test_split_handoff();
+    test_split_trip_writes();
     test_split_focus_transitions();
     test_split_off_on_visible_trip();
     test_split_hidden_chooser();
