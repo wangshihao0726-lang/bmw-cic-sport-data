@@ -32,29 +32,6 @@ void sdata_telemetry_set_num(sdata_telemetry_t *t, unsigned ch, int32_t value,
     t->ch[ch].value = value;
     t->ch[ch].updated_ms = now_ms;
     if (t->ch[ch].updates < 99999999u) ++t->ch[ch].updates;
-
-    /* 维护本次通电行程峰值（仅接受合理物理范围，超时撤回绝不清零） */
-    if (ch == SDATA_CH_WT && value >= -40 && value <= 150) {
-        if (!t->peak_wt_valid || value > t->peak_wt) {
-            t->peak_wt_valid = 1;
-            t->peak_wt = value;
-        }
-    } else if (ch == SDATA_CH_OIL && value >= -40 && value <= 180) {
-        if (!t->peak_oil_valid || value > t->peak_oil) {
-            t->peak_oil_valid = 1;
-            t->peak_oil = value;
-        }
-    } else if (ch == SDATA_CH_RPM && value >= 0 && value <= 9000) {
-        if (!t->peak_rpm_valid || value > t->peak_rpm) {
-            t->peak_rpm_valid = 1;
-            t->peak_rpm = value;
-        }
-    } else if (ch == SDATA_CH_SPD && value >= 0 && value <= 320) {
-        if (!t->peak_spd_valid || value > t->peak_spd) {
-            t->peak_spd_valid = 1;
-            t->peak_spd = value;
-        }
-    }
 }
 
 void sdata_telemetry_set_gear(sdata_telemetry_t *t, const char *gear,
@@ -915,39 +892,29 @@ void sdata_format_main_lines_lang(const sdata_telemetry_t *t,
         sdata_str_append(lines[0], 96u, "--");
     }
 
-    /* 行 1: OIL (+ 行程峰值) */
+    /* 行 1: OIL */
     sdata_str_append(lines[1], 96u, is_en ? "Oil Temp      "
                                   : is_tw ? "\xe6\xa9\x9f\xe6\xb2\xb9\xe6\xba\xab\xe5\xba\xa6      "
                                           : "\xe6\x9c\xba\xe6\xb2\xb9\xe6\xb8\xa9\xe5\xba\xa6      ");
     if (t->ch[SDATA_CH_OIL].valid) {
         sdata_append_i32(lines[1], 96u, t->ch[SDATA_CH_OIL].value);
         sdata_str_append(lines[1], 96u, " \xc2\xb0" "C");
-        if (t->peak_oil_valid && t->peak_oil > t->ch[SDATA_CH_OIL].value) {
-            sdata_str_append(lines[1], 96u, is_en ? "  (Pk " : "  (\xe5\xb3\xb0 ");
-            sdata_append_i32(lines[1], 96u, t->peak_oil);
-            sdata_str_append(lines[1], 96u, ")");
-        }
     } else {
         sdata_str_append(lines[1], 96u, "--");
     }
 
-    /* 行 2: RPM (+ 行程峰值) */
+    /* 行 2: RPM */
     sdata_str_append(lines[2], 96u, is_en ? "Engine RPM    "
                                   : is_tw ? "\xe5\xbc\x95\xe6\x93\x8e\xe8\xbd\x89\xe9\x80\x9f      "
                                           : "\xe5\xbc\x95\xe6\x93\x8e\xe8\xbd\xac\xe9\x80\x9f      ");
     if (t->ch[SDATA_CH_RPM].valid) {
         sdata_append_i32(lines[2], 96u, t->ch[SDATA_CH_RPM].value);
         sdata_str_append(lines[2], 96u, " rpm");
-        if (t->peak_rpm_valid && t->peak_rpm > t->ch[SDATA_CH_RPM].value) {
-            sdata_str_append(lines[2], 96u, is_en ? "  (Pk " : "  (\xe5\xb3\xb0 ");
-            sdata_append_i32(lines[2], 96u, t->peak_rpm);
-            sdata_str_append(lines[2], 96u, ")");
-        }
     } else {
         sdata_str_append(lines[2], 96u, "--");
     }
 
-    /* 行 3: VOLT (+ 车速及峰值，若车速无效则保持原样) */
+    /* 行 3: VOLT (+ 实时车速，若车速无效则保持原样) */
     sdata_str_append(lines[3], 96u, is_en ? "Battery Volt  "
                                   : is_tw ? "\xe9\x9b\xbb\xe7\x93\xb6\xe9\x9b\xbb\xe5\xa3\x93      "
                                           : "\xe7\x94\xb5\xe7\x93\xb6\xe7\x94\xb5\xe5\x8e\x8b      ");
@@ -961,11 +928,6 @@ void sdata_format_main_lines_lang(const sdata_telemetry_t *t,
         sdata_str_append(lines[3], 96u, "  |  ");
         sdata_append_i32(lines[3], 96u, t->ch[SDATA_CH_SPD].value);
         sdata_str_append(lines[3], 96u, " km/h");
-        if (t->peak_spd_valid && t->peak_spd > t->ch[SDATA_CH_SPD].value) {
-            sdata_str_append(lines[3], 96u, is_en ? " (Pk " : " (\xe5\xb3\xb0 ");
-            sdata_append_i32(lines[3], 96u, t->peak_spd);
-            sdata_str_append(lines[3], 96u, ")");
-        }
     }
 
     /* 行 4: FUEL */
@@ -1449,14 +1411,6 @@ size_t sdata_telemetry_format_snapshot(const sdata_telemetry_t *t,
 
     sdata_str_append(out, cap, "thermal=");
     sdata_append_i32(out, cap, sdata_thermal_state(t));
-    sdata_str_append(out, cap, " peak wt=");
-    if (t->peak_wt_valid) sdata_append_i32(out, cap, t->peak_wt); else sdata_str_append(out, cap, "--");
-    sdata_str_append(out, cap, " oil=");
-    if (t->peak_oil_valid) sdata_append_i32(out, cap, t->peak_oil); else sdata_str_append(out, cap, "--");
-    sdata_str_append(out, cap, " rpm=");
-    if (t->peak_rpm_valid) sdata_append_i32(out, cap, t->peak_rpm); else sdata_str_append(out, cap, "--");
-    sdata_str_append(out, cap, " spd=");
-    if (t->peak_spd_valid) sdata_append_i32(out, cap, t->peak_spd); else sdata_str_append(out, cap, "--");
     sdata_str_append(out, cap, "\n");
 
     if (t->last_raw_len > 0u) {

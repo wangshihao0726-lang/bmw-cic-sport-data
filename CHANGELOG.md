@@ -1,5 +1,11 @@
 # Changelog / 更新日志
 
+## v1.1.3 (2026-12-24) — Live readings / 实时读数
+
+- [#2](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/issues/2) 去掉油温、引擎转速和车速后的行程峰值，快照不再记录峰值。保留水温旁的「冷车」「暖机」「就绪」「高温！」状态、实时车速和续航里程。
+- Removed the trip peak suffixes from oil temperature, RPM and speed, and removed peak tracking from snapshots. The coolant status (including **Ready**), live speed and remaining range stay visible when available.
+- 可直接覆盖 v1.1.2，保留原有标定、后台采集和显示设置。Install over v1.1.2 to preserve custom calibration, polling and display preferences.
+
 ## v1.1.2 (2026-12-24) — Background polling / 后台数据采集
 
 - [#8](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/issues/8) 新增「后台数据采集」开关，默认开启。关闭后只在 Sport Data 页面内采集，退出释放诊断连接。开关状态保存在车机上。

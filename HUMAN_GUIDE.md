@@ -109,7 +109,7 @@ All 5 live numbers are ready to go!
 | **Voltage** | Battery / alternator voltage | Running ~`13.8–14.8 V`, ignition ON ~`11.8–12.6 V` |
 | **Fuel** | Exact remaining fuel + stock range | To `0.1 L`, with OEM `km` range in parentheses |
 
-- **Warmup State, Live Speed & Session Peaks**: Pure-software warmup state (`Cold` / `Warming` / `Warm`), live vehicle speed, and session peak tracking (preserved across transient drops).
+- **Temperature status and speed** appear next to coolant temperature and voltage respectively. The status can be **Cold**, **Warmup**, **Ready** or **Hot!**. Oil temperature, RPM and speed show the current reading only.
 - **Status Bar (Top Slot)**: Pick **1 of 6** options (Off / Coolant / Oil / RPM / Voltage / Fuel) to display right next to the clock, flicker-free.
 - **Right Splitscreen**: Turn it ON, then select **Splitscreen content → Sport Data** (dynamic title) on the right side of the screen so you can watch temperatures while navigating.
   - **v1.1.1, pending in-car testing.** Switching from OFF to ON requests the stock content chooser once. Select **Sport Data**. Moving focus right temporarily returns control to iDrive. Switching OFF restores the trip display without closing the CIC pane. This build requires one of the four built-in splitscreen layouts.
@@ -117,7 +117,7 @@ All 5 live numbers are ready to go!
 - **Background polling** appears below **Language**. Scroll down to find it.
   - **Off** keeps diagnostics idle until you open Sport Data. Leave the page before opening CIC Live Monitor, BMW Diagnostics or another diagnostic app. The top bar and split pane stop showing Sport Data outside the page. Your display choices are saved.
   - **On** (default) keeps data available for either display. The app briefly releases the connection between batches, so updates can pause. Other apps may still encounter contention. With both displays disabled, Sport Data disconnects on exit in either mode.
-  - The setting is saved on the CIC. You can install v1.1.2 over v1.1.1 using the complete installer ZIP.
+  - The setting is saved on the CIC. You can install v1.1.3 over v1.1.2 using the complete installer ZIP.
 - **CarPlay**: Fully compatible — when CarPlay is active, this plugin politely steps aside from the top bar.
 
 ---

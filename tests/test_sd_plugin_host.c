@@ -794,7 +794,7 @@ int main(int argc, char **argv)
         assert(strcmp(buf, "界面语言      简体中文 >") == 0);
     }
 
-    /* MOIP 优先保护 + CDS 车速回退与行程峰值记录验证 */
+    /* MOIP 优先保护 + CDS 车速回落后仅显示当前速度 */
     {
         sdata_native_cds_sample_t cds;
         memset(&cds, 0, sizeof(cds));
@@ -815,7 +815,7 @@ int main(int argc, char **argv)
         sdata_native_host_inject_cds(&cds);
         usleep(450000);
         get_model(SD_MODEL_LINE_VOLT, buf, sizeof(buf));
-        assert(strstr(buf, "|  30 km/h (峰 88)") != NULL);
+        assert(strcmp(buf, "电瓶电压      14.2 V  |  30 km/h") == 0);
     }
 
     ops->destroy();

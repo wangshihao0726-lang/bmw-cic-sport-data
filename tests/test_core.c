@@ -1524,7 +1524,7 @@ static void test_b1203_b105_and_cds_decode(void)
     printf("[PASS] test_b1203_b105_and_cds_decode\n");
 }
 
-static void test_thermal_peaks_speed_and_split_title(void)
+static void test_thermal_live_values_and_split_title(void)
 {
     sdata_telemetry_t tel;
     sdata_pid_map_t umap;
@@ -1575,7 +1575,7 @@ static void test_thermal_peaks_speed_and_split_title(void)
     sdata_telemetry_set_num(&tel, SDATA_CH_WT, 114, SDATA_SRC_MOIP, 170u);
     assert(sdata_thermal_state(&tel) == SDATA_THERM_HOT);
 
-    /* 2. 行程峰值维护与主界面排版（当前值等于峰值时不显示；回落后显示；超时绝不清零） */
+    /* 2. 读数回落时仅保留实时数值和水温状态，检查简中、英文、繁中。 */
     sdata_telemetry_init(&tel, 1000u);
     sdata_telemetry_set_num(&tel, SDATA_CH_WT, 90, SDATA_SRC_MOIP, 100u);
     sdata_telemetry_set_num(&tel, SDATA_CH_OIL, 105, SDATA_SRC_MOIP, 100u);
@@ -1588,29 +1588,45 @@ static void test_thermal_peaks_speed_and_split_title(void)
     assert(sdata_str_eq(lines[2], "引擎转速      4800 rpm"));
     assert(sdata_str_eq(lines[3], "电瓶电压      14.1 V  |  118 km/h"));
 
+    sdata_telemetry_set_num(&tel, SDATA_CH_WT, 88, SDATA_SRC_MOIP, 200u);
     sdata_telemetry_set_num(&tel, SDATA_CH_OIL, 95, SDATA_SRC_MOIP, 200u);
     sdata_telemetry_set_num(&tel, SDATA_CH_RPM, 750, SDATA_SRC_MOIP, 200u);
     sdata_telemetry_set_num(&tel, SDATA_CH_SPD, 42, SDATA_SRC_MOIP, 200u);
     sdata_format_main_lines_lang(&tel, SDATA_BAR_WT, 1, SDATA_LANG_ZH, SDATA_NATIVE_ACTIVE, lines);
-    assert(sdata_str_eq(lines[1], "机油温度      95 \xc2\xb0" "C  (峰 105)"));
-    assert(sdata_str_eq(lines[2], "引擎转速      750 rpm  (峰 4800)"));
-    assert(sdata_str_eq(lines[3], "电瓶电压      14.1 V  |  42 km/h (峰 118)"));
+    assert(sdata_str_eq(lines[0], "冷却水温      88 °C  [就绪]"));
+    assert(sdata_str_eq(lines[1], "机油温度      95 \xc2\xb0" "C"));
+    assert(sdata_str_eq(lines[2], "引擎转速      750 rpm"));
+    assert(sdata_str_eq(lines[3], "电瓶电压      14.1 V  |  42 km/h"));
 
     sdata_format_main_lines_lang(&tel, SDATA_BAR_WT, 1, SDATA_LANG_EN, SDATA_NATIVE_ACTIVE, lines);
-    assert(sdata_str_eq(lines[1], "Oil Temp      95 \xc2\xb0" "C  (Pk 105)"));
-    assert(sdata_str_eq(lines[2], "Engine RPM    750 rpm  (Pk 4800)"));
-    assert(sdata_str_eq(lines[3], "Battery Volt  14.1 V  |  42 km/h (Pk 118)"));
+    assert(sdata_str_eq(lines[0], "Coolant Temp  88 °C  [Ready]"));
+    assert(sdata_str_eq(lines[1], "Oil Temp      95 \xc2\xb0" "C"));
+    assert(sdata_str_eq(lines[2], "Engine RPM    750 rpm"));
+    assert(sdata_str_eq(lines[3], "Battery Volt  14.1 V  |  42 km/h"));
 
     sdata_format_main_lines_lang(&tel, SDATA_BAR_WT, 1, SDATA_LANG_ZH_TW, SDATA_NATIVE_ACTIVE, lines);
-    assert(sdata_str_eq(lines[1], "機油溫度      95 \xc2\xb0" "C  (峰 105)"));
-    assert(sdata_str_eq(lines[2], "引擎轉速      750 rpm  (峰 4800)"));
-    assert(sdata_str_eq(lines[3], "電瓶電壓      14.1 V  |  42 km/h (峰 118)"));
+    assert(sdata_str_eq(lines[0], "冷卻水溫      88 °C  [就緒]"));
+    assert(sdata_str_eq(lines[1], "機油溫度      95 \xc2\xb0" "C"));
+    assert(sdata_str_eq(lines[2], "引擎轉速      750 rpm"));
+    assert(sdata_str_eq(lines[3], "電瓶電壓      14.1 V  |  42 km/h"));
 
-    /* 超时后当前值失效，但本次行程峰值保留 */
+    {
+        char snap[2048];
+        assert(sdata_telemetry_format_snapshot(&tel, NULL, 1, 200u, snap, sizeof(snap)) > 0u);
+        assert(strstr(snap, "thermal=") != NULL);
+        assert(strstr(snap, "peak") == NULL);
+    }
+
+    /* 超时后撤回当前值和就绪标记，恢复后只显示新样本。 */
     sdata_telemetry_expire(&tel, 2000u);
-    assert(!tel.ch[SDATA_CH_RPM].valid && tel.peak_rpm_valid && tel.peak_rpm == 4800);
-    assert(!tel.ch[SDATA_CH_SPD].valid && tel.peak_spd_valid && tel.peak_spd == 118);
-    assert(!tel.ch[SDATA_CH_OIL].valid && tel.peak_oil_valid && tel.peak_oil == 105);
+    assert(!tel.ch[SDATA_CH_RPM].valid && !tel.ch[SDATA_CH_SPD].valid);
+    assert(!tel.ch[SDATA_CH_OIL].valid && !tel.ch[SDATA_CH_WT].valid);
+    sdata_format_main_lines_lang(&tel, SDATA_BAR_WT, 1, SDATA_LANG_EN, SDATA_NATIVE_ACTIVE, lines);
+    assert(sdata_str_eq(lines[0], "Coolant Temp  --"));
+    assert(sdata_str_eq(lines[2], "Engine RPM    --"));
+    sdata_telemetry_set_num(&tel, SDATA_CH_RPM, 680, SDATA_SRC_MOIP, 2010u);
+    sdata_format_main_lines_lang(&tel, SDATA_BAR_WT, 1, SDATA_LANG_EN, SDATA_NATIVE_ACTIVE, lines);
+    assert(sdata_str_eq(lines[2], "Engine RPM    680 rpm"));
 
     /* 3. 标准只读 0x12 22 F4 0D 规则与 B1203 CCarSpeed2 解码 */
     sdata_pid_map_load_universal_autoprobe(&umap);
@@ -1634,7 +1650,7 @@ static void test_thermal_peaks_speed_and_split_title(void)
     assert(sdata_native_decode_cds_speed(1, 0xffffu, &spd_kmh) == 0);
     assert(sdata_native_decode_cds_speed(0, (uint16_t)(80u << 6), &spd_kmh) == 0);
 
-    printf("[PASS] test_thermal_peaks_speed_and_split_title\n");
+    printf("[PASS] test_thermal_live_values_and_split_title\n");
 }
 
 static void test_f_series_uds_and_f303(void)
@@ -1931,7 +1947,7 @@ int main(void)
     test_hmi_profile_i18n_and_pid_templates();
     test_bosch_mevd17_and_vendor_isolation();
     test_b1203_b105_and_cds_decode();
-    test_thermal_peaks_speed_and_split_title();
+    test_thermal_live_values_and_split_title();
     test_f_series_uds_and_f303();
     test_moip_fseries_enhancements();
     printf("ALL CORE UNIT TESTS PASSED.\n");

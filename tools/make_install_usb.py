@@ -724,7 +724,8 @@ README_INSTALL = """BMW CIC Sport Data - Universal Installer / 通用内建安�
   * Main Sport Data page works safely on ALL CIC firmware versions.
   * Status-bar clock slot & Splitscreen auto-match hmi_profile.ini (built-in: B0909/CIC.C0D, B1009/K10234C, B1203 Build 72 & Build 105).
     On unknown firmware, they automatically downgrade safely (zero crash / zero bootloop).
-  * v1.1.2 can be installed over v1.1.1. Use the complete package. Keep power stable throughout the update.
+  * v1.1.3 shows live oil temperature, RPM and speed without peak values. Coolant status including Ready remains.
+    You can install over v1.1.2. Use the complete package. Keep power stable throughout the update.
     To use another diagnostic app, set Sport Data -> Background polling -> Off and leave the page.
     On (default) leaves short gaps between background batches. With both displays off, polling stops on exit.
     Your preference survives a reboot. Tested in simulation, pending F10 535d verification.
@@ -757,7 +758,8 @@ Install steps:
   * 主页面「车辆信息 -> Sport Data」在所有 CIC 固件版本安全通用。
   * 顶部时间旁框与右侧分屏通过 11 符号指纹动态匹配 hmi_profile.ini（内置实车已验 B0909/CIC.C0D、B1009/K10234C、B1203 Build 72 与 Build 105）。
     未知固件自动静默降级关闭顶栏/分屏，保证主页面 100% 零崩溃可用。
-  * v1.1.2 可直接覆盖 v1.1.1。请使用完整安装包，更新期间保持供电稳定。
+  * v1.1.3 去掉油温、转速、车速后的峰值，保留水温旁的就绪等状态提示。
+    可直接覆盖 v1.1.2。请使用完整安装包，更新期间保持供电稳定。
     使用其他诊断应用前，把 Sport Data -> 后台数据采集切到关闭，再退出页面。
     默认开启时，后台分批采集，批次之间会短暂断开。两个显示都关闭时退出页面会停止采集。
     重启后保留设置。已完成模拟测试，F10 535d 实车待验证。

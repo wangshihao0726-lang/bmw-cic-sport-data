@@ -128,15 +128,6 @@ typedef struct sdata_telemetry {
     uint8_t             last_raw_rsp[32];
     uint16_t            last_raw_len;
     uint8_t             last_raw_ecu;
-    /* 本次通电行程峰值记录（超时撤回绝不清零） */
-    int                 peak_wt_valid;
-    int32_t             peak_wt;
-    int                 peak_oil_valid;
-    int32_t             peak_oil;
-    int                 peak_rpm_valid;
-    int32_t             peak_rpm;
-    int                 peak_spd_valid;
-    int32_t             peak_spd;
 } sdata_telemetry_t;
 
 void sdata_telemetry_init(sdata_telemetry_t *t, uint32_t timeout_ms);
