@@ -1,5 +1,15 @@
 # Changelog / 更新日志
 
+## v1.1.6 (2026-12-24) — 分屏菜单名称 / Splitscreen menu label
+
+- 在支持的车机上开启 Sport Data 的「右侧分屏」后，「分屏显示内容」里的「旅程电脑」改名为 **Sport Data**。右侧标题仍为「旅程电脑」，焦点由 iDrive 管理。关闭后恢复原车菜单名称和旅程数据。
+- RightFocus Test3 已通过实车测试。合并后的 v1.1.6 仍待实车复验。保留 v1.1.5 Hotfix 1 的断线重连、固定分屏读数保护和 M57 DDE606 适配。
+- 可直接覆盖安装 v1.1.5（含 Hotfix 1）或 RightFocus Test3。请查看 U 盘根目录 `SD116.TXT` 的最后一段记录。
+
+- On supported CIC units, enabling the overlay changes **Trip computer** to **Sport Data** only in the **Splitscreen content** menu. The pane title stays **Trip computer** and iDrive controls focus. Turning the overlay off restores the menu label and trip readings.
+- RightFocus Test3 passed an in-car test. The merged v1.1.6 build still needs an in-car check. It retains automatic reconnection, stable pinned readings and M57 DDE606 support from v1.1.5 Hotfix 1.
+- Install directly over v1.1.5, including Hotfix 1, or RightFocus Test3. Check the last entry in `SD116.TXT` at the root of the USB drive.
+
 ## v1.1.5 Hotfix 1 (2026-12-24)
 
 - 针对 E92 330i 行驶中丢失读数的反馈，自动重试曾经读到的项目。发动机和仪表连续多轮同时失联时尝试重连。过期的值仍显示为横杠。

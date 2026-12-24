@@ -1,6 +1,6 @@
 # BMW CIC Sport Data — Universal for E & F-Series（E/F 底盘通用）
 
-> **[v1.1.5](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/releases/tag/v1.1.5)** Hotfix 1 retries missing readings and keeps pinned values stable while the trip computer updates. Install the new ZIP over v1.1.4 or the original v1.1.5. Check the last run in `SD115.TXT`.
+> **[v1.1.6](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/releases/tag/v1.1.6)** On supported CIC units, enabling the right pane in Sport Data changes the **Trip computer** menu item to **Sport Data**. The pane title stays **Trip computer**. RightFocus Test3 passed an in-car test. The merged v1.1.6 build still needs an in-car check.
 
 > **E/F 底盘通用（Universal for BMW E-Series & F-Series CIC）** — Free, source-available (non-commercial, excluding Anthropic / Claude), strictly read-only native live telemetry plugin for BMW CIC head units.
 > No external OBD dongle, no phone mirroring, no permanent USB stick required — runs natively inside `HmiMain` and coexists cleanly with `bmw-cic-mmi` CarPlay.
@@ -24,7 +24,7 @@
   - **65-Second Post-Update Boot-Guard Fuse** (`native_try.lock`): Clears only after at least one native update has run and remained stable for 65s (130 ticks, crossing a minute rollover); if an experimental profile ever crashes during boot, the next boot automatically reverts to safe mode.
 - **Live readings** include coolant and oil temperatures, engine RPM, battery voltage, speed when available, remaining fuel and the stock range estimate. The coolant row shows **Cold**, **Warmup**, **Ready** or **Hot!** according to the available temperature readings.
 - **Flicker-Free Status Bar Slot**: Per-instance cloned `CGfxLabel` vtable hook prevents BMW's stock `setTime` from clearing the slot every minute (configurable 6-in-1 selector: Off / Coolant / Oil / RPM / Voltage / Fuel).
-- **Right splitscreen** keeps the stock **Trip computer** name in both the menu and the pane. On supported builds, turn on the Sport Data overlay, choose **Splitscreen content → Trip computer** and move the controller left. iDrive handles focus. Turning the overlay off restores trip data.
+- **Right splitscreen** uses the factory trip pane on supported builds. Turn on **Splitscreen** in Sport Data. If another view is open, push the controller right, select **Splitscreen content → Sport Data** and push left to return. If the menu still says **Trip computer**, select that entry. iDrive controls focus. Turning the setting off restores the **Trip computer** menu label and trip readings.
 - **Background polling** defaults to **On** for the status bar and split pane. Between batches the diagnostic connection closes briefly. With both displays off, leaving Sport Data stops polling in either mode.
 - **Multilingual UI**: Cycle between **简体中文**, **English**, and **繁體中文** directly from the main page (persists to `/mnt/hbdebug/sdata/lang.cfg`).
 - **Automatic MOST connector selection** uses ID `17` for `B0909-500-0920E Build 84` and ID `0` for all other or unidentified builds. Extract the complete installer each time. Only one manifest is installed in `Plugins/SDP/`. Check `SDATA_INSTALL.log` for the build, detection source and selected ID. The installer stops with `FAIL_ID17_IN_USE` if it detects a conflict.
@@ -96,7 +96,7 @@ By default, leaving `pid_map.ini` commented out (as in `universal_autoprobe.ini`
    - On upgrade, an existing customized `/mnt/hbdebug/sdata/pid_map.ini` is preserved (run the uninstaller first to switch templates), while an explicitly placed `SDATA/hmi_profile.ini` overwrites and updates the installed profile (the previous copy is backed up to `SDATA_EXPORT/`).
 3. With ignition ON and CIC fully booted, insert the USB drive into the **glovebox USB port**.
 4. Keep power stable. When files change, wait for CIC to finish restarting and USB activity to stop before removing the drive. Matching files skip the reboot.
-   - Read the last block in `SD115.TXT`. `INSTALLED_REBOOTING` records an update. `UP_TO_DATE_NO_REBOOT` means the files matched on this pass. Both can appear if CIC scans again after a restart.
+   - Read the last block in `SD116.TXT`. `INSTALLED_REBOOTING` records an update. `UP_TO_DATE_NO_REBOOT` means the files matched on this pass. Both can appear if CIC scans again after a restart.
    - To disable auto-reboot, place an empty file named `noreboot.off` inside `SDATA/` (or `SDATA_UNINSTALL/`).
 5. Navigate to **Vehicle Information → Sport Data**.
 

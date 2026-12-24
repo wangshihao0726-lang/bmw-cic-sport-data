@@ -14,7 +14,9 @@
 Native, strictly read-only live telemetry plugin for **BMW CIC HIGH** head units (**SH-4 little-endian, QNX 6.3.2**). Displays 5 metrics (**Coolant Temp °C, Oil Temp °C, RPM, Battery Voltage V, Remaining Fuel L + OEM `vehicle.tankrange` km**) in:
 - Main RHMI page (`Vehicle Information → Sport Data`, works across **all CIC firmware C08–C1A**)
 - Status bar clock-adjacent slot (6-way selector: Off/WT/OIL/RPM/VOLT/FUEL, flicker-free)
-- Right splitscreen uses the trip pane (`cmdId=12`) on the four checked layouts in `split_layout()`. The toggle changes the overlay only. iDrive owns navigation. Check OFF and ON while Trip is selected, moving right, dismissing the chooser, hidden and recreated lists, and the native trip redraw. A custom INI alone cannot enable the overlay.
+- Right splitscreen uses the trip pane (`cmdId=12`) on the four checked layouts in `split_layout()`. A custom INI alone cannot enable the overlay. iDrive owns navigation, selection and the **Trip computer** heading.
+  - In v1.1.6, change only the **Trip computer** entry in the visible, unlocked content picker to **Sport Data** while the overlay is on. Keep the command ID and selection intact. When switched off, restore trip readings and the original menu label on the next visit.
+  - RightFocus Test3 passed an in-car check. Repeat it on the merged v1.1.6 build. Move right and back left, select **Sport Data** and return left, then disable the overlay and repeat from the main menu. Check hidden and recreated lists, the unchanged heading and the factory trip redraw.
 
 ### Production Two-Layer Architecture (Default Install Path)
 
@@ -175,8 +177,8 @@ HmiMain (SH-4 QNX 6.3.2)
 | `M57 DDE606 matched` | The stock map matched both hardware fields on the E61 525d. Check fresh `2C10` replies in `probe_hits.txt`. The paired request reads RPM then coolant. Each can fall back independently. Active user rules override automatic selection. |
 | `REVIVE` / `revive_count` | Autoprobe cleared dead candidates after 15s cooldown and resumed probing. |
 | `mtp03` open fails early then succeeds | Normal B0909 cold-boot timing (34–42s until `CicHighAsnSecond` publishes channel). |
-| No new `SD115.TXT` entry | Check that the drive is writable, formatted as FAT32, and connected to the glovebox USB port with `copie_scr.sh` and `SDATA/` at the root. |
-| `FAIL_LAYOUT` / `FAIL_HELPER` | Check for mixed USB versions or a missing installer. If the verification helper fails, installation stops before changing the plugin. Save `SD115.TXT`, `DONE` and `SDATA_INSTALL.log` if present. |
+| No new `SD116.TXT` entry | Check that the drive is writable, formatted as FAT32, and connected to the glovebox USB port with `copie_scr.sh` and `SDATA/` at the root. |
+| `FAIL_LAYOUT` / `FAIL_HELPER` | Check for mixed USB versions or a missing installer. If the verification helper fails, installation stops before changing the plugin. Save `SD116.TXT`, `DONE` and `SDATA_INSTALL.log` if present. |
 
 ---
 

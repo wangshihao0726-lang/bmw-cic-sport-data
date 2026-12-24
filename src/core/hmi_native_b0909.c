@@ -12,7 +12,7 @@
  *   - 独立检测 m_Navi_TimeAmPmLabel 晚就绪并补刷
  *   - 严格构造 CHmiString 后再调用 CGfxLabel::getText
  *   - 采用纯只读无断言 THmiMap::find 查找控制器（绝不触发 CHmiAssert）
- *   - 右侧仅在无焦点、原车列表就绪时更新数值和单位，保留原车标题和分屏菜单
+ *   - 右侧仅在无焦点、原车列表就绪时更新数值和单位，保留原车标题，仅在分屏菜单可见时替换旅程电脑条目
  *   - 内置启动防循环重启熔断器 (native_try.lock)：写锁失败即放弃 arm；连续 2 次未完成
  *     首次健康原生更新+65 秒稳定期才熔断（GUARD_TRIPPED），防短通电熄火永久误锁
  *   - 与 bmw-cic-mmi CarPlay/AA 独立 L1 图层、多媒体状态栏及分屏娱乐详情零交集共存；
@@ -416,6 +416,8 @@ typedef struct sdata_native_state {
     /* GUI thread owns the phase and rows. Readers take g_nat_mtx to
      * snapshot the phase, and never retain pointers to CIC components. */
     enum split_phase    split_phase;
+    void               *split_picker_named; /* identity only */
+    int                 split_picker_done;
     split_rows_t        split_rows;
     int                 split_layout_miss;
     unsigned            split_log_count;
@@ -1926,19 +1928,56 @@ static void poll_b1203_native_cds(void)
     }
 }
 
-/* Read the factory selection state only. Renaming the picker used to leave
- * work pending after OFF and required taking a lock on a navigable list. */
-static int split_picker_visible(void *sc, const split_layout_t *l)
+static void split_trace(const char *msg);
+
+/* Change only the picker caption. The factory right-pane heading stays untouched. */
+static const char *split_picker_text(int enabled, int lang)
+{
+    if (enabled) return "Sport Data";
+    if (lang == SDATA_LANG_EN) return "Trip computer";
+    return lang == SDATA_LANG_ZH_TW ? "旅程電腦" : "旅程电脑";
+}
+
+/* The trip update path only reads visibility. Only the timer requests a live list. */
+static int split_picker_visible(void *sc, const split_layout_t *l, void **live_list)
 {
     void *list = *(void **)((char *)sc + g_nat.prof.off_sc_optlist);
+    int visible;
     if (!list) return 0; /* created lazily */
     if (!is_valid_hmi_ptr(list) || *(void ***)list != (void **)(g_nat.ztv_chmilist + 8u))
         return -1;
     if (!((obj_is_vis_fn)g_nat.fn_list_isvis2)(list)) return 0;
-    return split_list_visible(list, l->tree_slot, l->tree_visible);
+    visible = split_list_visible(list, l->tree_slot, l->tree_visible);
+    if (visible == 1 && live_list) *live_list = list;
+    return visible;
 }
 
-static enum split_phase split_sample(const split_layout_t *l, int observe_picker)
+/* Only change the trip caption on an open and unlocked picker. No changes to
+ * the selected row, command id, list lock, right-pane focus or trip data. */
+static void split_caption_picker(void *list, int enabled, int lang)
+{
+    int row;
+    if (!list || g_nat.prof.split_cmd_id != 12u) {
+        g_nat.split_picker_done = 0;
+        return;
+    }
+    if (list != g_nat.split_picker_named) {
+        g_nat.split_picker_done = 0;
+        g_nat.split_picker_named = (void *)0;
+    }
+    if ((enabled ? g_nat.split_picker_done : !g_nat.split_picker_named) ||
+        ((obj_is_vis_fn)g_nat.fn_list_isvis1)(list)) return;
+    row = ((list_find_cmd_fn)g_nat.fn_list_find_cmd)(list, (int)g_nat.prof.split_cmd_id);
+    if (row < 0) return;
+    split_trace(enabled ? "RF3: picker name ON begin" : "RF3: picker name OFF begin");
+    list_set_cell_utf8(list, split_picker_text(enabled, lang), row, 1);
+    split_trace(enabled ? "RF3: picker name ON done" : "RF3: picker name OFF done");
+    g_nat.split_picker_named = enabled ? list : (void *)0;
+    g_nat.split_picker_done = enabled;
+}
+
+static enum split_phase split_sample(const split_layout_t *l, int observe_picker,
+                                     void **caption_list)
 {
     void *sc, *model;
     const uint32_t *focus;
@@ -1950,9 +1989,15 @@ static enum split_phase split_sample(const split_layout_t *l, int observe_picker
     if (!is_valid_hmi_ptr(model) || *(void ***)model != (void **)(l->model + 8u))
         return SPLIT_UNKNOWN;
     focus = (const uint32_t *)((const char *)model + l->model_focus);
-    /* When either focus bit is set, stop before even looking up a list. */
-    if (observe_picker && !focus[0] && !focus[1])
-        picker = split_picker_visible(sc, l);
+    /* Before focus is reported a visible picker already owns the screen.
+     * On the timer, also allow a pending caption restore after OFF. Never
+     * touch a picker with a set focus bit from inside a native trip update. */
+    if (!focus[0] && focus[1] <= 1u &&
+        ((observe_picker && !focus[1]) ||
+         (caption_list && (observe_picker || g_nat.split_picker_named)))) {
+        int visible = split_picker_visible(sc, l, caption_list);
+        if (observe_picker && !focus[1]) picker = visible;
+    }
     return split_phase_next(g_nat.split_phase, focus[0], focus[1], picker);
 }
 
@@ -2049,7 +2094,7 @@ static int split_keep_cell(void *list, int row, int col)
     int cmd = split_cell_command(s, list, row, col);
     if (!cmd) return 0;
     l = split_layout();
-    if (l && g_nat.split_phase == SPLIT_LEFT && split_sample(l, 1) == SPLIT_LEFT &&
+    if (l && g_nat.split_phase == SPLIT_LEFT && split_sample(l, 1, (void **)0) == SPLIT_LEFT &&
         split_live_trip(l, &ctrl) == list && ctrl == s->controller &&
         *(void ***)list == &g_trip_text.table[2] && split_trip_visible(l, list) &&
         ((list_find_cmd_fn)g_nat.fn_list_find_cmd)(list, cmd) == row &&
@@ -2112,11 +2157,11 @@ static void split_restore_live_text(void)
     if (l) split_detach_text(split_live_trip(l, &ctrl));
 }
 
-static void split_tick(int enabled, char values[5][32], char units[5][16])
+static void split_tick(int enabled, int lang, char values[5][32], char units[5][16])
 {
     const split_layout_t *l = split_layout();
     split_rows_t *s = &g_nat.split_rows;
-    void *ctrl, *list;
+    void *ctrl, *list, *caption_list = (void *)0;
     int shown, k, row[5], force, guarded;
     enum split_phase phase;
     enum split_action action;
@@ -2129,12 +2174,13 @@ static void split_tick(int enabled, char values[5][32], char units[5][16])
         return;
     }
 
-    /* Even when OFF, the two read-only focus bits can tell us to pause
-     * background RHMI model traffic. No chooser/BC2 work remains after OFF. */
-    phase = split_sample(l, enabled || s->painted);
+    /* Keep focus handoff independent of the picker caption. */
+    phase = split_sample(l, enabled || s->painted, &caption_list);
     split_set_phase(phase, enabled);
-    if (g_nat.shutting_down || !g_nat.armed ||
-        split_trip_blocked(s, phase != SPLIT_LEFT, enabled)) return;
+    if (g_nat.shutting_down || !g_nat.armed) return;
+    if (phase != SPLIT_PICKER && phase != SPLIT_LEFT) caption_list = (void *)0;
+    split_caption_picker(caption_list, enabled, lang);
+    if (split_trip_blocked(s, phase != SPLIT_LEFT, enabled)) return;
 
     list = split_live_trip(l, &ctrl);
     if (!list) {
@@ -2195,7 +2241,7 @@ static void split_tick(int enabled, char values[5][32], char units[5][16])
 static void hmi_main_timer_cb(void *owner, uint32_t tid, uint32_t arg, uint16_t flags)
 {
     char top_local[24];
-    int  split_local;
+    int  split_local, lang_local;
     char col1_local[5][32];
     char col2_local[5][16];
     const char *eff_top;
@@ -2213,6 +2259,7 @@ static void hmi_main_timer_cb(void *owner, uint32_t tid, uint32_t arg, uint16_t 
     if (g_nat_mtx_ready) (void)pthread_mutex_lock(g_nat_mtx);
     sdata_str_copy(top_local, sizeof(top_local), g_nat.top_utf8);
     split_local = g_nat.split_en;
+    lang_local = g_nat.lang;
     memcpy(col1_local, g_nat.col1, sizeof(col1_local));
     memcpy(col2_local, g_nat.col2, sizeof(col2_local));
     if (g_nat_mtx_ready) (void)pthread_mutex_unlock(g_nat_mtx);
@@ -2393,7 +2440,7 @@ static void hmi_main_timer_cb(void *owner, uint32_t tid, uint32_t arg, uint16_t 
     }
 
     /* B. Only the passive, visible trip panel may display telemetry. */
-    split_tick(split_local && access(SD_NO_SPLIT_FLAG, 0) != 0,
+    split_tick(split_local && access(SD_NO_SPLIT_FLAG, 0) != 0, lang_local,
                col1_local, col2_local);
 
     /* C. B1203 原生 CPxyVehicle / CPxyKombiInterface 遥测（受 nocds.off 与 65 秒熔断锁保护） */
@@ -2598,7 +2645,7 @@ void sdata_native_try_arm(void)
         g_nat.armed = 1;
         g_nat.status = SDATA_NATIVE_ACTIVE;
         nat_log("native: HMI main-thread 500ms timer armed");
-        nat_log("native: v1.1.5 Hotfix 1 passive trip rows");
+        nat_log("native: v1.1.6 picker only, stock heading, passive trip rows");
     } else {
         guard_rollback_lock(SD_NATIVE_TRY_LOCK, prev_fails);
         if (!g_nat.arm_fail_logged) {

@@ -90,6 +90,8 @@ def build_and_test_host():
         "-pthread", "-o", str(test_core_bin),
     ], label="编译宿主机单元测试 test_core")
     run([str(test_core_bin)], label="运行宿主机单元测试 test_core")
+    run([sys.executable, ROOT / "tests/test_native_split.py"], env={**os.environ, "CC": cc},
+        label="回放四种固件的分屏菜单、焦点切换和旅程数据刷新")
 
     # 2. 只读探针工具 moip_probe（含 -DSDATA_NO_THREADS 编译验证）
     probe_bin = BUILD_HOST / "moip_probe"
