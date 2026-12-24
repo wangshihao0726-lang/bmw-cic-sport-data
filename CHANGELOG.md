@@ -1,5 +1,15 @@
 # Changelog / 更新日志
 
+## v1.1.5 Hotfix 1 (2026-12-24)
+
+- 针对 E92 330i 行驶中丢失读数的反馈，自动重试曾经读到的项目。发动机和仪表连续多轮同时失联时尝试重连。过期的值仍显示为横杠。
+- 右侧固定显示时，阻止原车旅程数据短暂盖住五行读数。保留原车「旅程电脑」名称、左右切换和内容选择。上述两项更新已通过模拟测试，仍待实车确认。
+- 原版 v1.1.5 用户可重新下载同名安装包直接覆盖。车主在 [#9](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/issues/9#issuecomment-8028837571) 的实拍图中已显示水温、油温和转速。
+
+- Retry previously working readings after a dropout. Reconnect after sustained loss of both engine and cluster readings. Expired values still show dashes.
+- Protect the five pinned values from factory trip refreshes. Keep the stock Trip computer title, focus and content picker. Both fixes have passed simulation and await in-car verification.
+- Download the updated installer to upgrade directly from the original v1.1.5. The owner in [#9](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/issues/9#issuecomment-8028837571) shared a photo showing coolant, oil and RPM.
+
 ## v1.1.5 (2026-12-24) — 分屏焦点与 E61 525d / Right pane and E61 525d
 
 - 沿用实车验证过的 Test1 分屏逻辑。开启右侧显示后，iDrive 继续管理焦点，菜单和标题均保留「旅程电脑」。关闭后恢复原车旅程数据。

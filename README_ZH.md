@@ -1,6 +1,6 @@
 # BMW CIC Sport Data — E/F 底盘通用（中文说明）
 
-> **[v1.1.5](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/releases/tag/v1.1.5)** 修复开启分屏后右推无法返回的问题，以及 [#9](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/issues/9) 中 E61 525d 误报水温 143°C 的问题。可从 v1.1.3 或 v1.1.4 直接覆盖安装，结果见 `SD115.TXT`。
+> **[v1.1.5](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/releases/tag/v1.1.5)** Hotfix 1 在数据中断后自动重试，修复固定分屏后原车旅程数据短暂覆盖读数的问题。重新下载安装包即可覆盖 v1.1.4 或原 v1.1.5，结果见 `SD115.TXT` 最后一段。
 
 > **E/F 底盘通用 · 免费、源代码公开（非商业用途，Anthropic / Claude 除外），严格只读的全系宝马 CIC 原生实时性能数据插件（兼容 E 系与 F 系全系 CIC）。**  
 > 无需外接 OBD 盒子、无需手机投屏、无需常驻 U 盘——直接原生运行于 `HmiMain` 内部，与 `bmw-cic-mmi` CarPlay 零冲突共存。
@@ -53,7 +53,7 @@
 | **N55 / N20 / 后期 N46（`MEVD17.2` / `MEVD17.2.4` / `MEV17N46`）** | **E89 Z4 28i (N20)**、**E84 X1 (N20)**、E82/E9x 后期、F10、F25 | `e8x_e9x_f10_n55_n20_mevd172.ini` | **E89 Z4 28i（N20 / `MEVD17.2.4`）全 5 项实时数据与右侧分屏实测完美**；**E84 X1 加载与 `mtp03` 已验**；已内置 Bosch 供应商识别与官方 DID |
 | **S65 / S85（`MSS60` / `MSS65`）** | E9x M3, E60 M5, E63 M6 | `e9x_m3_e60_m5_s65_s85.ini` | 候选模板（待社区实车校验） |
 | **N63 / S63 V8（`MSD85` / `MEVD17.2.8`）** | E70/E71, F01, F10/F12 | `e70_f01_f10_n63_s63_v8.ini` | 候选模板（待社区实车校验） |
-| **M57 DDE606** | [#9](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/issues/9) 中的 E61 LCI 525d | 默认 `pid_map.ini` 自动匹配 | 日志回放已确认硬件识别和误报修复，新读数待实车核对。 |
+| **M57 DDE606** | [#9](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/issues/9) 中的 E61 LCI 525d | 默认 `pid_map.ini` 自动匹配 | 车主[拍摄的照片](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/issues/9#issuecomment-8028837571)可见水温、油温和转速。 |
 | **其他 M57 / N47 / N57 柴油（`DDE6` / `DDE7`）** | E60/E70/E9x/F10 | `diesel_m57_n47_n57_dde.ini` | 候选模板（待社区实车校验） |
 | **通用 OBD-II / UDS（`22 F4xx` + `21 0A`）** | 大多数宝马机型 | `obd_uds_generic_fallback.ini` | 内置默认后备 |
 | **通用自动探测默认模板** | 全系 E 系 / F 系 CIC | `universal_autoprobe.ini` | 默认全注释模板 |

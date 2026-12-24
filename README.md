@@ -1,6 +1,6 @@
 # BMW CIC Sport Data — Universal for E & F-Series（E/F 底盘通用）
 
-> **[v1.1.5](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/releases/tag/v1.1.5)** fixes right-pane navigation and the false 143°C reading reported on the E61 525d in [#9](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/issues/9). Install over v1.1.3 or v1.1.4. Check `SD115.TXT` for the result.
+> **[v1.1.5](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/releases/tag/v1.1.5)** Hotfix 1 retries missing readings and keeps pinned values stable while the trip computer updates. Install the new ZIP over v1.1.4 or the original v1.1.5. Check the last run in `SD115.TXT`.
 
 > **E/F 底盘通用（Universal for BMW E-Series & F-Series CIC）** — Free, source-available (non-commercial, excluding Anthropic / Claude), strictly read-only native live telemetry plugin for BMW CIC head units.
 > No external OBD dongle, no phone mirroring, no permanent USB stick required — runs natively inside `HmiMain` and coexists cleanly with `bmw-cic-mmi` CarPlay.
@@ -73,7 +73,7 @@ HmiMain (SH-4 QNX 6.3.2)
 | **N55 / N20 / late N46 (`MEVD17.2` / `MEVD17.2.4` / `MEV17N46`)** | **E89 Z4 28i (N20)**, **E84 X1 (N20)**, E82/E9x LCI, F10, F25 | `e8x_e9x_f10_n55_n20_mevd172.ini` | **E89 Z4 28i (N20 / `MEVD17.2.4`) real-car verified (all 5 telemetry items + right splitscreen working perfectly)**; **E84 X1 load & `mtp03` verified**; Bosch vendor auto-detect & DIDs built in |
 | **S65 / S85 (`MSS60` / `MSS65`)** | E9x M3, E60 M5, E63 M6 | `e9x_m3_e60_m5_s65_s85.ini` | Candidate (community verify) |
 | **N63 / S63 V8 (`MSD85` / `MEVD17.2.8`)** | E70/E71, F01, F10/F12 | `e70_f01_f10_n63_s63_v8.ini` | Candidate (community verify) |
-| **M57 DDE606** | E61 LCI 525d in [#9](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/issues/9) | Automatic with the default `pid_map.ini` | Hardware match and false reading verified by log replay. New live readings await confirmation on the car. |
+| **M57 DDE606** | E61 LCI 525d in [#9](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/issues/9) | Automatic with the default `pid_map.ini` | The [owner’s photo](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/issues/9#issuecomment-8028837571) shows coolant, oil and RPM on this car. |
 | **Other M57 / N47 / N57 Diesel (`DDE6` / `DDE7`)** | E60/E70/E9x/F10 | `diesel_m57_n47_n57_dde.ini` | Candidate (community verify) |
 | **Generic OBD-II / UDS (`22 F4xx` + `21 0A`)** | Most BMW engines | `obd_uds_generic_fallback.ini` | Built-in fallback |
 | **Universal Autoprobe (Default Template)** | All E-series & F-series CIC | `universal_autoprobe.ini` | Default commented template |

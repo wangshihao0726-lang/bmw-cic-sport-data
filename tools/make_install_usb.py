@@ -34,7 +34,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 from encdec_sh import transform  # noqa: E402
 
 INSTALL_COPIE = r"""#!/bin/ksh
-# BMW CIC Sport Data - USB installer SD115R2
+# BMW CIC Sport Data - USB installer SD115
 PATH=/bin:/usr/bin:/sbin:/usr/sbin:/opt/bin:/mnt/EFS_RO/bin:/mnt/EFS_RO/usr/bin:/mnt/EFS_RO/sbin:/mnt/EFS_RO/usr/sbin:/mnt/EFS_RO/opt/bin:/proc/boot
 export PATH
 umask 022
@@ -47,10 +47,10 @@ for attempt in 1 2 3; do
     [ -f "$d/SDATA/install.sh" ] || continue
     tag=""
     { read -r first; read -r tag; } < "$d/SDATA/install.sh" 2>/dev/null
-    [ "$tag" = "# SD115R2" ] || continue
+    [ "$tag" = "# SD115" ] || continue
     if [ -n "$USB" ]; then
       for dup in "$USB" "$d"; do
-        echo "SD115R2 START FAIL_MULTIPLE_USB" >> "$dup/SD115R2.TXT"
+        echo "SD115 START FAIL_MULTIPLE_USB" >> "$dup/SD115.TXT"
       done
       sync 2>/dev/null
       exit 1
@@ -62,16 +62,16 @@ for attempt in 1 2 3; do
 done
 if [ -z "$USB" ]; then
   if [ -n "$candidate" ] && [ "$candidate" != multiple ]; then
-    echo "SD115R2 START FAIL_LAYOUT" >> "$candidate/SD115R2.TXT"
+    echo "SD115 START FAIL_LAYOUT" >> "$candidate/SD115.TXT"
     sync 2>/dev/null
   fi
   exit 1
 fi
-TRACE="$USB/SD115R2.TXT"
-echo "SD115R2 START attempt=$attempt" >> "$TRACE" || exit 1
+TRACE="$USB/SD115.TXT"
+echo "SD115 START attempt=$attempt" >> "$TRACE" || exit 1
 date >> "$TRACE" 2>/dev/null || true
 LOG="$USB/SDATA_INSTALL.log"
-if ! echo SD115R2_RUNNING > "$USB/DONE" || ! echo SD115R2 > "$LOG"; then
+if ! echo SD115_RUNNING > "$USB/DONE" || ! echo SD115 > "$LOG"; then
   echo FAIL_USB_WRITE >> "$TRACE"
   sync 2>/dev/null
   exit 1
@@ -110,7 +110,7 @@ exit 0
 """
 
 INSTALL_SH = r"""#!/bin/ksh
-# SD115R2
+# SD115
 PATH=/bin:/usr/bin:/sbin:/usr/sbin:/opt/bin:/mnt/EFS_RO/bin:/mnt/EFS_RO/usr/bin:/mnt/EFS_RO/sbin:/mnt/EFS_RO/usr/sbin:/mnt/EFS_RO/opt/bin:/proc/boot
 export PATH
 umask 022
@@ -277,10 +277,10 @@ inst_file() {
 
 progress() {
   echo "$1"
-  echo "$1" >> "$USB/SD115R2.TXT"
+  echo "$1" >> "$USB/SD115.TXT"
 }
 
-progress "=== BMW CIC Sport Data v1.1.5-Recovery-Test2 USB Installer SD115R2 ==="
+progress "=== BMW CIC Sport Data v1.1.5 Hotfix 1 USB Installer SD115 ==="
 date 2>/dev/null || true
 uname -a 2>/dev/null || true
 echo "USB=$USB"
@@ -786,44 +786,51 @@ else
 fi
 """
 
-README_INSTALL = """BMW CIC Sport Data v1.1.5-Recovery-Test2
-=========================================
+README_INSTALL = """BMW CIC Sport Data v1.1.5 Hotfix 1
+===================================
 
-E92 330i 分屏与读数恢复测试包。可直接覆盖 v1.1.5 正式版或 Recovery-Test1。
-保留设置、自定义标定和原车「旅程电脑」标题。右侧选「旅程电脑」后将旋钮往左推回。
-固定显示时保护五行数值和单位，避免原车时间、里程、油耗和均速短暂盖住它们。
-右推、选择内容或关闭时仍由 iDrive 控制。无需更改编码。
-曾成功读取的项目中断后会自动重试。发动机和仪表连续多轮同时无法通信时，插件会尝试重连。
-超过有效期的旧数据仍会显示为 --。此版本未在这台车上实测。
-安装前请保留旧日志。若仍有闪回或横杠，停车后再次插入本安装盘，
-等待写盘完成，保留 SDATA_EXPORT/ 下的 sdata.log、probe_hits.txt 和 shim.log。
+本次更新修复分屏固定后数值被原车旅程数据短暂覆盖的问题。
+右推、左推和选择内容仍由原车控制。曾经读到的数据中断后会重试，
+发动机和仪表连续多轮同时失联时会尝试重连。过期数据仍显示 --。
+可直接覆盖原 v1.1.5 或 Recovery-Test1/2。文件相同才会跳过重启。
+以上两项修复已通过模拟测试，仍待实车确认。
 
-Local E92 330i test build. Install directly over v1.1.5 or Recovery-Test1.
-Select Trip computer on the right, then move left. The five reading pairs stay
-in place during factory trip updates. The stock title and picker remain available.
-This build also retries previously working readings
-and can reopen the diagnostic connection after sustained loss of both vehicle sources.
-Expired values still show --. If the problem persists, park and reinsert the USB
-after testing to export fresh logs into SDATA_EXPORT/.
+Hotfix 1 keeps factory trip updates from overwriting the five pinned readings.
+iDrive still controls focus and content selection. Previously working readings
+are retried after a dropout. Sustained loss of both engine and cluster data
+triggers a reconnection attempt. Expired readings still show --.
+Install directly over the original v1.1.5 or Recovery-Test1/2. Identical files
+skip the reboot. Both fixes have been tested in simulation and await road feedback.
+
+在受支持的车机上，右侧分屏的标题和菜单都保留原车名称「旅程电脑」。
+E61 525d（#9）使用默认设置即可自动匹配相应的 M57 DDE606 硬件。
+此车的 B1107 Build 11 请在「车辆信息 -> Sport Data」主页查看。车主已反馈能看到水温、油温和转速。
+请保留默认 pid_map.ini。自行启用的标定优先。无法取得有效读数时显示 --。
+
+On supported CIC units, choose Trip computer in the stock splitscreen menu.
+For the E61 525d in #9, leave pid_map.ini at its default. The matching M57 DDE606
+uses the built-in profile. A custom active map takes priority. On B1107 Build 11,
+check Vehicle Information -> Sport Data. The owner reported coolant, oil and RPM readings.
+Missing readings show --. If needed, export sdata.log and probe_hits.txt after the update.
 
 将同一包的 copie_scr.sh 和整个 SDATA 文件夹直接复制到空白 FAT32 U 盘根目录。
 停好车并等 CIC 完全启动，再插入手套箱 USB 口。保持供电，等写入和重启完成再拔盘。
-装过 v1.1.5 正式版也可以直接覆盖。测试包会在 U 盘根目录的 SD115R2.TXT 追加每次运行记录。
-请从最后一段 SD115R2 START 看起。
-  INSTALLED_REBOOTING    文件已更新，准备重启。重启后检查读数。
+装过 v1.1.3、v1.1.4、原 v1.1.5 或分屏修复测试版可以直接覆盖。v1.1.5 会在 U 盘根目录的 SD115.TXT 追加每次运行记录。
+请从最后一段 SD115 START 看起。
+  INSTALLED_REBOOTING    文件已更新，准备重启。重启后检查分屏。
   UP_TO_DATE_NO_REBOOT   本次检查文件一致，无需重启。上一段可能记录了刚完成的更新。
   NO_REBOOT_FLAG         检测到 SDATA/noreboot.off，已按设置跳过重启。
   FAIL_LAYOUT            同盘缺少匹配的 SDATA/install.sh，请重新完整解压。
-  FAIL_MULTIPLE_USB      同时发现多个测试安装盘，请只接一个。
+  FAIL_MULTIPLE_USB      同时发现多个 v1.1.5 安装盘，请只接一个。
   FAIL_USB_WRITE         请检查 U 盘是否可写及剩余空间。
   FAIL_MISSING_*         文件缺失或为空，请重新完整解压。
   FAIL_HELPER            校验程序复制或自检失败，已停止更新。
-  其他 FAIL 或 WARN       保留 SD115R2.TXT、SDATA_INSTALL.log 和 DONE 排查。
+  其他 FAIL 或 WARN       保留 SD115.TXT、SDATA_INSTALL.log 和 DONE 排查。
 没有新记录时，检查根目录、U 盘格式、可写性和手套箱 USB 口。
 
-Check the last SD115R2 START block in SD115R2.TXT. INSTALLED_REBOOTING means an update was
+Check the last SD115 START block in SD115.TXT. INSTALLED_REBOOTING means an update was
 applied. UP_TO_DATE_NO_REBOOT means the files already matched on this pass. Check earlier
-blocks after a restart. For a failure, keep SD115R2.TXT, SDATA_INSTALL.log and DONE if present.
+blocks after a restart. For a failure, keep SD115.TXT, SDATA_INSTALL.log and DONE if present.
 If no new record appears, check the USB root, format, write access and glovebox port.
 
 [English]
@@ -836,7 +843,7 @@ If no new record appears, check the USB root, format, write access and glovebox 
   * Status-bar clock slot & Splitscreen auto-match hmi_profile.ini (built-in: B0909/CIC.C0D, B1009/K10234C, B1203 Build 72 & Build 105).
     Unknown firmware keeps the stock clock and split pane.
   * v1.1.5 shows live oil temperature, RPM and speed without peak values. Coolant status including Ready remains.
-    You can install over v1.1.5 or a split-screen test build. Use the complete package. Keep power stable throughout the update.
+    You can install over v1.1.3, v1.1.4, the original v1.1.5 or the split-screen test build. Use the complete package. Keep power stable throughout the update.
     To use another diagnostic app, set Sport Data -> Background polling -> Off and leave the page.
     On (default) leaves short gaps between background batches. With both displays off, polling stops on exit.
     Your preference survives a reboot. Tested in simulation, pending F10 535d verification.
@@ -876,7 +883,7 @@ Install steps:
   * 顶部时间旁框与右侧分屏通过 11 符号指纹动态匹配 hmi_profile.ini（内置实车已验 B0909/CIC.C0D、B1009/K10234C、B1203 Build 72 与 Build 105）。
     无法匹配固件时保留原车顶栏和分屏。
   * v1.1.5 继续只显示实时油温、转速、车速，保留水温旁的就绪等状态提示。
-    可直接覆盖 v1.1.5 或分屏修复测试版。请使用完整安装包，更新期间保持供电稳定。
+    可直接覆盖 v1.1.3、v1.1.4、原 v1.1.5 或分屏修复测试版。请使用完整安装包，更新期间保持供电稳定。
     使用其他诊断应用前，把 Sport Data -> 后台数据采集切到关闭，再退出页面。
     默认开启时，后台分批采集，批次之间会短暂断开。两个显示都关闭时退出页面会停止采集。
     重启后保留设置。已完成模拟测试，F10 535d 实车待验证。
