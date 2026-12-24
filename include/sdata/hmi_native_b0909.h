@@ -58,7 +58,6 @@ void sdata_native_publish(const char *top_slot_utf8,
                           int split_enabled,
                           char col1[5][32],
                           char col2[5][16]);
-void sdata_native_request_split_selector(int open);
 void sdata_native_publish_split_title(const char *title_utf8);
 int  sdata_native_decode_cds_speed(int spd_valid, uint16_t raw_spd, int32_t *out_kmh);
 int  sdata_native_decode_cds_raw(int temp_valid, uint8_t raw_wt, uint8_t raw_oil,
@@ -71,7 +70,6 @@ int  sdata_native_read_cds(sdata_native_cds_sample_t *out);
 void sdata_native_shutdown(void);
 
 #ifdef SDATA_HOST_TEST
-int sdata_native_host_take_selector(void);
 void sdata_native_get_published(char *top_out, unsigned top_cap,
                                 int *split_en_out,
                                 char col1_out[5][32],

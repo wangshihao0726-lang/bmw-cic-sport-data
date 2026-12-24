@@ -112,8 +112,8 @@ All 5 live numbers are ready to go!
 
 - **Temperature status and speed** appear next to coolant temperature and voltage respectively. The status can be **Cold**, **Warmup**, **Ready** or **Hot!**. Oil temperature, RPM and speed show the current reading only.
 - **Status Bar (Top Slot)**: Pick **1 of 6** options (Off / Coolant / Oil / RPM / Voltage / Fuel) to display right next to the clock, flicker-free.
-- **Right Splitscreen**: Turn it ON, then select **Splitscreen content → Sport Data** (dynamic title) on the right side of the screen so you can watch temperatures while navigating.
-  - **v1.1.1, pending in-car testing.** Switching from OFF to ON requests the stock content chooser once. Select **Sport Data**. Moving focus right temporarily returns control to iDrive. Switching OFF restores the trip display without closing the CIC pane. This build requires one of the four built-in splitscreen layouts.
+- **Right splitscreen** uses the native Trip computer pane. If the pane already shows trip data, turn Sport Data on and leave focus on the left. The five readings appear in that pane. Switching it off returns the stock trip data and keeps the pane open.
+  - If the right pane shows a different view, move the controller right, choose **Splitscreen content → Sport Data**, then move left. If Sport Data is already checked, just return left. Switching on no longer opens the menu. This change requires one of the four supported layouts and is pending in-car confirmation.
 - **Language / 界面语言 / 介面語言**: One-click cycle between **简体中文**, **English**, and **繁體中文** (saved automatically).
 - **Background polling** appears below **Language**. Scroll down to find it.
   - **Off** keeps diagnostics idle until you open Sport Data. Leave the page before opening CIC Live Monitor, BMW Diagnostics or another diagnostic app. The top bar and split pane stop showing Sport Data outside the page. Your display choices are saved.

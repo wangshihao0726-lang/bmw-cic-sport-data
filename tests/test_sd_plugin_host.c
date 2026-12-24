@@ -663,7 +663,7 @@ int main(int argc, char **argv)
 
     get_model(SD_MODEL_BTN_SPLIT, buf, sizeof(buf));
     printf("  LINE_6 (SPLIT): %s\n", buf);
-    assert(strcmp(buf, "右侧分屏      已开启(选Sport Data)") == 0);
+    assert(strcmp(buf, "右侧分屏      已开启") == 0);
 
     /* 校验首次正响应已写入 probe_hits.txt */
     snprintf(hits_path, sizeof(hits_path), "%s/probe_hits.txt", argv[2]);
@@ -724,11 +724,9 @@ int main(int argc, char **argv)
     assert(strcmp(buf, "顶栏显示      关闭 >") == 0);
 
     /* 切换右侧分屏开关并验证 split_bar.cfg 持久化 */
-    assert(sdata_native_host_take_selector() == 0);
     snprintf(split_path, sizeof(split_path), "%s/split_bar.cfg", argv[2]);
     ops->on_action(SD_ACT_TOGGLE_SPLIT);
     assert(read_first_byte(split_path) == '0');
-    assert(sdata_native_host_take_selector() == 0);
     sdata_native_get_published(top_slot, sizeof(top_slot), &split_en, col1, col2);
     assert(split_en == 0);
     get_model(SD_MODEL_BTN_SPLIT, buf, sizeof(buf));
@@ -736,10 +734,10 @@ int main(int argc, char **argv)
 
     ops->on_action(SD_ACT_TOGGLE_SPLIT);
     assert(read_first_byte(split_path) == '1');
-    assert(sdata_native_host_take_selector() == 1);
-    assert(sdata_native_host_take_selector() == 0);
     sdata_native_get_published(top_slot, sizeof(top_slot), &split_en, col1, col2);
     assert(split_en == 1);
+    get_model(SD_MODEL_BTN_SPLIT, buf, sizeof(buf));
+    assert(strcmp(buf, "右侧分屏      已开启") == 0);
 
     /* 模拟原厂 raDataRequestModel 续航注入并立即刷新 UI */
     ops->on_rhmi_data(SD_DATA_TANKRANGE, "185");

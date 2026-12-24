@@ -348,8 +348,6 @@ typedef struct sdata_native_state {
     uintptr_t           ztv_screen_label;
     uintptr_t           ztv_plain_label;
     void               *fn_bc2_units;
-    void               *fn_show_selector;
-    int                 request_selector;
     uintptr_t           ztv_local_conn;
     uintptr_t           ztv_local_msgr;
     uintptr_t           ztv_chmitimer;
@@ -436,10 +434,8 @@ typedef struct sdata_native_state {
     int                 split_visibility_miss;
     char                last_split_title_applied[48];
     int                 split_title_renamed;
-    int                 split_list_was_vis;
     int                 split_title_logged;
     split_rows_t        split_rows;
-    void               *split_list;
     void               *split_opt_list;
     void               *split_label;
     int                 split_interacting;
@@ -604,7 +600,6 @@ static int resolve_and_match_profile(void)
     g_nat.ztv_split_model      = (uintptr_t)dlsym(self, "_ZTV12CSplitscreen");
     g_nat.ztv_screen_label     = (uintptr_t)dlsym(self, "_ZTV18CPeerL6ScreenLabel");
     g_nat.ztv_plain_label      = (uintptr_t)dlsym(self, "_ZTV12CPeerL6Label");
-    g_nat.fn_show_selector = dlsym(self, "_ZN22CSplitscreenController24showSplitscreenSelectionEP10CHmiButton");
     g_nat.fn_bc2_units = dlsym(self, "_ZN28CVehBoardComputer2Controller14onCurrentUnitsEP17CSvcFunctionProxy");
     g_nat.ztv_local_conn       = (uintptr_t)dlsym(self, "_ZTV24CLocalPluginAppConnector");
     g_nat.ztv_local_msgr       = (uintptr_t)dlsym(self, "_ZTV15CLocalMessenger");
@@ -1633,7 +1628,6 @@ static int set_hmi_label_utf8(void *lbl, const char *utf8)
  * Never infer the focus offsets solely from the architecture (B1009 differs). */
 typedef struct {
     uint32_t bc2, sc, model, units;
-    uint32_t show_selector;
     unsigned sc_model, model_focus;
     unsigned tree_slot;
     uintptr_t tree_visible;
@@ -1643,13 +1637,13 @@ static const split_layout_t *split_layout(void)
 {
     static const split_layout_t layouts[] = {
         { SDATA_B0909_ZTV_BC2_CTRL, SDATA_B0909_ZTV_SPLITSCREEN_CTRL,
-          0x08c42bd0u, 0x084e7054u, 0x087570b4u, 44u, 216u, 23u, 0x086d0588u },
+          0x08c42bd0u, 0x084e7054u, 44u, 216u, 23u, 0x086d0588u },
         { SDATA_B1009_ZTV_BC2_CTRL, SDATA_B1009_ZTV_SPLITSCREEN_CTRL,
-          0x08f1bae8u, 0x085f240cu, 0x088e92ccu, 44u, 112u, 24u, 0x0883d8a4u },
+          0x08f1bae8u, 0x085f240cu, 44u, 112u, 24u, 0x0883d8a4u },
         { SDATA_B1203_ZTV_BC2_CTRL, SDATA_B1203_ZTV_SPLITSCREEN_CTRL,
-          0x091f5260u, 0x0868b264u, 0x089b70dcu, 48u, 112u, 24u, 0x088ff3f8u },
+          0x091f5260u, 0x0868b264u, 48u, 112u, 24u, 0x088ff3f8u },
         { SDATA_B1203_B105_ZTV_BC2_CTRL, SDATA_B1203_B105_ZTV_SPLITSCREEN_CTRL,
-          0x091f6b0cu, 0x0868b464u, 0x089b75e4u, 48u, 112u, 24u, 0x088ff6bcu }
+          0x091f6b0cu, 0x0868b464u, 48u, 112u, 24u, 0x088ff6bcu }
     };
     unsigned i;
     for (i = 0; i < sizeof(layouts)/sizeof(layouts[0]); ++i) {
@@ -2115,7 +2109,7 @@ static int split_option_tick(void *sc, const split_layout_t *layout, int enabled
     }
     /* The list can stay locally visible after its enclosing chooser closes.
      * Check ancestors before looking up commands, taking a lock or yielding. */
-    visible = split_selector_visible(list, layout->tree_slot, layout->tree_visible);
+    visible = split_list_visible(list, layout->tree_slot, layout->tree_visible);
     if (visible <= 0) {
         g_nat.split_opt_was_vis = 0;
         if (visible < 0 && !g_nat.split_visibility_miss) {
@@ -2129,6 +2123,7 @@ static int split_option_tick(void *sc, const split_layout_t *layout, int enabled
     }
     if (g_nat.split_opt_list != list) {
         g_nat.split_opt_list = list; /* identity only, never dereference cached objects */
+        g_nat.split_opt_renamed = 0;
         g_nat.split_opt_was_vis = 0;
     }
     if (enabled ? (!g_nat.split_opt_was_vis || !g_nat.split_opt_renamed)
@@ -2179,16 +2174,18 @@ static void split_title_tick(void *list, const char *title, int restore)
     }
 }
 
-static void split_tick(int enabled, int request, int lang, const char *title,
+static void split_tick(int enabled, int lang, const char *title,
                        char values[5][32], char units[5][16])
 {
     const split_layout_t *l = split_layout();
     split_rows_t *s = &g_nat.split_rows;
     void *sc, *model, *ctrl, *list;
     const uint32_t *focus;
-    int selector, interacting, shown, k, row[5];
+    int selector, focused, interacting, shown, k, row[5];
     enum split_action action;
     uint32_t lock[4];
+    if (!enabled && !s->painted && !g_nat.split_title_renamed && !g_nat.split_opt_renamed)
+        return;
     if (!l) {
         if (!g_nat.split_layout_miss) {
             g_nat.split_layout_miss = 1;
@@ -2208,26 +2205,17 @@ static void split_tick(int enabled, int request, int lang, const char *title,
     }
     focus = (const uint32_t *)((const char *)model + l->model_focus);
     if (focus[0] > 1u || focus[1] > 1u) return;
+    focused = focus[0] || focus[1];
     selector = split_option_tick(sc, l, enabled, lang);
-    if (selector < 0) return;
-    /* A manual OFF -> ON also provides a route to the stock chooser when
-     * the normal right-focus button is absent. All four button wrappers
-     * ignore the sender and forward directly to the native selection UI.
-     * Drop the request on this tick even if unavailable; never open later. */
-    if (enabled && request && !selector && !focus[0] && !focus[1] &&
-        g_nat.armed && !g_nat.shutting_down &&
-        (uintptr_t)g_nat.fn_show_selector == l->show_selector) {
-        typedef void (*show_selector_fn)(void *, void *);
-        nat_log("native: opening stock split selector on user request");
-        ((show_selector_fn)g_nat.fn_show_selector)(sc, (void *)0);
-        return; /* native navigation can invalidate every borrowed object */
-    }
-    interacting = selector || focus[0] || focus[1];
-    if (interacting != g_nat.split_interacting) {
+    interacting = selector > 0 || focused;
+    if (selector >= 0 && interacting != g_nat.split_interacting) {
         g_nat.split_interacting = interacting;
         nat_log(interacting ? "native: split focus -> iDrive" : "native: split focus returned");
     }
     if (g_nat.shutting_down || !g_nat.armed) return;
+    /* Only iDrive opens the content chooser. An OFF -> ON from the left
+     * simply resumes the selected trip view, without injecting navigation. */
+    if (split_trip_blocked(s, selector, enabled, g_nat.split_title_renamed)) return;
     ctrl = find_controller_ro("CVehBoardComputer2Controller");
     if (!is_valid_hmi_ptr(ctrl) || *(void ***)ctrl != (void **)(g_nat.ztv_bc2_ctrl + 8u)) return;
     list = *(void **)((char *)ctrl + g_nat.prof.off_bc2_list);
@@ -2235,14 +2223,17 @@ static void split_tick(int enabled, int request, int lang, const char *title,
         s->visible_last = 0;
         return;
     }
-    if (list != g_nat.split_list) {
-        g_nat.split_list = list;
-        s->visible_last = 0;
+    if (split_bind_trip(s, ctrl, list)) {
+        g_nat.split_label = (void *)0;
+        g_nat.split_title_renamed = 0;
+        g_nat.last_split_title_applied[0] = '\0';
     }
-    /* Use the very same visibility test as BC2::onVisibleBoardComp. */
-    shown = ((obj_is_vis_fn)g_nat.fn_list_isvis2)(list) != 0;
+    /* A retained BC2 list can be locally visible under a hidden container,
+     * just like the chooser. Do not lock it or invoke a redraw until visible. */
+    shown = ((obj_is_vis_fn)g_nat.fn_list_isvis2)(list)
+            ? split_list_visible(list, l->tree_slot, l->tree_visible) : 0;
     action = split_plan(s, enabled, shown, interacting, values, units);
-    if (!shown) return;
+    if (shown != 1) return;
     if (!enabled || interacting) {
         split_title_tick(list, trip_name(lang), 1);
         if (action == SPLIT_RESTORE && !g_nat.shutting_down && g_nat.armed) {
@@ -2254,15 +2245,16 @@ static void split_tick(int enabled, int request, int lang, const char *title,
         }
         return;
     }
-    if (!title[0]) title = "Sport Data";
-    if (!s->visible_last || !g_nat.split_title_renamed || s->ticks >= 4u ||
-        !sdata_str_eq(title, g_nat.last_split_title_applied))
-        split_title_tick(list, title, 0);
     if (action != SPLIT_PAINT || g_nat.shutting_down || !g_nat.armed) return;
     for (k = 0; k < 5; ++k) {
         row[k] = ((list_find_cmd_fn)g_nat.fn_list_find_cmd)(list, k + 1);
         if (row[k] < 0) return;
     }
+    if (!title[0]) title = "Sport Data";
+    if (!s->visible_last || !g_nat.split_title_renamed || s->ticks >= 4u ||
+        !sdata_str_eq(title, g_nat.last_split_title_applied))
+        split_title_tick(list, title, 0);
+    if (g_nat.shutting_down || !g_nat.armed) return;
     list_lock_acquire(list, lock);
     for (k = 0; k < 5; ++k) {
         list_set_cell_utf8(list, values[k], row[k], 1);
@@ -2282,7 +2274,7 @@ static void hmi_main_timer_cb(void *owner, uint32_t tid, uint32_t arg, uint16_t 
 {
     char top_local[24];
     char split_title_local[48];
-    int  split_local, request_local;
+    int  split_local;
     int  lang_local;
     char col1_local[5][32];
     char col2_local[5][16];
@@ -2302,8 +2294,6 @@ static void hmi_main_timer_cb(void *owner, uint32_t tid, uint32_t arg, uint16_t 
     sdata_str_copy(top_local, sizeof(top_local), g_nat.top_utf8);
     sdata_str_copy(split_title_local, sizeof(split_title_local), g_nat.split_title_utf8);
     split_local = g_nat.split_en;
-    request_local = g_nat.request_selector;
-    g_nat.request_selector = 0;
     lang_local  = g_nat.lang;
     memcpy(col1_local, g_nat.col1, sizeof(col1_local));
     memcpy(col2_local, g_nat.col2, sizeof(col2_local));
@@ -2486,7 +2476,7 @@ static void hmi_main_timer_cb(void *owner, uint32_t tid, uint32_t arg, uint16_t 
 
     /* B. Only the passive, visible trip panel may display telemetry. */
     split_tick(split_local && access(SD_NO_SPLIT_FLAG, 0) != 0,
-               request_local, lang_local, split_title_local, col1_local, col2_local);
+               lang_local, split_title_local, col1_local, col2_local);
 
     /* C. B1203 原生 CPxyVehicle / CPxyKombiInterface 遥测（受 nocds.off 与 65 秒熔断锁保护） */
     poll_b1203_native_cds();
@@ -2696,14 +2686,6 @@ void sdata_native_try_arm(void)
     }
 }
 
-void sdata_native_request_split_selector(int open)
-{
-    if (!g_nat_mtx_ready) return;
-    (void)pthread_mutex_lock(g_nat_mtx);
-    g_nat.request_selector = open && g_nat.armed && !g_nat.shutting_down;
-    (void)pthread_mutex_unlock(g_nat_mtx);
-}
-
 void sdata_native_publish(const char *top_slot_utf8,
                           int split_enabled,
                           char col1[5][32],
@@ -2781,7 +2763,6 @@ void sdata_native_shutdown(void)
 static pthread_mutex_t g_host_nat_mtx = PTHREAD_MUTEX_INITIALIZER;
 static char g_host_top[24];
 static int  g_host_split_en = 1;
-static int  g_host_selector;
 static int  g_host_lang = SDATA_LANG_ZH;
 static volatile int g_host_status = SDATA_NATIVE_IDLE;
 static char g_host_col1[5][32];
@@ -2797,7 +2778,6 @@ void sdata_native_init(void *plugin_app, sdata_native_log_fn log_cb)
     pthread_mutex_lock(&g_host_nat_mtx);
     g_host_top[0] = '\0';
     g_host_split_en = 1;
-    g_host_selector = 0;
     g_host_lang = SDATA_LANG_ZH;
     g_host_status = SDATA_NATIVE_IDLE;
     memset(g_host_col1, 0, sizeof(g_host_col1));
@@ -2840,25 +2820,6 @@ const char *sdata_native_get_profile_name(void)
 void sdata_native_try_arm(void)
 {
 }
-
-void sdata_native_request_split_selector(int open)
-{
-    pthread_mutex_lock(&g_host_nat_mtx);
-    g_host_selector = open;
-    pthread_mutex_unlock(&g_host_nat_mtx);
-}
-
-#ifdef SDATA_HOST_TEST
-int sdata_native_host_take_selector(void)
-{
-    int pending;
-    pthread_mutex_lock(&g_host_nat_mtx);
-    pending = g_host_selector;
-    g_host_selector = 0;
-    pthread_mutex_unlock(&g_host_nat_mtx);
-    return pending;
-}
-#endif
 
 void sdata_native_publish(const char *top_slot_utf8,
                           int split_enabled,

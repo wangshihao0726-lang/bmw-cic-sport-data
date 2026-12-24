@@ -763,8 +763,10 @@ README_INSTALL = """BMW CIC Sport Data - Universal Installer / 通用内建安�
     To use another diagnostic app, set Sport Data -> Background polling -> Off and leave the page.
     On (default) leaves short gaps between background batches. With both displays off, polling stops on exit.
     Your preference survives a reboot. Tested in simulation, pending F10 535d verification.
-  * Includes the v1.1.1 splitscreen fix.
-    Right focus yields to iDrive. OFF requests a stock trip redraw. Manual ON requests the chooser.
+  * This build keeps iDrive in control of the right pane. OFF restores the visible trip display.
+    ON resumes an already selected trip pane without opening the chooser. If another view is
+    selected, move right and choose Splitscreen content -> Sport Data, then move left.
+    After installing, confirm that OFF and ON work while parked. In-car confirmation is pending.
     The overlay requires one of the four built-in layouts. Other builds retain the stock split pane.
   * To prepare a status-bar profile for another firmware, dump HmiMain using the
     read-only dumper USB and run tools/gen_hmi_profile.py -> place hmi_profile.ini in SDATA/.
@@ -801,8 +803,10 @@ Install steps:
     使用其他诊断应用前，把 Sport Data -> 后台数据采集切到关闭，再退出页面。
     默认开启时，后台分批采集，批次之间会短暂断开。两个显示都关闭时退出页面会停止采集。
     重启后保留设置。已完成模拟测试，F10 535d 实车待验证。
-  * 保留 v1.1.1 分屏修复。
-    右推时交还 iDrive 控制，关闭时请求恢复旅程电脑，手动开启时请求打开原厂选择菜单。
+  * 关闭右侧分屏时恢复原车旅程电脑。重新开启时保留原车焦点，取消自动弹出菜单。
+    若右侧已选旅程电脑，开启后直接显示 Sport Data，无需重选。若右侧是地图等其他内容，
+    右推旋钮，在「分屏显示内容」里选择 Sport Data，然后左推返回。
+    此改动待实车验证，请在停车时确认关闭和重新开启均能正常切换。
     仅支持四种内置分屏布局，其他固件保留原厂分屏。
   * 如需在其他固件适配顶栏，用只读提取盘导出 HmiMain（或 fs0.img）并运行 tools/gen_hmi_profile.py，
     将生成的 hmi_profile.ini 放入 SDATA/ 目录即可。

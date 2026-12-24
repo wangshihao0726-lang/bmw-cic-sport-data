@@ -2,6 +2,9 @@
 
 ## Unreleased / 未发布
 
+- 重新开启右侧分屏时取消自动弹窗。原车内容菜单打开或旅程电脑不可见时，插件暂停改写和重绘旅程电脑，返回后再按开关状态恢复。已通过模拟测试，待实车验证。
+- Re-enabling the overlay leaves menu navigation to iDrive. While the chooser is open or the trip view is hidden, Sport Data defers writes and redraws. It resumes the selected view when visible. Simulated transitions passed, pending in-car confirmation.
+
 - 通用安装包自动为 `B0909-500-0920E Build 84` 选择 MOST 连接器 17，其他或未知版本沿用 0。覆盖安装时也会检查 ID。
 - The universal installer selects MOST connector 17 for `B0909-500-0920E Build 84` and 0 for all other or unknown builds, including on reinstall.
 

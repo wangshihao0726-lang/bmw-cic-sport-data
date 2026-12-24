@@ -979,7 +979,7 @@ void sdata_format_main_lines_lang(const sdata_telemetry_t *t,
         if (no_prof) {
             sdata_str_append(lines[6], 96u, "Needs Profile");
         } else if (split_enabled) {
-            sdata_str_append(lines[6], 96u, "ON (pick Sport Data)");
+            sdata_str_append(lines[6], 96u, "ON");
         } else {
             sdata_str_append(lines[6], 96u, "OFF");
         }
@@ -988,7 +988,7 @@ void sdata_format_main_lines_lang(const sdata_telemetry_t *t,
         if (no_prof) {
             sdata_str_append(lines[6], 96u, "\xe9\x9c\x80\xe5\x8c\xb9\xe9\x85\x8dProfile");
         } else if (split_enabled) {
-            sdata_str_append(lines[6], 96u, "\xe5\xb7\xb2\xe9\x96\x8b\xe5\x95\x9f(\xe9\x81\xb8Sport Data)");
+            sdata_str_append(lines[6], 96u, "\xe5\xb7\xb2\xe9\x96\x8b\xe5\x95\x9f");
         } else {
             sdata_str_append(lines[6], 96u, "\xe5\xb7\xb2\xe9\x97\x9c\xe9\x96\x89");
         }
@@ -997,7 +997,7 @@ void sdata_format_main_lines_lang(const sdata_telemetry_t *t,
         if (no_prof) {
             sdata_str_append(lines[6], 96u, "\xe9\x9c\x80\xe5\x8c\xb9\xe9\x85\x8dProfile");
         } else if (split_enabled) {
-            sdata_str_append(lines[6], 96u, "\xe5\xb7\xb2\xe5\xbc\x80\xe5\x90\xaf(\xe9\x80\x89Sport Data)");
+            sdata_str_append(lines[6], 96u, "\xe5\xb7\xb2\xe5\xbc\x80\xe5\x90\xaf");
         } else {
             sdata_str_append(lines[6], 96u, "\xe5\xb7\xb2\xe5\x85\xb3\xe9\x97\xad");
         }

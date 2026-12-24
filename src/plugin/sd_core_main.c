@@ -2501,19 +2501,17 @@ static void on_action(uint32_t action_id)
         return;
     }
     if (action_id == SD_ACT_TOGGLE_SPLIT) {
-        int open;
         sdata_mutex_lock(&g_sd_mtx);
         if (!g_sd.running) {
             sdata_mutex_unlock(&g_sd_mtx);
             return;
         }
         g_sd.split_enabled = !g_sd.split_enabled;
-        open = g_sd.split_enabled;
         update_poll_mode_locked();
         save_split_cfg();
         sdata_mutex_unlock(&g_sd_mtx);
+        /* Change the overlay only. Native right-focus input owns navigation. */
         push_ui();
-        sdata_native_request_split_selector(open);
         return;
     }
 }

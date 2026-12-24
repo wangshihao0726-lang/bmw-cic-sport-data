@@ -14,7 +14,7 @@
 Native, strictly read-only live telemetry plugin for **BMW CIC HIGH** head units (**SH-4 little-endian, QNX 6.3.2**). Displays 5 metrics (**Coolant Temp °C, Oil Temp °C, RPM, Battery Voltage V, Remaining Fuel L + OEM `vehicle.tankrange` km**) in:
 - Main RHMI page (`Vehicle Information → Sport Data`, works across **all CIC firmware C08–C1A**)
 - Status bar clock-adjacent slot (6-way selector: Off/WT/OIL/RPM/VOLT/FUEL, flicker-free)
-- Right splitscreen (`cmdId=12` renamed to `Sport Data` when enabled). v1.1.1 gates the overlay on the four checked layouts in `split_layout()`. A custom INI alone cannot enable it. Test right focus, OFF redraw and manual ON selection in the car.
+- Right splitscreen uses the trip pane (`cmdId=12`) on the four checked layouts in `split_layout()`. The toggle changes the overlay only. iDrive owns navigation. Check OFF and ON while Trip is selected, moving right, dismissing the chooser, hidden and recreated lists, and the native trip redraw. A custom INI alone cannot enable the overlay.
 
 ### Production Two-Layer Architecture (Default Install Path)
 

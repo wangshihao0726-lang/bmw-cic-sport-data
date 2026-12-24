@@ -54,23 +54,68 @@ static void test_split_hidden_chooser(void)
         int open;
         vt[slot] = (void *)test_visible_in_tree;
         vt[slot + 1u] = (void *)test_local_only;
-        open = split_selector_visible(&menu, slot, tree);
-        assert(open == 1 && split_plan(&rows, 1, 1, open, v, u) == SPLIT_IDLE);
+        open = split_list_visible(&menu, slot, tree);
+        assert(open == 1 && split_trip_blocked(&rows, open, 1, 0));
         menu.parent = 0;
-        open = split_selector_visible(&menu, slot, tree);
-        assert(open == 0 && split_plan(&rows, 1, 1, open, v, u) == SPLIT_PAINT);
+        open = split_list_visible(&menu, slot, tree);
+        assert(open == 0 && !split_trip_blocked(&rows, open, 1, 0));
+        assert(split_plan(&rows, 1, 1, 0, v, u) == SPLIT_PAINT);
         split_painted(&rows, v, u);
         menu.parent = 1;
-        open = split_selector_visible(&menu, slot, tree);
-        assert(open == 1 && split_plan(&rows, 1, 1, open, v, u) == SPLIT_RESTORE);
+        open = split_list_visible(&menu, slot, tree);
+        assert(open == 1 && split_trip_blocked(&rows, open, 0, 1));
+        assert(rows.painted && !rows.visible_last);
+        assert(split_trip_blocked(&rows, -1, 1, 1));
+        assert(!split_trip_blocked(&rows, 0, 0, 1));
+        assert(split_plan(&rows, 0, 1, 0, v, u) == SPLIT_RESTORE);
+        rows.painted = 0;
+        assert(split_trip_blocked(&rows, 0, 0, 0));
+        assert(!split_trip_blocked(&rows, 0, 0, 1));
         menu.local = 0;
-        assert(split_selector_visible(&menu, slot, tree) == 0);
+        assert(split_list_visible(&menu, slot, tree) == 0);
         vt[slot] = (void *)test_local_only;
-        assert(split_selector_visible(&menu, slot, tree) < 0);
+        assert(split_list_visible(&menu, slot, tree) < 0);
         vt[slot] = NULL;
-        assert(split_selector_visible(&menu, slot, tree) < 0);
+        assert(split_list_visible(&menu, slot, tree) < 0);
     }
     puts("[PASS] test_split_hidden_chooser");
+}
+
+static void test_split_off_on_visible_trip(void)
+{
+    split_rows_t s = {0};
+    char v[5][32] = {"26", "26", "0", "12.2", "15.5"};
+    char u[5][16] = {"C", "C", "rpm", "V", "L"};
+    int i, ctrl = 0, trip = 0, next = 0;
+    assert(split_bind_trip(&s, &ctrl, &trip));
+
+    /* A trip list which still reports local visibility can belong to a
+     * hidden panel. Don't repaint it or consume the pending OFF there. */
+    assert(split_plan(&s, 1, 1, 0, v, u) == SPLIT_PAINT);
+    split_painted(&s, v, u);
+    assert(split_plan(&s, 0, -1, 0, v, u) == SPLIT_IDLE);
+    assert(split_plan(&s, 0, 0, 0, v, u) == SPLIT_IDLE);
+    assert(!split_bind_trip(&s, &ctrl, &trip));
+    assert(s.painted && !s.visible_last);
+    assert(split_plan(&s, 0, 1, 0, v, u) == SPLIT_RESTORE);
+    s.painted = 0;
+    assert(split_plan(&s, 0, 1, 0, v, u) == SPLIT_IDLE);
+
+    /* The trip pane is still selected when ON is pressed from the left.
+     * Resume it immediately, including when all 10 cells are unchanged. */
+    for (i = 0; i < 8; ++i) {
+        assert(split_plan(&s, 1, 1, 0, v, u) == SPLIT_PAINT);
+        split_painted(&s, v, u);
+        assert(split_plan(&s, 0, 1, 0, v, u) == SPLIT_RESTORE);
+        s.painted = 0;
+    }
+    split_painted(&s, v, u);
+    assert(split_bind_trip(&s, &ctrl, &next));
+    assert(split_plan(&s, 0, 1, 0, v, u) == SPLIT_IDLE);
+    split_painted(&s, v, u);
+    assert(split_bind_trip(&s, &trip, &next));
+    assert(split_plan(&s, 0, 1, 0, v, u) == SPLIT_IDLE);
+    puts("[PASS] test_split_off_on_visible_trip");
 }
 
 static void test_split_handoff(void)
@@ -824,7 +869,7 @@ static void test_v7_topbar_menu_and_split(void)
     assert(sdata_str_eq(main_lines[3], "电瓶电压      13.3 V"));
     assert(sdata_str_eq(main_lines[4], "剩余油量      14.8 L  (185 km)"));
     assert(sdata_str_eq(main_lines[5], "顶栏显示      机油温度 >"));
-    assert(sdata_str_eq(main_lines[6], "右侧分屏      已开启(选Sport Data)"));
+    assert(sdata_str_eq(main_lines[6], "右侧分屏      已开启"));
 
     sdata_format_v7_main_lines(&tel, SDATA_BAR_OFF, 0, main_lines);
     assert(sdata_str_eq(main_lines[5], "顶栏显示      关闭 >"));
@@ -958,7 +1003,7 @@ static void test_hmi_profile_i18n_and_pid_templates(void)
     sdata_format_main_lines_lang(&tel, SDATA_BAR_WT, 1, SDATA_LANG_EN, SDATA_NATIVE_ACTIVE, lines);
     assert(sdata_str_eq(lines[0], "Coolant Temp  91 \xc2\xb0" "C  [Ready]"));
     assert(sdata_str_eq(lines[5], "Top Bar       Coolant >"));
-    assert(sdata_str_eq(lines[6], "Splitscreen   ON (pick Sport Data)"));
+    assert(sdata_str_eq(lines[6], "Splitscreen   ON"));
     assert(sdata_str_eq(lines[7], "Language      English >"));
 
     sdata_format_main_lines_lang(&tel, SDATA_BAR_WT, 1, SDATA_LANG_EN, SDATA_NATIVE_NO_PROFILE, lines);
@@ -981,7 +1026,7 @@ static void test_hmi_profile_i18n_and_pid_templates(void)
     assert(sdata_str_eq(lines[3], "電瓶電壓      14.1 V"));
     assert(sdata_str_eq(lines[4], "剩餘油量      25.5 L"));
     assert(sdata_str_eq(lines[5], "頂欄顯示      冷卻水溫 >"));
-    assert(sdata_str_eq(lines[6], "右側分屏      已開啟(選Sport Data)"));
+    assert(sdata_str_eq(lines[6], "右側分屏      已開啟"));
     assert(sdata_str_eq(lines[7], "介面語言      繁體中文 >"));
 
     sdata_format_main_lines_lang(&tel, SDATA_BAR_WT, 0, SDATA_LANG_ZH_TW, SDATA_NATIVE_ACTIVE, lines);
@@ -1943,6 +1988,7 @@ int main(void)
     test_autoprobe_and_utf16();
     test_v7_topbar_menu_and_split();
     test_split_handoff();
+    test_split_off_on_visible_trip();
     test_split_hidden_chooser();
     test_hmi_profile_i18n_and_pid_templates();
     test_bosch_mevd17_and_vendor_isolation();
