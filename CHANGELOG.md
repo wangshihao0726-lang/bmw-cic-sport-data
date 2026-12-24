@@ -1,12 +1,13 @@
 # Changelog / 更新日志
 
-## Unreleased / 未发布
+## v1.1.4 (2026-12-24) — 右侧分屏与安装状态 / Split screen and USB installation
 
-- 重新开启右侧分屏时取消自动弹窗。原车内容菜单打开或旅程电脑不可见时，插件暂停改写和重绘旅程电脑，返回后再按开关状态恢复。已通过模拟测试，待实车验证。
-- Re-enabling the overlay leaves menu navigation to iDrive. While the chooser is open or the trip view is hidden, Sport Data defers writes and redraws. It resumes the selected view when visible. Simulated transitions passed, pending in-car confirmation.
-
-- 通用安装包自动为 `B0909-500-0920E Build 84` 选择 MOST 连接器 17，其他或未知版本沿用 0。覆盖安装时也会检查 ID。
-- The universal installer selects MOST connector 17 for `B0909-500-0920E Build 84` and 0 for all other or unknown builds, including on reinstall.
+- 关闭 Sport Data 右侧分屏后恢复原车旅程数据。重新开启时保留左侧焦点，五项读数自动恢复。已在一台实车上验证这两个切换动作。
+- 安装器为 `B0909-500-0920E Build 84` 自动选择 MOST ID 17，其他或未知版本使用 ID 0。若 17 已被其他插件占用，则停止安装。
+- 将 `copie_scr.sh` 和整个 `SDATA/` 放在 FAT32 U 盘根目录。安装器最多查找三次，运行记录追加到 `SD114.TXT`。校验工具缺失或自检失败时停止更新。可从 v1.1.3 直接升级，保留自定义标定和显示设置。
+- Turning Sport Data off restores the trip computer. Turning it back on restores the five readings without opening the chooser or moving focus. An in-car test confirmed both transitions on one CIC.
+- The installer selects MOST ID 17 for `B0909-500-0920E Build 84` and ID 0 for other or unknown builds. It stops if another plugin already occupies ID 17 on the affected build.
+- Extract `copie_scr.sh` and `SDATA/` together to the FAT32 USB root. The installer looks for the package up to three times and appends each run to `SD114.TXT`. A missing or failed verification helper stops the update. Upgrades from v1.1.3 keep custom calibration and display settings.
 
 ## v1.1.3 (2026-12-24) — Live readings / 实时读数
 

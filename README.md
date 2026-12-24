@@ -1,6 +1,6 @@
 # BMW CIC Sport Data — Universal for E & F-Series（E/F 底盘通用）
 
-> **[v1.1.3](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/releases/tag/v1.1.3)** shows current oil temperature, RPM and speed without peak values. The coolant status, including **Ready**, remains. Install over v1.1.2 to keep your settings.
+> **[v1.1.4](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/releases/tag/v1.1.4)** restores the trip computer when you turn off Sport Data in the right pane. Turn it back on to see all five readings. The installer selects the connector automatically and records each run in `SD114.TXT`. Install over v1.1.3 to keep your settings.
 
 > **E/F 底盘通用（Universal for BMW E-Series & F-Series CIC）** — Free, source-available (non-commercial, excluding Anthropic / Claude), strictly read-only native live telemetry plugin for BMW CIC head units.
 > No external OBD dongle, no phone mirroring, no permanent USB stick required — runs natively inside `HmiMain` and coexists cleanly with `bmw-cic-mmi` CarPlay.
@@ -24,7 +24,7 @@
   - **65-Second Post-Update Boot-Guard Fuse** (`native_try.lock`): Clears only after at least one native update has run and remained stable for 65s (130 ticks, crossing a minute rollover); if an experimental profile ever crashes during boot, the next boot automatically reverts to safe mode.
 - **Live readings** include coolant and oil temperatures, engine RPM, battery voltage, speed when available, remaining fuel and the stock range estimate. The coolant row shows **Cold**, **Warmup**, **Ready** or **Hot!** according to the available temperature readings.
 - **Flicker-Free Status Bar Slot**: Per-instance cloned `CGfxLabel` vtable hook prevents BMW's stock `setTime` from clearing the slot every minute (configurable 6-in-1 selector: Off / Coolant / Oil / RPM / Voltage / Fuel).
-- **Right splitscreen** uses the native trip computer pane (`cmdId=12`). Switching Sport Data off restores the visible trip rows. Switching it back on resumes that pane without opening a menu or moving focus. To switch from another view, use **Splitscreen content → Sport Data** in iDrive and return left. This change is pending in-car confirmation.
+- **Right splitscreen** uses the native trip computer pane (`cmdId=12`). Switching Sport Data off restores the visible trip rows. Switching it back on resumes that pane without opening a menu or moving focus. To switch from another view, use **Splitscreen content → Sport Data** in iDrive and return left. An in-car test confirmed both transitions on one CIC.
 - **Background polling** defaults to **On** for the status bar and split pane. Between batches the diagnostic connection closes briefly. With both displays off, leaving Sport Data stops polling in either mode.
 - **Multilingual UI**: Cycle between **简体中文**, **English**, and **繁體中文** directly from the main page (persists to `/mnt/hbdebug/sdata/lang.cfg`).
 - **Automatic MOST connector selection** uses ID `17` for `B0909-500-0920E Build 84` and ID `0` for all other or unidentified builds. Extract the complete installer each time. Only one manifest is installed in `Plugins/SDP/`. Check `SDATA_INSTALL.log` for the build, detection source and selected ID. The installer stops with `FAIL_ID17_IN_USE` if it detects a conflict.
@@ -89,13 +89,13 @@ By default, leaving `pid_map.ini` commented out (as in `universal_autoprobe.ini`
 > - **E-series CIC + K+DCAN cable**: Use the optional Windows helper under [`tools/win_remote_hmi_helper/`](tools/win_remote_hmi_helper/README.md) (built on official **NCS Expert + SP-Daten** with strict 1-line `FSW_PSW.MAN` diff verification, auto-backup, and CIC-locked window checks). The main car plugin itself remains **100% strictly read-only**.
 > - **F-series CIC**: K+DCAN / NCS Expert cannot code F-series `HU_CIC` — use an **ENET cable + BimmerCode / E-Sys** instead.
 
-1. Build or download `BMW-CIC-SportData-Install.zip` and extract its contents to the **root** of a FAT32 USB drive.
+1. Extract `BMW-CIC-SportData-Install.zip` to the root of a clean FAT32 USB drive. You should see `copie_scr.sh` and `SDATA/` directly at the root. Keep both items from the same package.
 2. *(Optional)* Copy an engine template from `profiles/pid_maps/` to `SDATA/pid_map.ini`, and/or your firmware's profile to `SDATA/hmi_profile.ini`.
-   - `OPTIONAL_HMI_PROFILES/` in the package holds reference profiles (B0909, B1009, and B1203 Build 72 / Build 105 are already built in, so no manual copy is needed for those builds).
+   - B0909, B1009 and B1203 Builds 72 and 105 are built in. The [reference profiles](profiles/hmi_profiles/) are available with the source.
    - On upgrade, an existing customized `/mnt/hbdebug/sdata/pid_map.ini` is preserved (run the uninstaller first to switch templates), while an explicitly placed `SDATA/hmi_profile.ini` overwrites and updates the installed profile (the previous copy is backed up to `SDATA_EXPORT/`).
 3. With ignition ON and CIC fully booted, insert the USB drive into the **glovebox USB port**.
-4. Wait ~15–20 seconds — CIC **automatically reboots** once installed (same as CarPlay; no need to hold the volume knob). Unplug the USB drive anytime after it restarts.
-   - Built-in byte-level verification (`sdata_helper` runs only from `/tmp`, zero NOR/HDD footprint) skips reboot if the USB stays plugged in after restarting (no reboot loop).
+4. Keep power stable. When files change, wait for CIC to finish restarting and USB activity to stop before removing the drive. Matching files skip the reboot.
+   - Read the last block in `SD114.TXT`. `INSTALLED_REBOOTING` records an update. `UP_TO_DATE_NO_REBOOT` means the files matched on this pass. Both can appear if CIC scans again after a restart.
    - To disable auto-reboot, place an empty file named `noreboot.off` inside `SDATA/` (or `SDATA_UNINSTALL/`).
 5. Navigate to **Vehicle Information → Sport Data**.
 

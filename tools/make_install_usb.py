@@ -3,8 +3,7 @@
 
 Outputs:
   out/usb_install/                     Universal installer USB files (unplug after install)
-  out/BMW-CIC-SportData-Install.zip    Universal installer archive
-  out/BMW-CIC-SportData-SD113R2.zip    Two-item USB layout for the R2 installer
+  out/BMW-CIC-SportData-Install.zip    Two-item glovebox USB installer
   out/usb_uninstall/                   Standalone clean uninstaller USB (leaves CarPlay untouched)
   out/BMW-CIC-SportData-Uninstall.zip  Uninstaller archive
 
@@ -35,7 +34,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 from encdec_sh import transform  # noqa: E402
 
 INSTALL_COPIE = r"""#!/bin/ksh
-# BMW CIC Sport Data - USB installer SD113R2
+# BMW CIC Sport Data - USB installer SD114
 PATH=/bin:/usr/bin:/sbin:/usr/sbin:/opt/bin:/mnt/EFS_RO/bin:/mnt/EFS_RO/usr/bin:/mnt/EFS_RO/sbin:/mnt/EFS_RO/usr/sbin:/mnt/EFS_RO/opt/bin:/proc/boot
 export PATH
 umask 022
@@ -48,10 +47,10 @@ for attempt in 1 2 3; do
     [ -f "$d/SDATA/install.sh" ] || continue
     tag=""
     { read -r first; read -r tag; } < "$d/SDATA/install.sh" 2>/dev/null
-    [ "$tag" = "# SD113R2" ] || continue
+    [ "$tag" = "# SD114" ] || continue
     if [ -n "$USB" ]; then
       for dup in "$USB" "$d"; do
-        echo "SD113R2 START FAIL_MULTIPLE_USB" >> "$dup/SD113R2.TXT"
+        echo "SD114 START FAIL_MULTIPLE_USB" >> "$dup/SD114.TXT"
       done
       sync 2>/dev/null
       exit 1
@@ -63,16 +62,16 @@ for attempt in 1 2 3; do
 done
 if [ -z "$USB" ]; then
   if [ -n "$candidate" ] && [ "$candidate" != multiple ]; then
-    echo "SD113R2 START FAIL_LAYOUT" >> "$candidate/SD113R2.TXT"
+    echo "SD114 START FAIL_LAYOUT" >> "$candidate/SD114.TXT"
     sync 2>/dev/null
   fi
   exit 1
 fi
-TRACE="$USB/SD113R2.TXT"
-echo "SD113R2 START attempt=$attempt" >> "$TRACE" || exit 1
+TRACE="$USB/SD114.TXT"
+echo "SD114 START attempt=$attempt" >> "$TRACE" || exit 1
 date >> "$TRACE" 2>/dev/null || true
 LOG="$USB/SDATA_INSTALL.log"
-if ! echo SD113R2_RUNNING > "$USB/DONE" || ! echo SD113R2 > "$LOG"; then
+if ! echo SD114_RUNNING > "$USB/DONE" || ! echo SD114 > "$LOG"; then
   echo FAIL_USB_WRITE >> "$TRACE"
   sync 2>/dev/null
   exit 1
@@ -111,7 +110,7 @@ exit 0
 """
 
 INSTALL_SH = r"""#!/bin/ksh
-# SD113R2
+# SD114
 PATH=/bin:/usr/bin:/sbin:/usr/sbin:/opt/bin:/mnt/EFS_RO/bin:/mnt/EFS_RO/usr/bin:/mnt/EFS_RO/sbin:/mnt/EFS_RO/usr/sbin:/mnt/EFS_RO/opt/bin:/proc/boot
 export PATH
 umask 022
@@ -278,10 +277,10 @@ inst_file() {
 
 progress() {
   echo "$1"
-  echo "$1" >> "$USB/SD113R2.TXT"
+  echo "$1" >> "$USB/SD114.TXT"
 }
 
-progress "=== BMW CIC Sport Data Universal Internal Installer SD113R2 ==="
+progress "=== BMW CIC Sport Data v1.1.4 USB Installer SD114 ==="
 date 2>/dev/null || true
 uname -a 2>/dev/null || true
 echo "USB=$USB"
@@ -787,27 +786,27 @@ else
 fi
 """
 
-README_INSTALL = """BMW CIC Sport Data v1.1.3 - SplitOff R2 / 分屏修复版安装器 R2
+README_INSTALL = """BMW CIC Sport Data v1.1.4 - USB Installer / 通用安装包
 =========================================================
 
 将同一包的 copie_scr.sh 和整个 SDATA 文件夹直接复制到空白 FAT32 U 盘根目录。
 停好车并等 CIC 完全启动，再插入手套箱 USB 口。保持供电，等写入和重启完成再拔盘。
-装过 v1.1.3 可以直接覆盖。R2 会在 U 盘根目录的 SD113R2.TXT 追加每次运行记录。
-请从最后一段 SD113R2 START 看起。
+装过 v1.1.3 或分屏修复测试版可以直接覆盖。v1.1.4 会在 U 盘根目录的 SD114.TXT 追加每次运行记录。
+请从最后一段 SD114 START 看起。
   INSTALLED_REBOOTING    文件已更新，准备重启。重启后检查分屏。
   UP_TO_DATE_NO_REBOOT   本次检查文件一致，无需重启。上一段可能记录了刚完成的更新。
   NO_REBOOT_FLAG         检测到 SDATA/noreboot.off，已按设置跳过重启。
   FAIL_LAYOUT            同盘缺少匹配的 SDATA/install.sh，请重新完整解压。
-  FAIL_MULTIPLE_USB      同时发现多个 R2 安装盘，请只接一个。
+  FAIL_MULTIPLE_USB      同时发现多个 v1.1.4 安装盘，请只接一个。
   FAIL_USB_WRITE         请检查 U 盘是否可写及剩余空间。
   FAIL_MISSING_*         文件缺失或为空，请重新完整解压。
   FAIL_HELPER            校验程序复制或自检失败，已停止更新。
-  其他 FAIL 或 WARN       保留 SD113R2.TXT、SDATA_INSTALL.log 和 DONE 排查。
+  其他 FAIL 或 WARN       保留 SD114.TXT、SDATA_INSTALL.log 和 DONE 排查。
 没有新记录时，检查根目录、U 盘格式、可写性和手套箱 USB 口。
 
-Check the last SD113R2 START block in SD113R2.TXT. INSTALLED_REBOOTING means an update was
+Check the last SD114 START block in SD114.TXT. INSTALLED_REBOOTING means an update was
 applied. UP_TO_DATE_NO_REBOOT means the files already matched on this pass. Check earlier
-blocks after a restart. For a failure, keep SD113R2.TXT, SDATA_INSTALL.log and DONE if present.
+blocks after a restart. For a failure, keep SD114.TXT, SDATA_INSTALL.log and DONE if present.
 If no new record appears, check the USB root, format, write access and glovebox port.
 
 [English]
@@ -818,20 +817,20 @@ If no new record appears, check the USB root, format, write access and glovebox 
   * The installer selects MOST ID 17 on B0909-500-0920E Build 84 and ID 0 on other or unknown builds.
     Copy both manifests. The installer chooses one on each run, even over an existing v1.1.3 install.
   * Status-bar clock slot & Splitscreen auto-match hmi_profile.ini (built-in: B0909/CIC.C0D, B1009/K10234C, B1203 Build 72 & Build 105).
-    On unknown firmware, they automatically downgrade safely (zero crash / zero bootloop).
-  * v1.1.3 shows live oil temperature, RPM and speed without peak values. Coolant status including Ready remains.
-    You can install over v1.1.2. Use the complete package. Keep power stable throughout the update.
+    Unknown firmware keeps the stock clock and split pane.
+  * v1.1.4 shows live oil temperature, RPM and speed without peak values. Coolant status including Ready remains.
+    You can install over v1.1.3 or the split-screen test build. Use the complete package. Keep power stable throughout the update.
     To use another diagnostic app, set Sport Data -> Background polling -> Off and leave the page.
     On (default) leaves short gaps between background batches. With both displays off, polling stops on exit.
     Your preference survives a reboot. Tested in simulation, pending F10 535d verification.
   * This build keeps iDrive in control of the right pane. OFF restores the visible trip display.
     ON resumes an already selected trip pane without opening the chooser. If another view is
     selected, move right and choose Splitscreen content -> Sport Data, then move left.
-    After installing, confirm that OFF and ON work while parked. In-car confirmation is pending.
+    An in-car test confirmed that OFF restores trip data and ON brings the five readings back.
     The overlay requires one of the four built-in layouts. Other builds retain the stock split pane.
   * To prepare a status-bar profile for another firmware, dump HmiMain using the
     read-only dumper USB and run tools/gen_hmi_profile.py -> place hmi_profile.ini in SDATA/.
-  * The full archive includes OPTIONAL_HMI_PROFILES/ for reference. Both packages include the same four built-in profiles.
+  * The four profiles are built in. Reference files are available under profiles/hmi_profiles/ in the source repository.
 - Upgrade behavior:
   * Existing customized pid_map.ini on CIC is preserved on upgrade (uninstall first to switch templates).
   * Placing SDATA/hmi_profile.ini on the USB overwrites the existing profile (previous copy backed up to SDATA_EXPORT/).
@@ -846,7 +845,7 @@ Install steps:
 1. Copy copie_scr.sh and the complete SDATA directory to the root of a clean FAT32 USB drive.
 2. Turn ignition ON, let CIC finish booting, plug into the GLOVEBOX USB port.
 3. Keep power stable while the installer checks the firmware. Reading flash can take extra time.
-   CIC reboots after changes. Unplug after the restart. An unchanged install skips the reboot.
+   If files changed, wait for CIC to restart and USB activity to stop before unplugging. Identical files skip the reboot.
    * Built-in byte-level check skips reboot if the USB stays plugged in (no reboot loop).
    * To disable auto-reboot, place an empty file named noreboot.off inside SDATA/.
 4. Open iDrive -> Vehicle Information -> Sport Data!
@@ -858,20 +857,20 @@ Install steps:
   * 安装时自动匹配 MOST 连接器。B0909-500-0920E Build 84 用 17，其他版本及识别不到的版本用 0。
     两份 manifest 都要复制到 U 盘。即使车上已装 v1.1.3，覆盖安装时也会重新匹配。
   * 顶部时间旁框与右侧分屏通过 11 符号指纹动态匹配 hmi_profile.ini（内置实车已验 B0909/CIC.C0D、B1009/K10234C、B1203 Build 72 与 Build 105）。
-    未知固件自动静默降级关闭顶栏/分屏，保证主页面 100% 零崩溃可用。
-  * v1.1.3 去掉油温、转速、车速后的峰值，保留水温旁的就绪等状态提示。
-    可直接覆盖 v1.1.2。请使用完整安装包，更新期间保持供电稳定。
+    无法匹配固件时保留原车顶栏和分屏。
+  * v1.1.4 继续只显示实时油温、转速、车速，保留水温旁的就绪等状态提示。
+    可直接覆盖 v1.1.3 或分屏修复测试版。请使用完整安装包，更新期间保持供电稳定。
     使用其他诊断应用前，把 Sport Data -> 后台数据采集切到关闭，再退出页面。
     默认开启时，后台分批采集，批次之间会短暂断开。两个显示都关闭时退出页面会停止采集。
     重启后保留设置。已完成模拟测试，F10 535d 实车待验证。
   * 关闭右侧分屏时恢复原车旅程电脑。重新开启时保留原车焦点，取消自动弹出菜单。
     若右侧已选旅程电脑，开启后直接显示 Sport Data，无需重选。若右侧是地图等其他内容，
     右推旋钮，在「分屏显示内容」里选择 Sport Data，然后左推返回。
-    此改动待实车验证，请在停车时确认关闭和重新开启均能正常切换。
+    实车测试中，关闭后恢复原车旅程数据，重新开启后五项实时读数再次出现。
     仅支持四种内置分屏布局，其他固件保留原厂分屏。
   * 如需在其他固件适配顶栏，用只读提取盘导出 HmiMain（或 fs0.img）并运行 tools/gen_hmi_profile.py，
     将生成的 hmi_profile.ini 放入 SDATA/ 目录即可。
-  * 完整包的 OPTIONAL_HMI_PROFILES/ 仅供参考。精简包和完整包均内置相同的四套配置。
+  * 四套配置均已内置，参考文件见源码仓库的 profiles/hmi_profiles/。
 - 升级说明：
   * 升级时默认保留车机上已自定义的 pid_map.ini（如需更换模板请先用卸载盘清理）。
   * 手动放入 SDATA/hmi_profile.ini 会直接覆盖更新车机配置（旧版自动备份至 SDATA_EXPORT/）。
@@ -885,8 +884,8 @@ Install steps:
 安装步骤：
 1. 将 copie_scr.sh 和整个 SDATA 文件夹复制到 FAT32 格式 U 盘根目录。
 2. 车辆通电启动 CIC 后，插入手套箱 USB 口。
-3. 识别固件期间保持供电，读取闪存时可能稍久。安装有变化时会自动重启，重启后即可拔盘。内容一致会跳过重启。
-   * 内置字节级校验：若未及时拔盘导致重启后再次扫描，全部一致会自动跳过重启，绝不死循环。
+3. 识别固件期间保持供电，读取闪存时可能稍久。安装有变化时会自动重启，等重启完成、U 盘停止读写后再拔盘。内容一致会跳过重启。
+   * 重启后若再次扫描，安装器会逐字节比对文件。内容一致时会跳过重启。
    * 如希望关闭自动重启，可在 SDATA/ 目录下放一个空文件 noreboot.off。
 4. 在 iDrive 进入「车辆信息 -> Sport Data」即可使用！
 
@@ -1056,9 +1055,7 @@ def build_packages():
     shutil.copy2(lic, usb_inst / "LICENSE")
 
     inst_zip = OUT / "BMW-CIC-SportData-Install.zip"
-    make_zip(usb_inst, inst_zip)
-    compact_zip = OUT / "BMW-CIC-SportData-SD113R2.zip"
-    make_compact_installer(usb_inst, compact_zip)
+    make_compact_installer(usb_inst, inst_zip)
 
     # 2. Clean uninstaller USB
     usb_uninst = OUT / "usb_uninstall"
@@ -1081,7 +1078,6 @@ def build_packages():
         f"{sha256_file(pay / 'sdata_helper')}  SDATA/sdata_helper ({(pay / 'sdata_helper').stat().st_size} B)",
         f"{sha256_file(usb_inst / 'copie_scr.sh')}  usb_install/copie_scr.sh",
         f"{sha256_file(inst_zip)}  BMW-CIC-SportData-Install.zip ({inst_zip.stat().st_size} B)",
-        f"{sha256_file(compact_zip)}  {compact_zip.name} ({compact_zip.stat().st_size} B)",
         f"{sha256_file(usb_uninst / 'copie_scr.sh')}  usb_uninstall/copie_scr.sh",
         f"{sha256_file(uninst_zip)}  BMW-CIC-SportData-Uninstall.zip ({uninst_zip.stat().st_size} B)",
     ]

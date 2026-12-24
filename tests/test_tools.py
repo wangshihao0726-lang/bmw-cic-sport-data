@@ -197,7 +197,7 @@ class TestKshScriptsAndSyntax(unittest.TestCase):
             (src / "SDATA").mkdir(parents=True)
             payload = ("install.sh", "SDPlugin.so", "SDPlugin.manifest", "SDPlugin_0920E.manifest",
                        "SDPlugin.xml", "libsportdata_core.so", "sdata_helper", "pid_map.ini")
-            for name in ("copie_scr.sh", "LICENSE", "README.txt", "DONE", "SD113R2.TXT",
+            for name in ("copie_scr.sh", "LICENSE", "README.txt", "DONE", "SD114.TXT",
                          "SDATA/noreboot.off", "SDATA/hmi_profile.ini", "SDATA_INSTALL.log"):
                 (src / name).write_text(name)
             for name in payload:
@@ -746,15 +746,15 @@ class TestLiveKshInstallerAndDumper(unittest.TestCase):
                 (usb / "DONE").write_text("OK\n")
                 script = usb / "SDATA/install.sh"
                 if error == "mixed":
-                    script.write_text("#!/bin/ksh\n# old\nexit 0\n")
+                    script.write_text("#!/bin/ksh\n# SD113R2\nexit 0\n")
                 elif error == "bad_script":
-                    script.write_text("#!/bin/ksh\n# SD113R2\nexit 7\n")
+                    script.write_text("#!/bin/ksh\n# SD114\nexit 7\n")
                 elif error == "incomplete":
                     script.write_text(_sandbox_install_script(inst_mod.INSTALL_SH, sb))
                     (usb / "SDATA/SDPlugin.xml").unlink()
                 r = self._run_sandboxed(_sandbox_copie_script(inst_mod.INSTALL_COPIE, sb), sb)
                 self.assertNotEqual(r.returncode, 0)
-                trace = (usb / "SD113R2.TXT").read_text()
+                trace = (usb / "SD114.TXT").read_text()
                 expected = {"missing": "FAIL_LAYOUT", "mixed": "FAIL_LAYOUT",
                             "bad_script": "FAIL_SCRIPT_7", "incomplete": "FAIL_MISSING_SDPlugin.xml"}
                 self.assertIn(expected[error], trace)
@@ -778,8 +778,8 @@ class TestLiveKshInstallerAndDumper(unittest.TestCase):
             r = self._run_sandboxed(_sandbox_copie_script(inst_mod.INSTALL_COPIE, sb), sb)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertFalse((first / "SDATA_INSTALL.log").exists())
-            self.assertFalse((first / "SD113R2.TXT").exists())
-            self.assertIn("NO_REBOOT_FLAG", (second / "SD113R2.TXT").read_text())
+            self.assertFalse((first / "SD114.TXT").exists())
+            self.assertIn("NO_REBOOT_FLAG", (second / "SD114.TXT").read_text())
             self.assertEqual((second / "DONE").read_text().strip(), "OK")
             self.assertFalse((sb / "tmp/sdata_need_reboot").exists())
 
@@ -795,8 +795,8 @@ class TestLiveKshInstallerAndDumper(unittest.TestCase):
             _write_exec(sb / "bin/sleep", f'#!/bin/sh\nmv "{sb}/waiting" "{usb}/SDATA"\n')
             r = self._run_sandboxed(_sandbox_copie_script(inst_mod.INSTALL_COPIE, sb), sb)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-            trace = (usb / "SD113R2.TXT").read_text()
-            self.assertEqual(trace.count("SD113R2 START"), 1)
+            trace = (usb / "SD114.TXT").read_text()
+            self.assertEqual(trace.count("SD114 START"), 1)
             self.assertIn("NO_REBOOT_FLAG", trace)
             self.assertNotIn("FAIL_", trace)
 
@@ -814,14 +814,14 @@ class TestLiveKshInstallerAndDumper(unittest.TestCase):
                     (sb / "no_usb1").mkdir()
                     (usb / "SDATA").rename(sb / "no_usb1/SDATA")
                 else:
-                    name = {"status": "SD113R2.TXT", "done": "DONE", "log": "SDATA_INSTALL.log"}[error]
+                    name = {"status": "SD114.TXT", "done": "DONE", "log": "SDATA_INSTALL.log"}[error]
                     (usb / name).mkdir()
                 r = self._run_sandboxed(_sandbox_copie_script(inst_mod.INSTALL_COPIE, sb), sb)
                 self.assertNotEqual(r.returncode, 0)
                 if error != "status":
                     expected = {"duplicate": "FAIL_MULTIPLE_USB", "orphan": "FAIL_LAYOUT",
                                 "done": "FAIL_USB_WRITE", "log": "FAIL_USB_WRITE"}
-                    self.assertIn(expected[error], (usb / "SD113R2.TXT").read_text())
+                    self.assertIn(expected[error], (usb / "SD114.TXT").read_text())
                 self.assertFalse(mounts.exists())
                 self.assertFalse((sb / "mnt/hbdebug/sdata").exists())
                 self.assertFalse((sb / "tmp/sdata_need_reboot").exists())
@@ -850,8 +850,8 @@ exec "{real_helper}" "$@"
             self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
             inst_log1 = (sb / "usb" / "SDATA_INSTALL.log").read_text(encoding="utf-8")
             self.assertIn("INSTALLED_REBOOTING", inst_log1)
-            trace = sb / "usb/SD113R2.TXT"
-            self.assertIn("SD113R2 START", trace.read_text())
+            trace = sb / "usb/SD114.TXT"
+            self.assertIn("SD114 START", trace.read_text())
             self.assertIn("INSTALLED_REBOOTING", trace.read_text())
             self.assertTrue(reboot_log.is_file(), "INSTALL_COPIE should invoke sdata_helper sysreboot 3")
             self.assertEqual(reboot_log.read_text(encoding="utf-8").splitlines(), ["sysreboot 3"])
@@ -1074,10 +1074,19 @@ class TestPackagingAndCompliance(unittest.TestCase):
                 self.assertTrue(zp.is_file(), f"Missing {zname}")
                 with zipfile.ZipFile(zp) as zf:
                     names = set(zf.namelist())
-                    self.assertIn("LICENSE", names, f"{zname} missing LICENSE")
-                    self.assertIn("README.txt", names, f"{zname} missing README.txt")
+                    prefix = "SDATA/" if zname == "BMW-CIC-SportData-Install.zip" else ""
+                    self.assertEqual(zf.read(prefix + "LICENSE"), (ROOT / "LICENSE").read_bytes())
+                    self.assertIn(prefix + "README.txt", names, f"{zname} missing README.txt")
                     self.assertIn("copie_scr.sh", names, f"{zname} missing copie_scr.sh")
                     if zname == "BMW-CIC-SportData-Install.zip":
+                        self.assertEqual({name.split("/")[0] for name in names}, {"copie_scr.sh", "SDATA"})
+                        self.assertEqual(len(names), len(zf.namelist()))
+                        self.assertEqual(zf.read("SDATA/install.sh"), inst_mod.INSTALL_SH.encode())
+                        self.assertEqual(encdec_sh.transform(zf.read("copie_scr.sh")), inst_mod.INSTALL_COPIE.encode())
+                        self.assertIn(b"v1.1.4", zf.read("SDATA/README.txt"))
+                        for script in (inst_mod.INSTALL_COPIE, inst_mod.INSTALL_SH, inst_mod.README_INSTALL):
+                            self.assertIn("SD114.TXT", script)
+                            self.assertNotIn("SD113R2", script)
                         self.assertIn("SDATA/sdata_helper", names)
                         default = zf.read("SDATA/SDPlugin.manifest")
                         self.assertEqual(default.count(b"<id>0</id>"), 1)
@@ -1085,7 +1094,7 @@ class TestPackagingAndCompliance(unittest.TestCase):
                                          default.replace(b"<id>0</id>", b"<id>17</id>"))
                     elif zname == "BMW-CIC-SportData-Uninstall.zip":
                         self.assertIn("SDATA_UNINSTALL/sdata_helper", names)
-                    readme = zf.read("README.txt").decode("utf-8")
+                    readme = zf.read(prefix + "README.txt").decode("utf-8")
                     self.assertIn("MITNC-NC-1.0", readme)
                     enc = zf.read("copie_scr.sh")
                     dec = encdec_sh.transform(enc)

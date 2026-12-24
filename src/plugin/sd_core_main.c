@@ -2677,7 +2677,7 @@ const sd_core_ops_t *sd_core_bind(const sd_host_ops_t *host)
     sdata_str_copy(g_sd.hint, sizeof(g_sd.hint), "Connecting mtp03...");
     sdata_mutex_unlock(&g_sd_mtx);
 
-    core_log(g_sd.poll_background ? "v1.1.3 background polling on" : "v1.1.3 foreground only");
+    core_log(g_sd.poll_background ? "v1.1.4 background polling on" : "v1.1.4 foreground only");
     core_log(loaded_custom_map ? "Loaded custom pid_map.ini"
                                : "Loaded built-in universal BMW CIC autoprobe table");
 

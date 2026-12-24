@@ -1,6 +1,6 @@
 # BMW CIC Sport Data — E/F 底盘通用（中文说明）
 
-> **[v1.1.3](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/releases/tag/v1.1.3)** 去掉了油温、转速、车速后面的峰值，保留水温旁的「就绪」等状态提示。可直接覆盖 v1.1.2，保留原有设置。
+> **[v1.1.4](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/releases/tag/v1.1.4)** 修复关闭右侧分屏后窗格空白的问题。重新开启即可恢复五项读数。安装器自动选择连接器，并把每次安装结果保存在 `SD114.TXT`。可从 v1.1.3 直接覆盖安装。
 
 > **E/F 底盘通用 · 免费、源代码公开（非商业用途，Anthropic / Claude 除外），严格只读的全系宝马 CIC 原生实时性能数据插件（兼容 E 系与 F 系全系 CIC）。**  
 > 无需外接 OBD 盒子、无需手机投屏、无需常驻 U 盘——直接原生运行于 `HmiMain` 内部，与 `bmw-cic-mmi` CarPlay 零冲突共存。
@@ -24,7 +24,7 @@
   - **65 秒防循环重启熔断器**（`native_try.lock`）：仅在至少成功执行一次原生刷新并持续稳定 65 秒（130 tick，覆盖跨整分钟原厂 `setTime`）后才清除锁定；即使实验性 Profile 在启动初期异常，下次启动也会自动退回安全模式。
 - **实时数据**包括冷却水温、机油温度、引擎转速、电瓶电压、剩余油量和原厂续航里程。能读取车速时，车速显示在电压右侧。水温行保留「冷车」「暖机」「就绪」「高温！」提示。
 - **顶栏零闪烁无缝刷新**：实例级克隆 `CGfxLabel` 虚表拦截原厂 `setTime` 清空槽位，支持 6 选 1 单选菜单（关闭 / 水温 / 机油 / 转速 / 电压 / 油量）。
-- **右侧分屏**沿用原车旅程电脑窗格（`cmdId=12`）。关闭后恢复可见的旅程电脑数据，重新开启时直接恢复该窗格的 Sport Data 显示，焦点留在左侧。若右侧选的是其他内容，可右推旋钮，选择 **分屏显示内容 → Sport Data** 后左推返回。此改动待实车验证。
+- **右侧分屏**沿用原车旅程电脑窗格（`cmdId=12`）。关闭后恢复可见的旅程电脑数据，重新开启时直接恢复该窗格的 Sport Data 显示，焦点留在左侧。若右侧选的是其他内容，可右推旋钮，选择 **分屏显示内容 → Sport Data** 后左推返回。已在一台实车上确认关闭后恢复原车旅程数据，重新开启后五项读数再次显示。
 - **后台数据采集**默认开启，供顶栏和分屏使用。每批采集完成后会短暂释放诊断连接。若两个显示都已关闭，退出 Sport Data 后会停止采集。
 - **中英繁三语一键切换**：主页面内置「界面语言 / Language / 介面語言」按钮，实时在 **简体中文 / English / 繁體中文** 间循环切换并持久化至 `/mnt/hbdebug/sdata/lang.cfg`。
 - **自动选择 MOST 连接器**。完整解压安装包，`B0909-500-0920E Build 84` 用 `17`，其他或无法识别的版本用 `0`。覆盖安装也会重新判断，车机 `Plugins/SDP/` 里只安装一份配置。可在 `SDATA_INSTALL.log` 查看识别来源、版本和所选 ID。若检测到其他插件占用 17，安装会停止，`DONE` 写入 `FAIL_ID17_IN_USE`。
@@ -69,13 +69,13 @@
 > - **E 系 CIC + K+DCAN 线**：可使用仓库附带的独立 Windows 辅助工具 [`tools/win_remote_hmi_helper/`](tools/win_remote_hmi_helper/README.md)（基于官方 **NCS Expert + SP-Daten**，支持 1ms 串口/INI 体检、严格单行 `FSW_PSW.MAN` Diff 校验、自动备份防污染及窗口硬锁操作）。车机端主插件本体仍保持 **100% 严格只读**。
 > - **F 系 CIC**：K+DCAN / NCS Expert 不支持 F 系 `HU_CIC` 编码，请改用 **ENET 网线 + BimmerCode / E-Sys** 开启。
 
-1. 编译或下载 `BMW-CIC-SportData-Install.zip`，解压全部文件到 **FAT32 格式 U 盘根目录**。
+1. 将 `BMW-CIC-SportData-Install.zip` 完整解压到空白 FAT32 U 盘根目录。打开盘符应直接看到 `copie_scr.sh` 和 `SDATA/`。请勿混用不同版本的文件。
 2. *（可选）* 按需将 `profiles/pid_maps/` 中对应模板复制到 `SDATA/pid_map.ini`，或将自己固件生成的配置复制到 `SDATA/hmi_profile.ini`。
-   - 安装包根目录的 `OPTIONAL_HMI_PROFILES/` 仅作参考/扩展模板（B0909、B1009 与 B1203 Build 72 / Build 105 均已内置，对应车主无需手动复制）。
+   - B0909、B1009、B1203 Build 72 和 Build 105 的配置已内置。[参考配置](profiles/hmi_profiles/)随源码提供。
    - 升级时默认保留车机上已自定义的 `pid_map.ini`（如需更换模板请先用卸载盘清理）；若 U 盘中显式放置了 `SDATA/hmi_profile.ini` 则会直接覆盖更新（旧版自动备份至 `SDATA_EXPORT/`）。
 3. 车辆通电等待 CIC 完全启动后，将 U 盘插入**手套箱 USB 口**。
-4. 等待约 15~20 秒，装完后 CIC 会**自动黑屏重启**（与 CarPlay 相同，无需手动长按音量旋钮 25 秒）；重启后即可拔盘（可选在电脑确认 `DONE` 为 `OK`）。
-   - 内置字节级校验（`sdata_helper` 仅在 `/tmp` 运行，零 NOR/硬盘占用）：若未及时拔盘导致重启后再次扫描，全部一致会自动跳过重启，绝不死循环。
+4. 保持供电。若文件有变化，等主机重启完成且 U 盘停止读写后再拔盘。文件一致时会跳过重启。
+   - 查看 U 盘上 `SD114.TXT` 的最后一段。`INSTALLED_REBOOTING` 表示文件已更新，`UP_TO_DATE_NO_REBOOT` 表示本次检查文件一致。重启后再次扫描可能依次出现两条记录。
    - 如希望关闭自动重启，可在 `SDATA/`（或 `SDATA_UNINSTALL/`）中放置空文件 `noreboot.off`。
 5. 进入 iDrive → **车辆信息 → Sport Data** 即可使用！
 

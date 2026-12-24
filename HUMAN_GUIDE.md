@@ -58,10 +58,7 @@ Unzip it, and copy **everything inside** straight to the **top level (root)** of
 ✅ RIGHT (you see copie_scr.sh and SDATA as soon as you open the USB):
 USB_ROOT/
 ├── copie_scr.sh
-├── SDATA/
-├── OPTIONAL_HMI_PROFILES/
-├── README.txt
-└── LICENSE
+└── SDATA/
 
 ❌ WRONG #1 (do NOT wrap them in an extra folder):
 USB_ROOT/
@@ -87,8 +84,9 @@ Wait until your BMW screen has **completely finished booting** to the normal mai
 Nothing scary pops up on screen — that's normal.  
 Keep power stable. Some early systems take longer to identify the firmware. The CIC reboots if files changed and skips the reboot if the installation is already up to date.
 
-- You can unplug the USB drive anytime once the BMW logo comes back.
-- *No reboot loop!* Built-in byte-level check automatically skips rebooting if you forget to unplug the USB stick after restarting.
+- Wait for the restart to finish and USB activity to stop before removing the drive.
+- In `SD114.TXT` at the root of the drive, find the last `SD114 START`. `INSTALLED_REBOOTING` means an update was written. `UP_TO_DATE_NO_REBOOT` means the files matched on that pass. Both can appear after a second scan.
+- If there is no new record, check the USB root, format, write access and glovebox port. `FAIL_LAYOUT` means the matching `SDATA/install.sh` is missing. `FAIL_HELPER` means verification could not start. Extract the same complete ZIP to a clean drive and try again.
 - Check the USB drive on a computer. `OK` in `DONE` confirms the file checks passed. Confirm the menu entry on the CIC.
 - Look for `HMI build=` in `SDATA_INSTALL.log`. Expect `connector id=17` on `B0909-500-0920E Build 84` and `0` on all other or unknown builds. If `DONE` contains `FAIL_ID17_IN_USE`, the log identifies the other plugin.
 - *Optional manual reboot*: Place an empty file named `noreboot.off` inside `SDATA/` to skip auto-reboot.
@@ -113,12 +111,12 @@ All 5 live numbers are ready to go!
 - **Temperature status and speed** appear next to coolant temperature and voltage respectively. The status can be **Cold**, **Warmup**, **Ready** or **Hot!**. Oil temperature, RPM and speed show the current reading only.
 - **Status Bar (Top Slot)**: Pick **1 of 6** options (Off / Coolant / Oil / RPM / Voltage / Fuel) to display right next to the clock, flicker-free.
 - **Right splitscreen** uses the native Trip computer pane. If the pane already shows trip data, turn Sport Data on and leave focus on the left. The five readings appear in that pane. Switching it off returns the stock trip data and keeps the pane open.
-  - If the right pane shows a different view, move the controller right, choose **Splitscreen content → Sport Data**, then move left. If Sport Data is already checked, just return left. Switching on no longer opens the menu. This change requires one of the four supported layouts and is pending in-car confirmation.
+  - If the right pane shows a different view, move the controller right, choose **Splitscreen content → Sport Data**, then move left. If Sport Data is already checked, just return left. Switching on no longer opens the menu. The overlay requires a supported layout. One vehicle test confirmed that turning it off restores the trip rows and turning it on brings all five readings back.
 - **Language / 界面语言 / 介面語言**: One-click cycle between **简体中文**, **English**, and **繁體中文** (saved automatically).
 - **Background polling** appears below **Language**. Scroll down to find it.
   - **Off** keeps diagnostics idle until you open Sport Data. Leave the page before opening CIC Live Monitor, BMW Diagnostics or another diagnostic app. The top bar and split pane stop showing Sport Data outside the page. Your display choices are saved.
   - **On** (default) keeps data available for either display. The app briefly releases the connection between batches, so updates can pause. Other apps may still encounter contention. With both displays disabled, Sport Data disconnects on exit in either mode.
-  - The setting is saved on the CIC. You can install v1.1.3 over v1.1.2 using the complete installer ZIP.
+  - The setting is saved on the CIC. Install v1.1.4 over v1.1.3 using both items from the new ZIP.
 - **CarPlay**: Fully compatible — when CarPlay is active, this plugin politely steps aside from the top bar.
 
 ---
