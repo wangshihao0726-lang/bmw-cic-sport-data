@@ -1251,12 +1251,30 @@ static void test_ru_ui(void)
     sdata_format_split_title_lang(&tel, SDATA_LANG_RU, title, sizeof(title));
     assert(sdata_str_eq(title, "Sport Data"));
     sdata_format_main_lines_lang(&tel, SDATA_BAR_OFF, 0, SDATA_LANG_RU, SDATA_NATIVE_ACTIVE, lines);
-    assert(sdata_str_eq(lines[0], "Темп. ОЖ         --"));
-    assert(sdata_str_eq(lines[5], "Верхняя строка   Выкл. >"));
-    assert(sdata_str_eq(lines[6], "Раздел. экран    Выкл."));
+    assert(sdata_str_eq(lines[0], "Темп. ОЖ  --"));
+    assert(sdata_str_eq(lines[5], "Верх. строка  Выкл. >"));
+    assert(sdata_str_eq(lines[6], "Раздел. экран  Выкл."));
+
+    /* #11, E70 B1107 Build 11 with the factory trip computer on the right. */
+    sdata_telemetry_set_num(&tel, SDATA_CH_WT, 53, SDATA_SRC_MOIP, 50u);
+    sdata_telemetry_set_num(&tel, SDATA_CH_FUEL, 485, SDATA_SRC_MOIP, 50u);
+    tel.tank_range_valid = 1;
+    tel.tank_range_km = 429;
     sdata_format_main_lines_lang(&tel, SDATA_BAR_WT, 1, SDATA_LANG_RU, SDATA_NATIVE_NO_PROFILE, lines);
-    assert(sdata_str_eq(lines[5], "Верхняя строка   Нужен профиль >"));
-    assert(sdata_str_eq(lines[6], "Раздел. экран    Нужен профиль"));
+    assert(sdata_str_eq(lines[0], "Темп. ОЖ  53 °C Прогрев"));
+    assert(sdata_str_eq(lines[4], "Топливо   48.5 л (429 км)"));
+    assert(sdata_str_eq(lines[5], "Верх. строка  Нет проф. >"));
+    assert(sdata_str_eq(lines[6], "Раздел. экран  Нет проф."));
+
+    sdata_telemetry_set_num(&tel, SDATA_CH_WT, 120, SDATA_SRC_MOIP, 60u);
+    tel.tank_range_km = 1234;
+    sdata_format_main_lines_lang(&tel, SDATA_BAR_FUEL, 0, SDATA_LANG_RU, SDATA_NATIVE_ACTIVE, lines);
+    assert(sdata_str_eq(lines[0], "Темп. ОЖ  120 °C Перегрев!"));
+    assert(sdata_str_eq(lines[4], "Топливо   48.5 л (1234 км)"));
+    assert(sdata_str_eq(lines[5], "Верх. строка  Топливо >"));
+    tel.tank_range_valid = 0;
+    sdata_format_main_lines_lang(&tel, SDATA_BAR_FUEL, 0, SDATA_LANG_RU, SDATA_NATIVE_ACTIVE, lines);
+    assert(sdata_str_eq(lines[4], "Топливо   48.5 л"));
 
     sdata_telemetry_set_num(&tel, SDATA_CH_WT,   91, SDATA_SRC_MOIP, 100u);
     sdata_telemetry_set_num(&tel, SDATA_CH_OIL,  87, SDATA_SRC_MOIP, 100u);
@@ -1267,13 +1285,13 @@ static void test_ru_ui(void)
     tel.tank_range_valid = 1;
     tel.tank_range_km = 305;
     sdata_format_main_lines_lang(&tel, SDATA_BAR_OIL, 1, SDATA_LANG_RU, SDATA_NATIVE_ACTIVE, lines);
-    assert(sdata_str_eq(lines[0], "Темп. ОЖ         91 °C  [Готов]"));
+    assert(sdata_str_eq(lines[0], "Темп. ОЖ  91 °C Готов"));
     assert(sdata_str_eq(lines[1], "Темп. масла      87 °C"));
     assert(sdata_str_eq(lines[2], "Обороты          750 об/мин"));
     assert(sdata_str_eq(lines[3], "Напряжение       14.1 В  |  42 км/ч"));
-    assert(sdata_str_eq(lines[4], "Остаток топлива  25.5 л  (305 км)"));
-    assert(sdata_str_eq(lines[5], "Верхняя строка   Темп. масла >"));
-    assert(sdata_str_eq(lines[6], "Раздел. экран    Вкл."));
+    assert(sdata_str_eq(lines[4], "Топливо   25.5 л (305 км)"));
+    assert(sdata_str_eq(lines[5], "Верх. строка  Темп. масла >"));
+    assert(sdata_str_eq(lines[6], "Раздел. экран  Вкл."));
     assert(sdata_str_eq(lines[7], "Язык             Русский >"));
     assert(sdata_utf8_to_utf16(lines[7], utf16, 64u) == 26u);
     assert(utf16[0] == 0x042fu && utf16[17] == 0x0420u);

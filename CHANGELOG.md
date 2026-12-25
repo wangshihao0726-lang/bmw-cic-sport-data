@@ -1,5 +1,13 @@
 # Changelog / 更新日志
 
+## v1.1.10 (2026-12-25) — 俄语主页排版 / Russian main page
+
+- 针对 [#11 车主](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/issues/11#issuecomment-8064095295)反馈的 8.8 英寸屏幕截字问题，缩短了俄语主页的水温状态、油量与续航两行文字，以及顶栏和分屏缺少配置时的提示。车主已确认 v1.1.8 俄文和读数正常，新排版待实车确认。
+- v1.1.8 和 v1.1.9 可直接覆盖升级，保留语言设置。数据采集、分屏焦点和 B1107 Build 11 默认仅使用主页的行为均不变。
+
+- Shortened the Russian coolant status, fuel and range row, and both missing-profile messages for the top bar and split screen. The [E70 owner in #11](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/issues/11#issuecomment-8064095295) confirmed Cyrillic text and live readings in v1.1.8. The revised layout still needs a check on the 8.8-inch screen.
+- Upgrade directly from v1.1.8 or v1.1.9 and keep your language setting. Data collection and split-screen focus are unchanged. B1107 Build 11 still uses the main page only by default.
+
 ## v1.1.9 (2026-12-25) — E92 M3 S65 / MSS60
 
 - 通用版新增 E92 M3 的 MSS60 适配。匹配 [#14 实测车辆](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/issues/14#issuecomment-8063622361)的发动机电脑后，自动读取转速、冷却水温和机油温度。转速显示范围为 0–9000 rpm，原车限转和编码保持不变。

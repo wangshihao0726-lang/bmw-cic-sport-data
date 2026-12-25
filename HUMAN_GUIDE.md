@@ -52,7 +52,7 @@ Grab a regular USB stick (**8 GB – 32 GB** works best; back up anything import
 ### Step 1: Download and **unzip directly onto the USB root**
 
 Open **Releases** on the right side of this GitHub page and download **`BMW-CIC-SportData-Install.zip`**.  
-You can upgrade directly to v1.1.9 from standard v1.1.3 through v1.1.8 (including v1.1.5 Hotfix 1), RightFocus Test3 or v1.1.8-I14T1. Copy `copie_scr.sh` and the entire `SDATA/` folder from the same ZIP to the root of the USB drive.
+You can upgrade directly to v1.1.10 from standard v1.1.3 through v1.1.9 (including v1.1.5 Hotfix 1), RightFocus Test3 or v1.1.8-I14T1. Copy `copie_scr.sh` and the entire `SDATA/` folder from the same ZIP to the root of the USB drive.
 
 ```text
 ✅ RIGHT (you see copie_scr.sh and SDATA as soon as you open the USB):
@@ -123,7 +123,8 @@ All 5 live numbers are ready to go!
 - **F10 523i and 535d**. If the native gateway stays silent, Sport Data tries the CIC’s local TCP connection automatically. A responsive gateway can still lack individual readings. On units without Chinese fonts, use row 8 to select English.
 - **E92 M3 (S65)**. Leave `pid_map.ini` at its default. A matching MSS60 automatically supplies coolant temperature, oil temperature and RPM. The 0–9,000 rpm display range leaves the rev limiter and CIC coding unchanged. To avoid conflicts over the temporary measurement block, stop Live Monitor and INPA before polling. The [test in #14](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/issues/14#issuecomment-8063622361) covers one European car with a warm engine. Cold starts remain untested.
 - **Diesel models**. Leave the default `pid_map.ini` in place for automatic detection. Supported E-series DDE7 units use the X1 E84 20d measurement blocks. F-series diesels use supported standard readings. Active custom maps take priority. A missing value shows `--`.
-- **E70 X5 4.8i N62_TUE2**. Check the main page for coolant and RPM on a matching ECU. The oil field stays blank. **E60 530Li B1003 Build 51** also uses only the main page. Keep the existing HMI profile and startup guard in place.
+- **E70 X5 4.8i N62_TUE2**. Check the main page for coolant and RPM on a matching ECU. The oil field stays blank. On B1107 Build 11, the two missing-profile messages are expected. The top bar and split screen keep their factory displays.
+- **E60 530Li B1003 Build 51** also uses only the main page. Keep the existing HMI profile and startup guard in place.
 - **E61 525d, M57 ([#9](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/issues/9))**. Keep the default `pid_map.ini`. A matching DDE606 selects the new readings automatically. Active custom rules take priority. On B1107 Build 11, check the main Sport Data page. The factory clock and split pane stay unchanged. If a reading is missing, insert the same installer again after using the new version and check the newest `SDATA_EXPORT/sdata.log` and `probe_hits.txt`. Remove vehicle identifiers before sharing logs.
 - **CarPlay**: Fully compatible — when CarPlay is active, this plugin politely steps aside from the top bar.
 

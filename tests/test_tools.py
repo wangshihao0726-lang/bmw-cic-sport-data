@@ -1097,7 +1097,7 @@ exec "{real_helper}" "$@"
             self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
             inst_log1 = (sb / "usb" / "SDATA_INSTALL.log").read_text(encoding="utf-8")
             self.assertTrue(inst_log1.startswith("SD116\n"))
-            self.assertIn("v1.1.9 USB Installer SD116", inst_log1)
+            self.assertIn("v1.1.10 USB Installer SD116", inst_log1)
             self.assertIn("INSTALLED_REBOOTING", inst_log1)
             trace = sb / "usb/SD116.TXT"
             self.assertIn("SD116 START", trace.read_text())
@@ -1335,7 +1335,7 @@ class TestPackagingAndCompliance(unittest.TestCase):
                         self.assertEqual(zf.read("SDATA/install.sh"), inst_mod.INSTALL_SH.encode())
                         self.assertEqual(encdec_sh.transform(zf.read("copie_scr.sh")), inst_mod.INSTALL_COPIE.encode())
                         for item in ("SDATA/README.txt", "SDATA/install.sh"):
-                            self.assertIn(b"v1.1.9", zf.read(item))
+                            self.assertIn(b"v1.1.10", zf.read(item))
                         guide = zf.read("SDATA/README.txt").decode()
                         self.assertIn("S65 / MSS60", guide)
                         self.assertIn("v1.1.8-I14T1", guide)

@@ -1149,18 +1149,20 @@ void sdata_format_main_lines_lang(const sdata_telemetry_t *t,
     for (i = 0u; i < 8u; ++i) lines[i][0] = '\0';
     therm = sdata_thermal_state(t);
 
+    /* CIC uses a proportional font. On the 8.8-inch split layout, padding
+     * Russian rows to a fixed character column clips the trailing values. */
     /* 行 0: WT (+ 热车状态徽标) */
     sdata_str_append(lines[0], 96u, is_en ? "Coolant Temp  "
-                                  : is_ru ? "Темп. ОЖ         "
+                                  : is_ru ? "Темп. ОЖ  "
                                   : is_tw ? "\xe5\x86\xb7\xe5\x8d\xbb\xe6\xb0\xb4\xe6\xba\xab      "
                                           : "\xe5\x86\xb7\xe5\x8d\xb4\xe6\xb0\xb4\xe6\xb8\xa9      ");
     if (t->ch[SDATA_CH_WT].valid) {
         sdata_append_i32(lines[0], 96u, t->ch[SDATA_CH_WT].value);
         sdata_str_append(lines[0], 96u, " \xc2\xb0" "C");
         if (therm != SDATA_THERM_NONE) {
-            sdata_str_append(lines[0], 96u, "  [");
+            sdata_str_append(lines[0], 96u, is_ru ? " " : "  [");
             sdata_str_append(lines[0], 96u, sdata_thermal_label(therm, lang));
-            sdata_str_append(lines[0], 96u, "]");
+            if (!is_ru) sdata_str_append(lines[0], 96u, "]");
         }
     } else {
         sdata_str_append(lines[0], 96u, "--");
@@ -1209,7 +1211,7 @@ void sdata_format_main_lines_lang(const sdata_telemetry_t *t,
 
     /* 行 4: FUEL */
     sdata_str_append(lines[4], 96u, is_en ? "Fuel Level    "
-                                  : is_ru ? "Остаток топлива  "
+                                  : is_ru ? "Топливо   "
                                   : is_tw ? "\xe5\x89\xa9\xe9\xa4\x98\xe6\xb2\xb9\xe9\x87\x8f      "
                                           : "\xe5\x89\xa9\xe4\xbd\x99\xe6\xb2\xb9\xe9\x87\x8f      ");
     if (t->ch[SDATA_CH_FUEL].valid) {
@@ -1219,15 +1221,16 @@ void sdata_format_main_lines_lang(const sdata_telemetry_t *t,
         sdata_str_append(lines[4], 96u, "--");
     }
     if (t->tank_range_valid && t->tank_range_km > 0) {
-        sdata_str_append(lines[4], 96u, "  (");
+        sdata_str_append(lines[4], 96u, is_ru ? " (" : "  (");
         sdata_append_i32(lines[4], 96u, t->tank_range_km);
         sdata_str_append(lines[4], 96u, is_ru ? " км)" : " km)");
     }
 
     /* 行 5: 顶栏显示 */
     if (is_ru) {
-        sdata_str_append(lines[5], 96u, "Верхняя строка   ");
-        sdata_str_append(lines[5], 96u, no_prof ? "Нужен профиль" : sdata_bar_mode_label(bar_mode, lang));
+        const char *mode = bar_mode == SDATA_BAR_FUEL ? "Топливо" : sdata_bar_mode_label(bar_mode, lang);
+        sdata_str_append(lines[5], 96u, "Верх. строка  ");
+        sdata_str_append(lines[5], 96u, no_prof ? "Нет проф." : mode);
         sdata_str_append(lines[5], 96u, " >");
     } else if (is_en) {
         sdata_str_append(lines[5], 96u, "Top Bar       ");
@@ -1257,8 +1260,8 @@ void sdata_format_main_lines_lang(const sdata_telemetry_t *t,
 
     /* 行 6: 右侧分屏 */
     if (is_ru) {
-        sdata_str_append(lines[6], 96u, "Раздел. экран    ");
-        sdata_str_append(lines[6], 96u, no_prof ? "Нужен профиль" : split_enabled ? "Вкл." : "Выкл.");
+        sdata_str_append(lines[6], 96u, "Раздел. экран  ");
+        sdata_str_append(lines[6], 96u, no_prof ? "Нет проф." : split_enabled ? "Вкл." : "Выкл.");
     } else if (is_en) {
         sdata_str_append(lines[6], 96u, "Splitscreen   ");
         if (no_prof) {

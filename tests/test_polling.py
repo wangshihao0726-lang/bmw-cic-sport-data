@@ -511,7 +511,7 @@ class Polling(unittest.TestCase):
             self.assertIn("55 °C", send()[3])
             oil, rpm, voltage, fuel = send("D")
             for row, label, value in ((oil, "Темп. масла", "--"), (rpm, "Обороты", "573 об/мин"),
-                                      (voltage, "Напряжение", "14.5 В"), (fuel, "Остаток топлива", "52.8 л")):
+                                      (voltage, "Напряжение", "14.5 В"), (fuel, "Топливо", "52.8 л")):
                 self.assertIn(label, row)
                 self.assertIn(value, row)
             self.assertIn("Выкл.", send("P")[0])

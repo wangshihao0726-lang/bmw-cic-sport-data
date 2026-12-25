@@ -1,6 +1,6 @@
 # BMW CIC Sport Data — Universal for E & F-Series（E/F 底盘通用）
 
-> **[Sport Data v1.1.9](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/releases/tag/v1.1.9)** automatically reads RPM, coolant temperature and oil temperature on the European E92 M3 (S65) with the MSS60 identified in [#14](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/issues/14#issuecomment-8063622361). Use `BMW-CIC-SportData-Install.zip` to upgrade from v1.1.8 or v1.1.8-I14T1. Your language setting is preserved.
+> **[Sport Data v1.1.10 standard installer](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/releases/tag/v1.1.10)** shortens the four rows of Russian text that were cut off on the 8.8-inch CIC screen in [#11](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/issues/11#issuecomment-8064095295). Use `BMW-CIC-SportData-Install.zip` to upgrade directly from v1.1.8 or v1.1.9. Your language setting is preserved.
 
 > **Русский язык** · Чтобы переключиться с английского на русский, откройте Sport Data, прокрутите список до восьмой строки (**Language**) и дважды нажмите на контроллер iDrive. Если вместо букв появились квадраты, нажмите ещё два раза на той же строке, чтобы вернуться к английскому языку. Выбор сохранится после перезапуска.
 
@@ -30,7 +30,7 @@
 - **Flicker-Free Status Bar Slot**: Per-instance cloned `CGfxLabel` vtable hook prevents BMW's stock `setTime` from clearing the slot every minute (configurable 6-in-1 selector: Off / Coolant / Oil / RPM / Voltage / Fuel).
 - **Right splitscreen** uses the factory trip pane on supported builds. Turn on **Splitscreen** in Sport Data. If another view is open, push the controller right, select **Splitscreen content → Sport Data** and push left to return. If the menu still says **Trip computer**, select that entry. iDrive controls focus. Turning the setting off restores the **Trip computer** menu label and trip readings.
 - **Background polling** defaults to **On** for the status bar and split pane. Between batches the diagnostic connection closes briefly. With both displays off, leaving Sport Data stops polling in either mode.
-- **Language** on row 8 of the main page cycles through **简体中文 → English → 繁體中文 → Русский → 简体中文**. Russian requires Cyrillic characters in the CIC font. In-car verification is pending.
+- **Language** on row 8 of the main page cycles through **简体中文 → English → 繁體中文 → Русский → 简体中文**. Russian requires Cyrillic characters in the CIC font. The E70 owner in #11 confirmed Cyrillic text and live readings in v1.1.8. The revised layout still needs an in-car check.
 - **Automatic MOST connector selection** uses ID `17` on `B0909-500-0920E Build 84`, `124` on `B1003-500-0947B Build 51` and `0` otherwise. Keep all three manifests on the USB. The installer installs one and stops if it detects a conflict or cannot confirm an existing ID 124. See `SDATA_INSTALL.log` for details.
 - **CarPlay and Android Auto** keep their own `CPL` and `AAP` files. Sport Data keeps the status bar and splitscreen visible during CarPlay background audio, records `/dev/shmem/cpl.route` in diagnostics and honors `nobar.off` and `nosplit.off`.
 
