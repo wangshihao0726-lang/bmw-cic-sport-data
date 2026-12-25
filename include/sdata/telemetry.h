@@ -69,6 +69,7 @@ typedef enum {
     SDATA_ENC_S16_BE,
     SDATA_ENC_GEAR_ASCII,
     SDATA_ENC_GEAR_BMW_CODE,
+    SDATA_ENC_MSS60_DK,  /* Internal signed decikelvin word, not an INI encoding */
     SDATA_ENC_DDE606_BE   /* Built-in M57 measurement words, never user-selected */
 } sdata_enc_t;
 
@@ -149,6 +150,8 @@ uint8_t sdata_extract_1a80_vendor(const uint8_t *rsp, size_t len);
 /* #9. Match only the DDE606 hardware pair reported on the E61 525d. */
 int sdata_is_dde606_m57(const uint8_t *rsp, size_t len);
 void sdata_pid_map_load_dde606(sdata_pid_map_t *map);
+int sdata_is_mss60_s65(const uint8_t *rsp, size_t len);
+void sdata_pid_map_load_mss60_s65(sdata_pid_map_t *map);
 int sdata_is_n62_tue2(const uint8_t *rsp, size_t len);
 void sdata_pid_map_load_n62_tue2(sdata_pid_map_t *map);
 int sdata_is_dde7_kwp(const uint8_t *rsp, size_t len);

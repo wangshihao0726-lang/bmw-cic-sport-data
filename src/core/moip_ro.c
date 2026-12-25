@@ -51,7 +51,21 @@ int sdata_ecu_addr_allowed(uint8_t target)
 
 /* ---- 组帧与解帧（纯函数，无 I/O） ---------------------------------------- */
 
-int sdata_moip_build_request(uint8_t *out, size_t cap,
+/* MSS60 uses a volatile KWP measurement block. A file-supplied PID or a
+ * generic probe must never be able to configure it. Only the three fixed
+ * two-byte sensors and reset of that block on the identified DME qualify. */
+static int allowed_in_session(const sdata_moip_t *m, uint8_t target,
+                              const uint8_t *req, size_t size)
+{
+    if (sdata_diag_allowed(req, size)) return 1;
+    if (!m || !m->mss60_confirmed || target != 0x12u || !req ||
+        (size != 3u && size != 8u) || req[0] != 0x2cu || req[1] != 0xf0u) return 0;
+    if (size == 3u) return req[2] == 0x04u;
+    return req[2] == 0x02u && req[3] == 1u && req[4] == 2u && req[5] == 0x58u &&
+           (req[6] == 0x00u || req[6] == 0x02u || req[6] == 0x1cu) && req[7] == 1u;
+}
+
+static int build_request(const sdata_moip_t *m, uint8_t *out, size_t cap,
                              uint8_t tester, uint8_t target,
                              const uint8_t *req, size_t size)
 {
@@ -62,7 +76,7 @@ int sdata_moip_build_request(uint8_t *out, size_t cap,
     if (!sdata_ecu_addr_allowed(target)) {
         return -1;
     }
-    if (!sdata_diag_allowed(req, size)) {
+    if (!allowed_in_session(m, target, req, size)) {
         return -1;
     }
     out[0]  = (uint8_t)((k >> 8) & 0xffu);
@@ -81,6 +95,12 @@ int sdata_moip_build_request(uint8_t *out, size_t cap,
     out[13] = target;
     memcpy(out + 14, req, size);
     return (int)k;
+}
+
+int sdata_moip_build_request(uint8_t *out, size_t cap, uint8_t tester, uint8_t target,
+                             const uint8_t *req, size_t size)
+{
+    return build_request(NULL, out, cap, tester, target, req, size);
 }
 
 int sdata_moip_parse(const uint8_t *b, size_t len,
@@ -689,6 +709,7 @@ void sdata_moip_clear_abort(sdata_moip_t *m)
 void sdata_moip_close(sdata_moip_t *m)
 {
     if (!m) return;
+    m->mss60_confirmed = 0u;
     if (m->using_qnx_channel) {
         sdata_qnx_chan_close(&m->qnx_ch);
         m->using_qnx_channel = 0;
@@ -967,9 +988,7 @@ int sdata_moip_send(sdata_moip_t *m, uint8_t target,
     uint8_t pkt[16u + SDATA_DIAG_MAX_REQ];
     int n;
     if (!moip_is_open(m) || !m->registered || m->abort_flag) return -1;
-    if (!sdata_ecu_addr_allowed(target)) return -1;
-    if (!sdata_diag_allowed(req, size)) return -1;
-    n = sdata_moip_build_request(pkt, sizeof(pkt), m->tester, target, req, size);
+    n = build_request(m, pkt, sizeof(pkt), m->tester, target, req, size);
     if (n <= 0) return -1;
     if (m->tx_dev_id != 0u) {
         pkt[4] = (uint8_t)((m->tx_dev_id >> 8) & 0xffu);
@@ -1076,7 +1095,14 @@ static int diag_pos_rsp_matches(const uint8_t *req, size_t req_size,
             return 0;
         }
     } else if (req[0] == 0x2cu && req_size >= 2u) {
-        if (req[1] == 0x10u) {
+        if (req[1] == 0xf0u && req_size >= 3u) {
+            /* KWP may omit the mode or position in a positive reply. If
+             * present, both must match. Never accept a different block. */
+            return reply->size >= 2u && reply->bytes[1] == 0xf0u &&
+                   (reply->size == 2u || (reply->bytes[2] == req[2] &&
+                    (reply->size == 3u || (reply->size == 4u && req[2] == 2u &&
+                                           reply->bytes[3] == 1u))));
+        } else if (req[1] == 0x10u) {
             if (reply->size < 2u || reply->bytes[1] != 0x10u) return 0;
         } else if ((req[1] == 0x01u || req[1] == 0x03u) && req_size >= 4u) {
             if (reply->size < 4u ||
@@ -1098,7 +1124,7 @@ int sdata_diag_query(sdata_moip_t *m, const sdata_moip_cfg_t *cfg,
     uint32_t now, dl, pend_dl;
     if (!m || !req || !reply || m->abort_flag) return -1;
     if (!sdata_ecu_addr_allowed(target)) return -1;
-    if (!sdata_diag_allowed(req, size)) return -1;
+    if (!allowed_in_session(m, target, req, size)) return -1;
     if (nrc) *nrc = 0u;
 
     if (!moip_is_open(m)) {

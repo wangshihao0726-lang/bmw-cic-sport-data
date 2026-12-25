@@ -2,7 +2,8 @@
  * 严格只读 MOIP 1.2 (127.0.0.1:10200) 诊断传输层接口。
  *
  * 合规红线：
- *   - 仅允许只读查询服务：1A / 21 / 22 / 2C 10 / 2C 01|03 (F2xx/F3xx) / 3E
+ *   - 通用查询允许 1A / 21 / 22 / 2C 10 / 2C 01|03 (F2xx/F3xx) / 3E。
+ *   - 已确认的 MSS60 连接还允许核心临时配置三项固定的 F0 测量值。
  *   - 严格拒绝 0x14 (ClearDTC) 与所有写入、安全访问、复位、刷写服务。
  */
 #ifndef SDATA_MOIP_RO_H
@@ -94,6 +95,9 @@ typedef struct sdata_moip {
     int                    snapshot_seen;   /* 是否收到完整注册表快照 */
     int                    listed;          /* 06/<tester> 是否在注册表中 */
     int                    registered;      /* 是否已发送 REG_MODEL */
+    /* Only the Sport Data worker may arm this on a positively identified
+     * MSS60 session. Never inherited by probes or a new connection. */
+    uint8_t                mss60_confirmed;
     uint8_t                most_error;
     uint8_t                most_info;
     uint8_t                reg_testers[32];
@@ -111,7 +115,7 @@ typedef struct sdata_moip {
     volatile int           abort_flag;
 } sdata_moip_t;
 
-/* 严格只读服务白名单：唯一允许上线的检查点 */
+/* 通用诊断白名单。MSS60 临时测量块由发送路径另行核对当前连接和目标。 */
 int sdata_diag_allowed(const uint8_t *req, size_t size);
 /* 目标 ECU 地址合法性检查：拒绝 BMW 功能广播地址 0xDF / 0xFF */
 int sdata_ecu_addr_allowed(uint8_t target);

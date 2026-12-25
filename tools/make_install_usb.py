@@ -282,7 +282,7 @@ progress() {
   echo "$1" >> "$USB/SD116.TXT"
 }
 
-progress "=== BMW CIC Sport Data v1.1.8 USB Installer SD116 ==="
+progress "=== BMW CIC Sport Data v1.1.9 USB Installer SD116 ==="
 date 2>/dev/null || true
 uname -a 2>/dev/null || true
 echo "USB=$USB"
@@ -1036,8 +1036,20 @@ else
 fi
 """
 
-README_INSTALL = """BMW CIC Sport Data v1.1.8
+README_INSTALL = """BMW CIC Sport Data v1.1.9
 ==========================
+
+[E92 M3 · S65 / MSS60]
+这次把 #14 车主实测的转速、水温和机油温度读法加入通用版。匹配该发动机电脑后自动启用。
+可从 v1.1.8 和 v1.1.8-I14T1 直接覆盖，保留默认 pid_map.ini 即可。原 S65/S85 候选模板也能自动切换。
+手动修改的有效规则优先。不要同时用 Live Monitor、INPA 等软件采集，以免争用临时测量块。
+车主已验证暖机工况，冷启动和其他 MSS60 版本尚待确认。S85/MSS65 仍使用原有候选规则。
+
+The matching E92 M3 now reads RPM, coolant temperature and engine oil temperature automatically.
+Upgrade in place from v1.1.8 or v1.1.8-I14T1. Keep the default pid_map.ini or the unmodified
+S65/S85 template. Edited active rules take priority. Stop other diagnostic clients such as
+Live Monitor and INPA before polling. The owner tested a warm engine. Cold starts, other
+MSS60 variants and S85/MSS65 remain unconfirmed.
 
 [Русский]
 Откройте «Информация об автомобиле» → Sport Data. Выберите восьмую строку и нажимайте
@@ -1048,7 +1060,7 @@ README_INSTALL = """BMW CIC Sport Data v1.1.8
 Для установки скопируйте copie_scr.sh и папку SDATA целиком в корень чистой флешки
 FAT32. Припаркуйтесь, обеспечьте стабильное питание, дождитесь полной загрузки CIC
 и вставьте флешку в USB-разъём в бардачке. Дождитесь перезапуска и извлеките флешку.
-Предварительное удаление Test1 для E70 N62_TUE2 или v1.1.7 не требуется.
+Можно обновиться с v1.1.8, v1.1.8-I14T1 или Test1 для E70 N62_TUE2 без предварительного удаления.
 Для отображения русских букв нужна поддержка кириллицы в CIC.
 
 第 8 行可切换俄语，重启后保留选择。车机需支持西里尔字母。原车系统语言不变。
@@ -1097,8 +1109,8 @@ Missing readings show --. If needed, export sdata.log and probe_hits.txt after t
 
 将同一包的 copie_scr.sh 和整个 SDATA 文件夹直接复制到空白 FAT32 U 盘根目录。
 停好车并等 CIC 完全启动，再插入手套箱 USB 口。保持供电，等写入和重启完成再拔盘。
-可从通用版 v1.1.3、v1.1.4、v1.1.5（含 Hotfix 1）、v1.1.6、v1.1.7、E70 N62_TUE2 Test1 以及 RightFocus-Test3 或 Recovery-Test1/2 直接覆盖升级。
-v1.1.8 会在 U 盘根目录的 SD116.TXT 追加每次运行记录。
+可从通用版 v1.1.3、v1.1.4、v1.1.5（含 Hotfix 1）、v1.1.6、v1.1.7、v1.1.8、v1.1.8-I14T1、E70 N62_TUE2 Test1 以及 RightFocus-Test3 或 Recovery-Test1/2 直接覆盖升级。
+v1.1.9 会在 U 盘根目录的 SD116.TXT 追加每次运行记录。
 请从最后一段 SD116 START 看起。
   INSTALLED_REBOOTING    文件已更新，准备重启。重启后检查分屏。
   UP_TO_DATE_NO_REBOOT   本次检查文件一致，无需重启。上一段可能记录了刚完成的更新。
@@ -1111,8 +1123,8 @@ v1.1.8 会在 U 盘根目录的 SD116.TXT 追加每次运行记录。
   其他 FAIL 或 WARN       保留 SD116.TXT、SDATA_INSTALL.log 和 DONE 排查。
 没有新记录时，检查根目录、U 盘格式、可写性和手套箱 USB 口。
 
-Install directly over the standard v1.1.3, v1.1.4, v1.1.5 (including Hotfix 1), v1.1.6, v1.1.7,
-E70 N62_TUE2 Test1, RightFocus-Test3 or Recovery-Test1/2. Use the complete package from one ZIP.
+Install directly over the standard v1.1.3, v1.1.4, v1.1.5 (including Hotfix 1), v1.1.6, v1.1.7, v1.1.8,
+v1.1.8-I14T1, E70 N62_TUE2 Test1, RightFocus-Test3 or Recovery-Test1/2. Use the complete package from one ZIP.
 Check the last SD116 START block in SD116.TXT. INSTALLED_REBOOTING means an update was
 applied. UP_TO_DATE_NO_REBOOT means the files already matched on this pass. Check earlier
 blocks after a restart. For a failure, keep SD116.TXT, SDATA_INSTALL.log and DONE if present.

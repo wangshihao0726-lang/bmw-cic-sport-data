@@ -2671,7 +2671,7 @@ void sdata_native_try_arm(void)
         g_nat.armed = 1;
         g_nat.status = SDATA_NATIVE_ACTIVE;
         nat_log("native: HMI main-thread 500ms timer armed");
-        nat_log("native: v1.1.8 picker only, stock heading, passive trip rows");
+        nat_log("native: v1.1.9 picker only, stock heading, passive trip rows");
     } else {
         guard_rollback_lock(SD_NATIVE_TRY_LOCK, prev_fails);
         if (!g_nat.arm_fail_logged) {

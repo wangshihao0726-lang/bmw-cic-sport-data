@@ -52,7 +52,7 @@ Grab a regular USB stick (**8 GB – 32 GB** works best; back up anything import
 ### Step 1: Download and **unzip directly onto the USB root**
 
 Open **Releases** on the right side of this GitHub page and download **`BMW-CIC-SportData-Install.zip`**.  
-Install v1.1.8 directly over standard v1.1.3 through v1.1.7, including v1.1.5 Hotfix 1, or over RightFocus Test3. Copy `copie_scr.sh` and the entire `SDATA/` folder from the same ZIP to the root of the USB drive.
+You can upgrade directly to v1.1.9 from standard v1.1.3 through v1.1.8 (including v1.1.5 Hotfix 1), RightFocus Test3 or v1.1.8-I14T1. Copy `copie_scr.sh` and the entire `SDATA/` folder from the same ZIP to the root of the USB drive.
 
 ```text
 ✅ RIGHT (you see copie_scr.sh and SDATA as soon as you open the USB):
@@ -121,6 +121,7 @@ All 5 live numbers are ready to go!
   - **On** (default) keeps data available for either display. The app briefly releases the connection between batches, so updates can pause. Other apps may still encounter contention. With both displays disabled, Sport Data disconnects on exit in either mode.
   - The CIC remembers this setting after a restart.
 - **F10 523i and 535d**. If the native gateway stays silent, Sport Data tries the CIC’s local TCP connection automatically. A responsive gateway can still lack individual readings. On units without Chinese fonts, use row 8 to select English.
+- **E92 M3 (S65)**. Leave `pid_map.ini` at its default. A matching MSS60 automatically supplies coolant temperature, oil temperature and RPM. The 0–9,000 rpm display range leaves the rev limiter and CIC coding unchanged. To avoid conflicts over the temporary measurement block, stop Live Monitor and INPA before polling. The [test in #14](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/issues/14#issuecomment-8063622361) covers one European car with a warm engine. Cold starts remain untested.
 - **Diesel models**. Leave the default `pid_map.ini` in place for automatic detection. Supported E-series DDE7 units use the X1 E84 20d measurement blocks. F-series diesels use supported standard readings. Active custom maps take priority. A missing value shows `--`.
 - **E70 X5 4.8i N62_TUE2**. Check the main page for coolant and RPM on a matching ECU. The oil field stays blank. **E60 530Li B1003 Build 51** also uses only the main page. Keep the existing HMI profile and startup guard in place.
 - **E61 525d, M57 ([#9](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/issues/9))**. Keep the default `pid_map.ini`. A matching DDE606 selects the new readings automatically. Active custom rules take priority. On B1107 Build 11, check the main Sport Data page. The factory clock and split pane stay unchanged. If a reading is missing, insert the same installer again after using the new version and check the newest `SDATA_EXPORT/sdata.log` and `probe_hits.txt`. Remove vehicle identifiers before sharing logs.
@@ -169,7 +170,7 @@ CarPlay (`CPL`), Android Auto (`AAP`), and all stock BMW files stay completely u
   Check 3 things: (1) Are `copie_scr.sh` and `SDATA/` directly at the USB root (no extra folder, not zipped)? (2) Does `DONE` on the USB say `OK`? (3) Is `REMOTE_HMI = aktiv` coded on your CIC?
 - **All 5 numbers show `--`.**  
   Right after boot, the head unit's internal bus takes **~35–45 seconds** to wake up — wait a moment. Some engine values only appear when the engine is actually running. Occasional bus hiccups self-recover automatically within **15 seconds**.
-- **Want to use a specific engine template (N55 / N20 / S65 / N63 / Diesel)?**  
-  The default built-in autoprobe works for most cars automatically. To force a template from `profiles/pid_maps/`, run the uninstaller first, copy your chosen `.ini` to `SDATA/pid_map.ini` on the installer USB, and reinstall.
+- **Do I need a separate engine template?**
+  Most cars use automatic detection. The matching E92 M3 also works with the original, unmodified `e9x_m3_e60_m5_s65_s85.ini` template. Active custom rules take priority. To replace a custom map, back it up, run the uninstaller, copy your chosen file from `profiles/pid_maps/` to `SDATA/pid_map.ini` on the installer USB and reinstall.
 - **Is it free?**  
   **100% free for personal car owners!** Selling USB drives or charging installation/activation fees is strictly forbidden under [LICENSE](LICENSE) (`MITNC-NC-1.0` — non-commercial, Anthropic/Claude excluded).

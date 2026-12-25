@@ -1,6 +1,6 @@
 # BMW CIC Sport Data — E/F 底盘通用（中文说明）
 
-> **[Sport Data v1.1.8 标准版](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/releases/tag/v1.1.8)** 新增俄语界面。下载 `BMW-CIC-SportData-Install.zip` 即可直接覆盖旧版，保留原来的语言设置。
+> **[Sport Data v1.1.9 标准版](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/releases/tag/v1.1.9)** 新增 [#14](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/issues/14#issuecomment-8063622361) 欧规 E92 M3（S65）适配。匹配该车的 MSS60 后，自动读取转速、水温和机油温度。v1.1.8 和 v1.1.8-I14T1 可用 `BMW-CIC-SportData-Install.zip` 直接覆盖，保留原语言设置。
 
 > **E/F 底盘通用 · 免费、源代码公开（非商业用途，Anthropic / Claude 除外），严格只读的全系宝马 CIC 原生实时性能数据插件（兼容 E 系与 F 系全系 CIC）。**  
 > 无需外接 OBD 盒子、无需手机投屏、无需常驻 U 盘——直接原生运行于 `HmiMain` 内部，与 `bmw-cic-mmi` CarPlay 零冲突共存。
@@ -17,7 +17,7 @@
 ## 核心特性
 
 - **100% 原生持久化**：手套箱 U 盘一键安装，**装完即可拔盘**，把原车 USB 口空出来接 CarPlay。
-- **严格只读诊断白名单**：源码与 `pid_map.ini` 双重强校验，仅放行 `1A / 21 / 22 / 2C10 / 2C01|03(F2xx/F3xx) / 3E`，**永久禁绝 `0x14` 清码及一切写入/编码/刷写服务**。
+- **诊断白名单**对通用请求仅放行 `1A / 21 / 22 / 2C10 / 2C01|03(F2xx/F3xx) / 3E`。另有三项内置读数，只有在当前连接确认匹配 MSS60 后，才能配置临时测量块 `2C F0`。自定义规则不能配置该测量块。插件禁止清码、编码和刷写。
 - **全系 CIC 零变砖动态架构**：
   - **主页面（车辆信息 → Sport Data）**：调用 `libAppFramework.A.so` / `libCoreFramework.A.so` 导出接口，天然跨 **`C08 ~ C1A` 所有 CIC 固件版本**安全通用。
   - **顶部时间旁框 + 右侧分屏**：运行时 `dlsym` 动态解析 + 符号指纹严格匹配 `hmi_profile.ini`（内置实车验证 **B0909 / CIC.C0D**、**B1009 / K10234C** 与 **B1203 Build 72 / Build 105（CIC.C1A）**）。遇到未知固件自动静默安全降级，**绝不崩溃或循环重启**。
@@ -54,7 +54,8 @@
 | **N52 / N53 / N54（`MSV80` / `MSD80` / `MSD81`）** | **E92 330i (N52)**、**E82 1M (N54)**、E90/E93、E60、E70 | `e9x_e60_e70_n52_n53_n54_msv80_msd80.ini` | **E92 N52 全功能已验**；**E82 1M (`M11432B`) 主页+分屏已验** |
 | **F 系 N52 / N55 / N20（`MSV90` / `MEVD17.2` / `MEVD17.2.4` / `MSD87`）** | **F02 (N52 / `MSV90`)**、**F18 / F10 (`MEVD17.2` / `MEVD17.2.4`)** | `universal_autoprobe.ini`（内置自动识别） | **`v1.1.0` 已合入 GMTP `b[11]=0x01` 修复、多 Tester 自动探路、`22 F1 50` 识别与 `22 40 00` / `2C F3 03` 只读采集（Mock 回归通过，待实车复验）** |
 | **N55 / N20 / 后期 N46（`MEVD17.2` / `MEVD17.2.4` / `MEV17N46`）** | **E89 Z4 28i (N20)**、**E84 X1 (N20)**、E82/E9x 后期、F10、F25 | `e8x_e9x_f10_n55_n20_mevd172.ini` | **E89 Z4 28i（N20 / `MEVD17.2.4`）全 5 项实时数据与右侧分屏实测完美**；**E84 X1 加载与 `mtp03` 已验**；已内置 Bosch 供应商识别与官方 DID |
-| **S65 / S85（`MSS60` / `MSS65`）** | E9x M3, E60 M5, E63 M6 | `e9x_m3_e60_m5_s65_s85.ini` | 候选模板（待社区实车校验） |
+| **S65（MSS60）** | 欧规 E92 M3 | 精确匹配发动机电脑后自动启用 | [#14 车主](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/issues/14#issuecomment-8063622361)使用测试版验证了这台车的暖机读数，冷启动待测。 |
+| **其他 S65 / S85 版本** | 其他 M3、E60 M5、E63 M6 | `e9x_m3_e60_m5_s65_s85.ini` | 仅为旧版候选模板，MSS65 仍待验证。 |
 | **N63 / S63 V8（`MSD85` / `MEVD17.2.8`）** | E70/E71, F01, F10/F12 | `e70_f01_f10_n63_s63_v8.ini` | 候选模板（待社区实车校验） |
 | **海外 F10** | 523i MSV90（#3）、535d（#4） | 自动 | 原生通道完全无应答时尝试本机 TCP。欧规、美规仍待实车复验。网关连通后，各项读数和原生分屏还要看发动机电脑和车机版本。 |
 | **F 系 UDS 柴油** | 已识别的 N47/N57 DDE7 | `22 F1 50` 自动识别 | 按标准 `22 F4xx` 读取，缺失或无效数据为 `--`。535d 的专用温度标定尚待确认。 |
@@ -78,7 +79,8 @@
 > - **F 系 CIC**：K+DCAN / NCS Expert 不支持 F 系 `HU_CIC` 编码，请改用 **ENET 网线 + BimmerCode / E-Sys** 开启。
 
 1. 将 `BMW-CIC-SportData-Install.zip` 完整解压到空白 FAT32 U 盘根目录。打开盘符应直接看到 `copie_scr.sh` 和 `SDATA/`。请勿混用不同版本的文件。
-2. *（可选）* 按需将 `profiles/pid_maps/` 中对应模板复制到 `SDATA/pid_map.ini`，或将自己固件生成的配置复制到 `SDATA/hmi_profile.ini`。
+2. 保留默认 `SDATA/pid_map.ini` 即可自动识别。可选发动机模板在 `profiles/pid_maps/`。自定义车机配置请放在 `SDATA/hmi_profile.ini`。
+   - **E92 M3（S65）** 使用未经修改的旧 S65/S85 模板也能自动匹配该 MSS60。手动修改并启用的有效规则优先。0–9000 rpm 仅为显示范围，车机编码和发动机限转均不变。Sport Data 采集时会使用临时测量块，请勿同时使用 Live Monitor 或 INPA 采集。
    - B0909、B1009、B1203 Build 72 和 Build 105 的配置已内置。[参考配置](profiles/hmi_profiles/)随源码提供。
    - 升级时默认保留车机上已自定义的 `pid_map.ini`（如需更换模板请先用卸载盘清理）；若 U 盘中显式放置了 `SDATA/hmi_profile.ini` 则会直接覆盖更新（旧版自动备份至 `SDATA_EXPORT/`）。
 3. 车辆通电等待 CIC 完全启动后，将 U 盘插入**手套箱 USB 口**。

@@ -288,7 +288,10 @@ def build_and_verify_sh4(qnx_root_arg: str = None):
         base = Path(rel).stem
         asm_path = sd_core_dir / "asm" / f"{base}.s"
         obj_path = sd_core_dir / "asm" / f"{base}.o"
-        run([tc["gcc"]] + sd_core_cflags + ["-S", str(ROOT / rel), "-o", str(asm_path)],
+        # The disk core has a fixed 128 KiB budget. Prefer size for PID decoding
+        # and leave native HMI code, the loader and all other targets unchanged.
+        flags = sd_core_cflags + (["-Os"] if rel == "src/core/telemetry.c" else [])
+        run([tc["gcc"]] + flags + ["-S", str(ROOT / rel), "-o", str(asm_path)],
             env=tc["env"], label=f"SH-4(SD_CORE) 编译 {rel}")
         run([tc["as"], "-little", "--isa=sh4", "-o", str(obj_path), str(asm_path)], env=tc["env"])
         sd_core_objs.append(obj_path)

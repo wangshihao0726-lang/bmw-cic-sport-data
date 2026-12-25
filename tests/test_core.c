@@ -2402,10 +2402,68 @@ static void test_moip_fseries_enhancements(void)
     printf("[PASS] test_moip_fseries_enhancements\n");
 }
 
+static void test_mss60_s65(void)
+{
+    static const uint8_t id[31] = {0x5a,0x80,0,0,7,0x85,0x43,0x17,0,2,0,0,0x4a,0x5a,0x20,0x10,3,9,0x56};
+    static const uint8_t clear[] = {0x2c,0xf0,4};
+    static const uint8_t def[] = {0x2c,0xf0,2,1,2,0x58,0x02,1};
+    static const char custom[] = "WT=12,2CF004,2,u8,1,1,0,0,100\nOIL=12,2CF0020102581C01,2,u16be,1,1,0,0,100\n";
+    static const struct { uint8_t idx; int raw, ok, val; } cases[] = {
+        {0,0,1,0}, {0,802,1,802}, {0,9000,1,9000}, {0,9001,0,0}, {0,65535,0,0},
+        {1,2331,0,0}, {1,2332,1,-40}, {1,2727,1,-1}, {1,2732,1,0}, {1,2737,1,1},
+        {1,3632,1,90}, {1,4232,1,150}, {1,4233,0,0}, {1,65535,0,0},
+        {2,0,0,0}, {2,2331,0,0}, {2,3732,1,100}, {2,4532,1,180}, {2,4533,0,0}, {2,32768,0,0}
+    };
+    sdata_moip_t m;
+    sdata_pid_map_t map;
+    sdata_telemetry_t t;
+    unsigned i;
+    uint8_t buf[40], invalid[sizeof(def)];
+    int fd[2];
+    assert(sdata_is_mss60_s65(id,31) && !sdata_is_mss60_s65(NULL,31));
+    assert(!sdata_is_mss60_s65(id,30) && !sdata_is_n62_tue2(id,31));
+    assert(!sdata_diag_allowed(clear,sizeof(clear)) && !sdata_diag_allowed(def,sizeof(def)));
+    assert(sdata_pid_map_parse_text(&map,custom,sizeof(custom)-1u)!=0);
+    assert(sdata_moip_build_request(buf,sizeof(buf),0xf7,0x12,def,sizeof(def))<0);
+    sdata_moip_init(&m);
+    assert(socketpair(AF_UNIX,SOCK_STREAM,0,fd)==0);
+    m.sock=fd[0]; m.registered=1;
+    assert(sdata_moip_send(&m,0x12,def,sizeof(def),sdata_clock_ms()+500u)<0);
+    m.mss60_confirmed=1;
+    assert(sdata_moip_send(&m,0x60,def,sizeof(def),sdata_clock_ms()+500u)<0);
+    assert(sdata_moip_send(&m,0x18,clear,sizeof(clear),sdata_clock_ms()+500u)<0);
+    assert(sdata_moip_send(&m,0x12,def,sizeof(def)-1u,sdata_clock_ms()+500u)<0);
+    for (i=2u;i<sizeof(def);++i) {
+        memcpy(invalid,def,sizeof(def)); invalid[i]=0x7fu;
+        assert(sdata_moip_send(&m,0x12,invalid,sizeof(def),sdata_clock_ms()+500u)<0);
+    }
+    assert(sdata_moip_send(&m,0x12,def,sizeof(def),sdata_clock_ms()+500u)==0);
+    assert(read(fd[1],buf,sizeof(buf))==22 && memcmp(buf+14,def,sizeof(def))==0);
+    sdata_moip_close(&m); close(fd[1]);
+    assert(!m.mss60_confirmed);
+    sdata_pid_map_load_mss60_s65(&map);
+    assert(!map.loaded_from_file && map.count==8u && map.rules[0].max_valid==9000);
+    for (i=0u;i<sizeof(cases)/sizeof(cases[0]);++i) {
+        const sdata_pid_rule_t *r=&map.rules[cases[i].idx];
+        uint8_t rsp[5]={0x61,0xf0,(uint8_t)(cases[i].raw>>8),(uint8_t)cases[i].raw,0};
+        sdata_telemetry_init(&t,5000u);
+        assert(r->unverified_candidate && !sdata_pid_decode_and_apply(r,rsp,3,&t,10));
+        assert(!sdata_pid_decode_and_apply(r,rsp,5,&t,10));
+        rsp[1]=0xf1;
+        assert(!sdata_pid_decode_and_apply(r,rsp,4,&t,10));
+        rsp[1]=0xf0;
+        assert(sdata_pid_decode_and_apply(r,rsp,4,&t,10)==cases[i].ok);
+        assert(t.ch[r->channel].valid==cases[i].ok);
+        if (cases[i].ok) assert(t.ch[r->channel].value==cases[i].val);
+    }
+    printf("[PASS] test_mss60_s65\n");
+}
+
 int main(void)
 {
     test_math();
     test_allowlist();
+    test_mss60_s65();
     test_moip_parse();
     test_telemetry_ui_and_bar();
     test_autoprobe_and_utf16();

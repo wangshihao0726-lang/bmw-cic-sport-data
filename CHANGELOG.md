@@ -1,5 +1,15 @@
 # Changelog / 更新日志
 
+## v1.1.9 (2026-12-25) — E92 M3 S65 / MSS60
+
+- 通用版新增 E92 M3 的 MSS60 适配。匹配 [#14 实测车辆](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/issues/14#issuecomment-8063622361)的发动机电脑后，自动读取转速、冷却水温和机油温度。转速显示范围为 0–9000 rpm，原车限转和编码保持不变。
+- 可直接覆盖 v1.1.8 和 v1.1.8-I14T1。默认配置或原样的 S65/S85 候选模板均可自动识别，手动修改并启用的有效规则优先。每次重新连接时核对身份，三项读数分别确认，防止错用上一项响应。
+- 车主已在一台欧规 E92 M3 上验证测试版的暖机读数。冷启动和其他 MSS60 版本待验证。MSS65 不在本次新增适配范围内。请勿同时使用其他软件采集同一临时测量块。
+
+- The standard installer now reads RPM, coolant temperature and engine oil temperature on the E92 M3 with the matching MSS60 identity. The display accepts 0–9,000 rpm. The rev limiter and vehicle coding are unchanged.
+- Update in place from v1.1.8 or v1.1.8-I14T1. Automatic detection works with the default map or the unmodified S65/S85 template. Active custom rules take priority. Each connection reconfirms the engine identity and each reading uses a separate acknowledged measurement.
+- The owner in [#14](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/issues/14#issuecomment-8063622361) confirmed warm-engine readings on one European E92 M3 with the test build. Cold starts and other MSS60 variants are unverified. This update does not add MSS65 support. Avoid running other diagnostic clients that use the same temporary measurement block.
+
 ## v1.1.8 (2026-12-25) — 标准版新增俄语 / Russian UI in the standard installer
 
 - 在 Sport Data 主页第 8 行选择 **Русский**。从英文按两次即可切换，选择会以 `ru` 保存到 `lang.cfg`。可直接覆盖旧标准版，保留原有语言设置。安装记录仍在 `SD116.TXT`。

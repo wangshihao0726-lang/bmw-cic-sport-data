@@ -215,6 +215,7 @@ int sdata_pid_decode_and_apply(const sdata_pid_rule_t *rule,
         if (rule->offset + 1u >= len) return 0;
         raw = ((uint32_t)rsp[rule->offset + 1u] << 8) | (uint32_t)rsp[rule->offset];
         break;
+    case SDATA_ENC_MSS60_DK:
     case SDATA_ENC_S16_BE:
         if (rule->offset + 1u >= len) return 0;
         raw = ((uint32_t)rsp[rule->offset] << 8) | (uint32_t)rsp[rule->offset + 1u];
@@ -227,7 +228,13 @@ int sdata_pid_decode_and_apply(const sdata_pid_rule_t *rule,
 
     /* 限制 |scale_num| <= 32767，确保最大 u16(65535)/s16(-32768) * scale_num 永不触发 int32 溢出 UB */
     if (rule->scale_num < -32767 || rule->scale_num > 32767) return 0;
-    if (rule->enc == SDATA_ENC_DDE606_BE) {
+    if (rule->enc == SDATA_ENC_MSS60_DK) {
+        /* TMOT / TOEL in tenths of kelvin. Reject sentinels and out-of-range
+         * readings before rounding, including temperatures below zero. */
+        int32_t dc = raw_s - 2732;
+        if (dc < -400 || dc > (rule->channel == SDATA_CH_WT ? 1500 : 1800)) return 0;
+        val = sdata_sdiv32(dc + (dc < 0 ? -5 : 5), 10);
+    } else if (rule->enc == SDATA_ENC_DDE606_BE) {
         if (!decode_dde606_word(rule, raw, &val)) return 0;
     } else {
         int32_t den = (rule->scale_den == 0) ? 1 : rule->scale_den;
@@ -412,6 +419,15 @@ int sdata_is_dde606_m57(const uint8_t *rsp, size_t len)
     return len == 60u && sdata_extract_1a80_vendor(rsp, len) == SDATA_DME_VENDOR_BOSCH &&
            rsp[4] == 0x07u && rsp[5] == 0x81u && rsp[6] == 0x11u && rsp[7] == 0x51u &&
            rsp[33] == 0x04u && rsp[34] == 0x71u && rsp[35] == 0x84u && rsp[36] == 0x90u;
+}
+
+/* E92 M3 (#14). Require the observed ECU part, DIAG and VAR together.
+ * Supplier 56 alone is insufficient and does not authorize MSS65. */
+int sdata_is_mss60_s65(const uint8_t *rsp, size_t len)
+{
+    return len == 31u && sdata_extract_1a80_vendor(rsp, len) == 0x56u &&
+           rsp[4] == 0x07u && rsp[5] == 0x85u && rsp[6] == 0x43u && rsp[7] == 0x17u &&
+           rsp[10] == 0u && rsp[11] == 0u && rsp[12] == 0x4au && rsp[13] == 0x5au;
 }
 
 /* #11 D_MOTOR 7Q diagnostic index 0020, restricted to the
@@ -660,6 +676,19 @@ static void add_voltage_and_fuel(sdata_pid_map_t *map, int include_dme)
     add_u21_rule(map, SDATA_CH_FUEL, SDATA_ECU_KOMBI, 0x0au,      8u, SDATA_ENC_U16_BE,10u,  0u, 10, 128,   0,   0, 1000);
     add_u22_rule(map, SDATA_CH_FUEL, SDATA_ECU_KOMBI, 0xd1u, 0x0du,3u, SDATA_ENC_U16_BE,5u,  6u,  1,  10,   0,   0, 1000);
     add_u22_rule(map, SDATA_CH_FUEL, SDATA_ECU_KOMBI, 0x20u, 0x10u,3u, SDATA_ENC_U16_BE,5u,  6u,  1,   1,   0,   0, 1000);
+}
+
+/* MSS60 STATUS_MESSWERTBLOCK_LESEN. Each 21 F0 follows its own
+ * acknowledged one-word definition. The limit applies to display only. */
+void sdata_pid_map_load_mss60_s65(sdata_pid_map_t *map)
+{
+    if (!map) return;
+    memset(map, 0, sizeof(*map));
+    sdata_str_copy(map->source_note, sizeof(map->source_note), "S65_MSS60_KWP_F0");
+    add_u21_rule(map, SDATA_CH_RPM, SDATA_ECU_DME, 0xf0u, 2u, SDATA_ENC_S16_BE, 4u, 4u, 1, 1, 0, 0, 9000);
+    add_u21_rule(map, SDATA_CH_WT, SDATA_ECU_DME, 0xf0u, 2u, SDATA_ENC_MSS60_DK, 4u, 4u, 1, 10, 0, -40, 150);
+    add_u21_rule(map, SDATA_CH_OIL, SDATA_ECU_DME, 0xf0u, 2u, SDATA_ENC_MSS60_DK, 4u, 4u, 1, 10, 0, -40, 180);
+    add_voltage_and_fuel(map, 0);
 }
 
 void sdata_pid_map_load_n62_tue2(sdata_pid_map_t *map)

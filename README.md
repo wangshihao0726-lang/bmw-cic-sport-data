@@ -1,6 +1,6 @@
 # BMW CIC Sport Data — Universal for E & F-Series（E/F 底盘通用）
 
-> **[Sport Data v1.1.8](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/releases/tag/v1.1.8)** adds a Russian interface to the standard edition. Download `BMW-CIC-SportData-Install.zip` to upgrade in place and keep your current language.
+> **[Sport Data v1.1.9](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/releases/tag/v1.1.9)** automatically reads RPM, coolant temperature and oil temperature on the European E92 M3 (S65) with the MSS60 identified in [#14](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/issues/14#issuecomment-8063622361). Use `BMW-CIC-SportData-Install.zip` to upgrade from v1.1.8 or v1.1.8-I14T1. Your language setting is preserved.
 
 > **Русский язык** · Чтобы переключиться с английского на русский, откройте Sport Data, прокрутите список до восьмой строки (**Language**) и дважды нажмите на контроллер iDrive. Если вместо букв появились квадраты, нажмите ещё два раза на той же строке, чтобы вернуться к английскому языку. Выбор сохранится после перезапуска.
 
@@ -21,7 +21,7 @@
 ## Features
 
 - **100% Native & Persistent**: Installed once via glovebox USB; unplug immediately afterwards and keep your USB port free for CarPlay.
-- **Strictly Read-Only Bus Access**: Hard-enforced diagnostic allowlist (`1A / 21 / 22 / 2C10 / 2C01|03(F2xx/F3xx) / 3E` only). **`0x14` (Clear DTC), coding, flashing, and all write services are permanently rejected** in code and for every `pid_map.ini` entry.
+- **Diagnostic allowlist**. General requests are limited to `1A / 21 / 22 / 2C10 / 2C01|03(F2xx/F3xx) / 3E`. Only a confirmed MSS60 session can set up the temporary `2C F0` block for the three built-in measurements. Custom PID rules cannot configure it. The plugin rejects fault clearing, coding and flashing.
 - **Zero-Brick Universal Firmware Design**:
   - **Main Page (`Vehicle Information -> Sport Data`)**: Works safely across **all CIC firmware versions (C08–C1A)** using exported `libAppFramework.A.so` / `libCoreFramework.A.so` APIs.
   - **Status Bar Clock Slot & Right Splitscreen**: Dynamically resolved via `dlsym` and strictly fingerprint-matched against `hmi_profile.ini` (built-in: **B0909 / CIC.C0D**, **B1009 / K10234C**, and **B1203 Build 72 / Build 105 (CIC.C1A)**). On unknown firmware, these two hooks automatically downgrade safely (**zero crash, zero bootloop**).
@@ -77,7 +77,8 @@ HmiMain (SH-4 QNX 6.3.2)
 | **N52 / N53 / N54 (`MSV80` / `MSD80` / `MSD81`)** | **E92 330i (N52)**, **E82 1M (N54)**, E90/E93, E60, E70 | `e9x_e60_e70_n52_n53_n54_msv80_msd80.ini` | **E92 N52 full verified**; **E82 1M (`M11432B`) main+split verified** |
 | **F-series N52 / N55 / N20 (`MSV90` / `MEVD17.2` / `MEVD17.2.4` / `MSD87`)** | **F02 (N52 / `MSV90`)**, **F18 / F10 (`MEVD17.2` / `MEVD17.2.4`)** | `universal_autoprobe.ini` (built-in auto-detect) | **`v1.1.0` adds GMTP `b[11]=0x01` fix, multi-tester autoprobe, `22 F1 50` ID & `22 40 00` / `2C F3 03` read-only polling (Mock-verified, pending real-car re-test)** |
 | **N55 / N20 / late N46 (`MEVD17.2` / `MEVD17.2.4` / `MEV17N46`)** | **E89 Z4 28i (N20)**, **E84 X1 (N20)**, E82/E9x LCI, F10, F25 | `e8x_e9x_f10_n55_n20_mevd172.ini` | **E89 Z4 28i (N20 / `MEVD17.2.4`) real-car verified (all 5 telemetry items + right splitscreen working perfectly)**; **E84 X1 load & `mtp03` verified**; Bosch vendor auto-detect & DIDs built in |
-| **S65 / S85 (`MSS60` / `MSS65`)** | E9x M3, E60 M5, E63 M6 | `e9x_m3_e60_m5_s65_s85.ini` | Candidate (community verify) |
+| **S65 (MSS60)** | European E92 M3 | Automatic on an exact DME match | The [owner in #14](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/issues/14#issuecomment-8063622361) confirmed the test build’s readings on one car after warm-up. Cold starts remain untested. |
+| **Other S65 / S85 variants** | Other M3 variants, E60 M5, E63 M6 | `e9x_m3_e60_m5_s65_s85.ini` | Legacy candidate only. MSS65 remains unverified. |
 | **N63 / S63 V8 (`MSD85` / `MEVD17.2.8`)** | E70/E71, F01, F10/F12 | `e70_f01_f10_n63_s63_v8.ini` | Candidate (community verify) |
 | **Overseas F10** | 523i MSV90 (#3), 535d (#4) | Automatic | If native routing receives no replies, try local TCP. EU/US in-car confirmation is pending. Gateway access alone does not establish engine readings or native UI support. |
 | **F-series UDS diesel** | Recognized N47/N57 DDE7 variants | Automatic by `22 F1 50` | Standard `22 F4xx` readings where supported. Silent or invalid signals show `--`. No 535d-specific temperature calibration has been confirmed. |
@@ -101,7 +102,8 @@ By default, leaving `pid_map.ini` commented out (as in `universal_autoprobe.ini`
 > - **F-series CIC**: K+DCAN / NCS Expert cannot code F-series `HU_CIC` — use an **ENET cable + BimmerCode / E-Sys** instead.
 
 1. Extract `BMW-CIC-SportData-Install.zip` to the root of a clean FAT32 USB drive. You should see `copie_scr.sh` and `SDATA/` directly at the root. Keep both items from the same package.
-2. *(Optional)* Copy an engine template from `profiles/pid_maps/` to `SDATA/pid_map.ini`, and/or your firmware's profile to `SDATA/hmi_profile.ini`.
+2. Keep the default `SDATA/pid_map.ini` for automatic detection. Optional engine templates are in `profiles/pid_maps/`. For a custom firmware profile, use `SDATA/hmi_profile.ini`.
+   - **E92 M3 (S65)**. Sport Data also detects the matching MSS60 with the original S65/S85 template. Active custom rules take priority. The 0–9,000 rpm range applies only to the display. CIC coding and the engine rev limiter stay unchanged. Avoid running Live Monitor or INPA while Sport Data polls the temporary measurement block.
    - B0909, B1009 and B1203 Builds 72 and 105 are built in. The [reference profiles](profiles/hmi_profiles/) are available with the source.
    - On upgrade, an existing customized `/mnt/hbdebug/sdata/pid_map.ini` is preserved (run the uninstaller first to switch templates), while an explicitly placed `SDATA/hmi_profile.ini` overwrites and updates the installed profile (the previous copy is backed up to `SDATA_EXPORT/`).
 3. With ignition ON and CIC fully booted, insert the USB drive into the **glovebox USB port**.
