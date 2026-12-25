@@ -283,6 +283,7 @@ static int poll_cancelled(void)
 
 static const char *poll_label(int lang, int enabled)
 {
+    if (lang == SDATA_LANG_RU) return enabled ? "Фоновый опрос    Вкл." : "Фоновый опрос    Выкл.";
     if (lang == SDATA_LANG_EN) return enabled ? "Background polling    On" : "Background polling    Off";
     if (lang == SDATA_LANG_ZH_TW) return enabled ? "背景資料擷取    開啟" : "背景資料擷取    關閉";
     return enabled ? "后台数据采集    开启" : "后台数据采集    关闭";
@@ -293,12 +294,21 @@ static void load_lang_cfg(void)
     char buf[32];
     size_t n = 0u;
     if (sdata_file_read_all(g_sd.path_lang_cfg, buf, sizeof(buf), &n) == 0 && n > 0u) {
-        size_t pos = 0u;
+        /* A hand-made lang.cfg can have a UTF-8 BOM on Windows. */
+        size_t pos = n >= 3u && (uint8_t)buf[0] == 0xefu && (uint8_t)buf[1] == 0xbbu &&
+                     (uint8_t)buf[2] == 0xbfu ? 3u : 0u;
         while (pos < n && (buf[pos] == ' ' || buf[pos] == '\t' || buf[pos] == '\r' || buf[pos] == '\n')) {
             ++pos;
         }
         if (pos < n) {
             char c0 = buf[pos];
+            if (c0 == '3' || ((c0 == 'r' || c0 == 'R') && pos + 1u < n &&
+                (buf[pos + 1u] == 'u' || buf[pos + 1u] == 'U') &&
+                (pos + 2u == n || buf[pos + 2u] == '-' || buf[pos + 2u] == '_' ||
+                 buf[pos + 2u] == ' ' || buf[pos + 2u] == '\t' || buf[pos + 2u] == '\n' || buf[pos + 2u] == '\r'))) {
+                g_sd.lang = SDATA_LANG_RU;
+                return;
+            }
             if (c0 == '2' || c0 == 't' || c0 == 'T') {
                 g_sd.lang = SDATA_LANG_ZH_TW;
                 return;
@@ -335,6 +345,8 @@ static void save_lang_cfg(void)
         v = (const uint8_t *)"en\n";
     } else if (g_sd.lang == SDATA_LANG_ZH_TW) {
         v = (const uint8_t *)"tw\n";
+    } else if (g_sd.lang == SDATA_LANG_RU) {
+        v = (const uint8_t *)"ru\n";
     } else {
         v = (const uint8_t *)"zh\n";
     }
@@ -472,7 +484,8 @@ static void save_snapshot_now(void)
     sdata_str_append(g_snap_buf, sizeof(g_snap_buf), " lang=");
     sdata_str_append(g_snap_buf, sizeof(g_snap_buf),
                      (g_sd.lang == SDATA_LANG_EN) ? "en"
-                     : (g_sd.lang == SDATA_LANG_ZH_TW) ? "tw" : "zh");
+                     : (g_sd.lang == SDATA_LANG_ZH_TW) ? "tw"
+                     : (g_sd.lang == SDATA_LANG_RU) ? "ru" : "zh");
     sdata_str_append(g_snap_buf, sizeof(g_snap_buf), " native_status=");
     sdata_append_i32(g_snap_buf, sizeof(g_snap_buf), sdata_native_get_status());
     sdata_str_append(g_snap_buf, sizeof(g_snap_buf), " native_profile=");
@@ -2675,13 +2688,7 @@ static void on_action(uint32_t action_id)
             sdata_mutex_unlock(&g_sd_mtx);
             return;
         }
-        if (g_sd.lang == SDATA_LANG_ZH) {
-            g_sd.lang = SDATA_LANG_EN;
-        } else if (g_sd.lang == SDATA_LANG_EN) {
-            g_sd.lang = SDATA_LANG_ZH_TW;
-        } else {
-            g_sd.lang = SDATA_LANG_ZH;
-        }
+        if (++g_sd.lang >= SDATA_LANG_COUNT) g_sd.lang = SDATA_LANG_ZH;
         new_lang = g_sd.lang;
         save_lang_cfg();
         sdata_mutex_unlock(&g_sd_mtx);
@@ -2883,8 +2890,8 @@ const sd_core_ops_t *sd_core_bind(const sd_host_ops_t *host)
     sdata_str_copy(g_sd.hint, sizeof(g_sd.hint), "Connecting mtp03...");
     sdata_mutex_unlock(&g_sd_mtx);
 
-    core_log("v1.1.6");
-    core_log(g_sd.poll_background ? "v1.1.6 background polling on" : "v1.1.6 foreground only");
+    core_log("v1.1.8");
+    core_log(g_sd.poll_background ? "v1.1.8 background polling on" : "v1.1.8 foreground only");
     core_log(loaded_custom_map ? "Loaded custom pid_map.ini"
                                : "Loaded built-in universal BMW CIC autoprobe table");
 

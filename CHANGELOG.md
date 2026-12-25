@@ -1,5 +1,13 @@
 # Changelog / 更新日志
 
+## v1.1.8 (2026-12-25) — 标准版新增俄语 / Russian UI in the standard installer
+
+- 在 Sport Data 主页第 8 行选择 **Русский**。从英文按两次即可切换，选择会以 `ru` 保存到 `lang.cfg`。可直接覆盖旧标准版，保留原有语言设置。安装记录仍在 `SD116.TXT`。
+- 车辆编码、诊断采集和原厂分屏焦点逻辑保持不变。俄语需要 CIC 字库支持西里尔字母，待实车验证。
+
+- To select **Русский** from English, press row 8 twice on the Sport Data main page. Sport Data saves `ru` in `lang.cfg`. Upgrading in place preserves your language setting and continues to log installation status in `SD116.TXT`.
+- Vehicle coding, diagnostics and factory splitscreen focus are unchanged. Russian requires a CIC font with Cyrillic characters. In-car verification is pending.
+
 ## v1.1.7 (2026-12-25) — 超强效一键无损卸载包 / Force-Clean Uninstaller
 
 - 升级 `BMW-CIC-SportData-Uninstall.zip` 为**超强效一键无损卸载包**，专治旧版卸载或误删 `/mnt/hbdebug/sdata` 后残留 `Core missing: /mnt/hbdebug/sdata` 菜单的问题。

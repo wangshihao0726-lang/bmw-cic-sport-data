@@ -1,6 +1,6 @@
 # BMW CIC Sport Data — E/F 底盘通用（中文说明）
 
-> **[v1.1.7](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/releases/tag/v1.1.7)** 升级「超强效一键无损卸载包」（`BMW-CIC-SportData-Uninstall.zip`），专治旧版卸载或误删硬盘后出现的 `Core missing: /mnt/hbdebug/sdata` 残留菜单。同时完整保留 v1.1.6 的海外 F10 网关回退、柴油读数与 Sport Data 分屏菜单改动。
+> **[Sport Data v1.1.8 标准版](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/releases/tag/v1.1.8)** 新增俄语界面。下载 `BMW-CIC-SportData-Install.zip` 即可直接覆盖旧版，保留原来的语言设置。
 
 > **E/F 底盘通用 · 免费、源代码公开（非商业用途，Anthropic / Claude 除外），严格只读的全系宝马 CIC 原生实时性能数据插件（兼容 E 系与 F 系全系 CIC）。**  
 > 无需外接 OBD 盒子、无需手机投屏、无需常驻 U 盘——直接原生运行于 `HmiMain` 内部，与 `bmw-cic-mmi` CarPlay 零冲突共存。
@@ -26,7 +26,7 @@
 - **顶栏零闪烁无缝刷新**：实例级克隆 `CGfxLabel` 虚表拦截原厂 `setTime` 清空槽位，支持 6 选 1 单选菜单（关闭 / 水温 / 机油 / 转速 / 电压 / 油量）。
 - **右侧分屏**沿用原车旅程电脑窗格。在支持的车机上开启 Sport Data 的「右侧分屏」后，如果右边显示的是其他内容，右推旋钮选择 **分屏显示内容 → Sport Data**，再左推返回。如果菜单仍显示「旅程电脑」，直接选它即可。焦点由 iDrive 管理。关闭后，菜单项恢复为「旅程电脑」，右侧恢复原车旅程数据。
 - **后台数据采集**默认开启，供顶栏和分屏使用。每批采集完成后会短暂释放诊断连接。若两个显示都已关闭，退出 Sport Data 后会停止采集。
-- **中英繁三语一键切换**：主页面内置「界面语言 / Language / 介面語言」按钮，实时在 **简体中文 / English / 繁體中文** 间循环切换并持久化至 `/mnt/hbdebug/sdata/lang.cfg`。
+- **界面语言**在主页面第 8 行。每按一次旋钮切换一种语言，顺序为 **简体中文 → English → 繁體中文 → Русский → 简体中文**。俄语显示需要 CIC 字库支持西里尔字母，待实车验证。
 - **海外 F10 与柴油车型**。原生通道无应答时尝试本机 TCP。E 系和 F 系柴油车按发动机电脑身份选择不同的读数方式。请在下方兼容矩阵核对支持范围。
 - **自动选择 MOST 连接器**。`B0909-500-0920E Build 84` 用 `17`，`B1003-500-0947B Build 51` 用 `124`，其他或未知版本用 `0`。保留安装盘上的三份 manifest，安装器会选一份。遇到冲突或无法确认旧 ID 124 适用时会停止，详见 `SDATA_INSTALL.log`。
 - **CarPlay 和 Android Auto 共存**。安装与卸载保留 `CPL` 和 `AAP` 文件。CarPlay 后台听歌切回原车时保留顶栏与右侧分屏，诊断日志记录 `/dev/shmem/cpl.route`。可用 `nobar.off` 和 `nosplit.off` 手动关闭。

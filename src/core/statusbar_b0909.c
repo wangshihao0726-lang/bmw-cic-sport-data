@@ -35,6 +35,16 @@ const char *sdata_bar_mode_label(int mode, int lang)
         default:             return "Off";
         }
     }
+    if (lang == SDATA_LANG_RU) {
+        switch (mode) {
+        case SDATA_BAR_WT:   return "Темп. ОЖ";
+        case SDATA_BAR_OIL:  return "Темп. масла";
+        case SDATA_BAR_RPM:  return "Обороты";
+        case SDATA_BAR_VOLT: return "Напряжение";
+        case SDATA_BAR_FUEL: return "Остаток топлива";
+        default:             return "Выкл.";
+        }
+    }
     if (lang == SDATA_LANG_ZH_TW) {
         switch (mode) {
         case SDATA_BAR_OFF:  return "\xe9\x97\x9c\xe9\x96\x89";             /* 關閉 */

@@ -109,6 +109,11 @@ HmiMain (SH-4 QNX 6.3.2)
 - **Models**: `590..594` (5 telemetry lines), `595..598` (4 buttons), `560..565` (6 radio options), `566` (submenu hint)
 - **RHMI OEM Data**: `531` (`vehicle.tankrange`), `532` (`mileage`). **`vehicle.speed` was permanently removed in v7.**
 
+### Interface language (v1.1.8)
+
+- Action `572` on row 8 cycles through **简体中文 → English → 繁體中文 → Русский → 简体中文**. Selecting Russian stores `ru` in `/mnt/hbdebug/sdata/lang.cfg`. An upgrade preserves that file. A matching `N62_TUE2` defaults to English only when the file is absent.
+- Verify Cyrillic rendering on the target CIC, then restart and check the saved language. Language selection leaves vehicle coding, diagnostic polling and factory splitscreen focus unchanged.
+
 ### Diagnostic session lifetime (v1.1.2)
 
 - Main button `68` uses action `581` and model `598`. The default for a missing `poll_bg.cfg` is `1` (background enabled). A saved `0` limits diagnostics to the main screen or its top-bar submenu. The previous display and language settings survive an upgrade.

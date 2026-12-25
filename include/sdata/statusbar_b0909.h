@@ -265,7 +265,8 @@ enum {
     SDATA_LANG_ZH    = 0, /* 简体中文 */
     SDATA_LANG_EN    = 1, /* English */
     SDATA_LANG_ZH_TW = 2, /* 繁體中文 */
-    SDATA_LANG_COUNT = 3
+    SDATA_LANG_RU    = 3, /* Русский */
+    SDATA_LANG_COUNT = 4
 };
 
 /* 顶部时间旁框 6 选 1 单选模式 */

@@ -443,6 +443,48 @@ class Polling(unittest.TestCase):
             self.wait(lambda: "573 rpm" in send("D")[1], "restart")
             self.assertIn("背景", send()[0])
 
+    def test_issue11_russian(self):
+        # A fresh N62_TUE2 starts in English. The language is local to Sport Data.
+        srv = self.server(N62)
+        saved = self.path / "lang.cfg"
+        with self.plugin(srv) as send:
+            send("F")
+            self.wait(lambda: "573 rpm" in send("D")[1], "E70 cold sample")
+            self.assertIn("Background polling", send()[0])
+            self.assertIn("背景", send("L")[0])
+            self.assertIn("Фоновый опрос", send("L")[0])
+            self.assertEqual(saved.read_bytes(), b"ru\n")
+            self.assertIn("Темп. ОЖ", send()[3])
+            self.assertIn("55 °C", send()[3])
+            oil, rpm, voltage, fuel = send("D")
+            for row, label, value in ((oil, "Темп. масла", "--"), (rpm, "Обороты", "573 об/мин"),
+                                      (voltage, "Напряжение", "14.5 В"), (fuel, "Остаток топлива", "52.8 л")):
+                self.assertIn(label, row)
+                self.assertIn(value, row)
+            self.assertIn("Выкл.", send("P")[0])
+            self.assertIn("Вкл.", send("P")[0])
+        with self.plugin(srv) as send:
+            send("F")
+            self.wait(lambda: "573 об/мин" in send("D")[1], "Russian after restart")
+            self.assertIn("Фоновый опрос", send()[0])
+            self.assertIn("后台", send("L")[0])
+            self.assertIn("Background polling", send("L")[0])
+            self.assertEqual(saved.read_bytes(), b"en\n")
+        self.assertEqual({s for e, s in srv.requests_seen if e == 0x12}, {"1A80", "224000"})
+        self.assertFalse(srv.forbidden_seen)
+
+    def test_russian_language_config(self):
+        class Offline:
+            port = 0
+        self.setting.write_bytes(b"0\n")
+        for key in (b"ru", b"RU\r\n", b"\xef\xbb\xbf  ru-RU\n", b"ru_RU", b"3\n"):
+            with self.subTest(config=key):
+                (self.path / "lang.cfg").write_bytes(key)
+                with self.plugin(Offline()) as send:
+                    self.assertIn("Фоновый опрос", send()[0])
+                    self.assertIn("Выкл.", send()[0])
+                    self.assertIn("后台", send("L")[0])
+
     def test_issue11_guard(self):
         for family, size in ((b"5Q", 55), (b"7Q", 54), (b"7Q", 56)):
             with self.subTest(family=family, size=size):

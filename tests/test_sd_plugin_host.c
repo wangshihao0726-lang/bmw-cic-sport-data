@@ -828,7 +828,7 @@ int main(int argc, char **argv)
     printf("  LINE_4 (RHMI):  %s\n", buf);
     assert(strcmp(buf, "剩余油量      14.8 L  (185 km)") == 0);
 
-    /* 简/英/繁三语循环切换闭环测试与 lang.cfg 持久化 */
+    /* 简/英/繁/俄四语循环切换闭环测试与 lang.cfg 持久化 */
     {
         char lang_path[256];
         snprintf(lang_path, sizeof(lang_path), "%s/lang.cfg", argv[2]);
@@ -868,7 +868,29 @@ int main(int argc, char **argv)
         }
         assert(strcmp(col2[0], "\xc2\xb0" "C 水溫") == 0);
 
-        /* 第 3 次切换 -> 回到简体中文 */
+        /* 第 3 次切换 -> Русский. Exercise the real UTF-16 converter as well. */
+        ops->on_action(SD_ACT_TOGGLE_LANG);
+        assert(read_first_byte(lang_path) == 'r');
+        get_model(SD_MODEL_LINE_WT, buf, sizeof(buf));
+        assert(strstr(buf, "Темп. ОЖ") && strstr(buf, "92 °C") && strstr(buf, "Готов"));
+        get_model(SD_MODEL_LINE_OIL, buf, sizeof(buf));
+        assert(strstr(buf, "Темп. масла"));
+        get_model(SD_MODEL_BTN_LANG, buf, sizeof(buf));
+        assert(strstr(buf, "Язык") && strstr(buf, "Русский >"));
+        {
+            uint16_t label[128];
+            size_t count = sdata_utf8_to_utf16(buf, label, 128u);
+            assert(count >= 13u && label[0] == 0x042fu && label[1] == 0x0437u);
+            assert(label[count-1] == '>' && label[count] == 0u);
+        }
+        get_model(SD_MODEL_OPT_HINT, buf, sizeof(buf));
+        assert(strstr(buf, "час") && strstr(buf, "BACK"));
+        get_model(SD_MODEL_BTN_BG, buf, sizeof(buf));
+        assert(strstr(buf, "Фоновый опрос"));
+        sdata_native_get_published(top_slot, sizeof(top_slot), &split_en, col1, col2);
+        assert(strstr(col2[0], "ОЖ") && strstr(col2[2], "об/мин"));
+
+        /* 第 4 次切换 -> 回到简体中文 */
         ops->on_action(SD_ACT_TOGGLE_LANG);
         assert(read_first_byte(lang_path) == 'z');
         get_model(SD_MODEL_BTN_LANG, buf, sizeof(buf));

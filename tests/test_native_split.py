@@ -40,7 +40,8 @@ def bridge(source):
     # addresses are identity tokens, never dereferenced as native functions.
     core = core.replace('g_nat.ztv_chmilist + 8u', 'g_nat.ztv_chmilist + 2*sizeof(void*)')
     core = core.replace('((bc2_units_fn)g_nat.fn_bc2_units)', 'refresh')
-    return fields, layout + core
+    setter = part('void sdata_native_set_lang(int lang)', 'int sdata_native_get_status(void)')
+    return fields, layout + core + setter
 
 
 def replay(root, sanitize=False):

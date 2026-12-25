@@ -431,6 +431,7 @@ typedef struct sdata_native_state {
     enum split_phase    split_phase;
     void               *split_picker_named; /* identity only */
     int                 split_picker_done;
+    int                 split_picker_lang; /* language at first rename of this picker */
     split_rows_t        split_rows;
     int                 split_layout_miss;
     unsigned            split_log_count;
@@ -1956,6 +1957,7 @@ static const char *split_picker_text(int enabled, int lang)
 {
     if (enabled) return "Sport Data";
     if (lang == SDATA_LANG_EN) return "Trip computer";
+    if (lang == SDATA_LANG_RU) return "Компьютер поездки";
     return lang == SDATA_LANG_ZH_TW ? "旅程電腦" : "旅程电脑";
 }
 
@@ -1991,7 +1993,10 @@ static void split_caption_picker(void *list, int enabled, int lang)
     row = ((list_find_cmd_fn)g_nat.fn_list_find_cmd)(list, (int)g_nat.prof.split_cmd_id);
     if (row < 0) return;
     split_trace(enabled ? "RF3: picker name ON begin" : "RF3: picker name OFF begin");
-    list_set_cell_utf8(list, split_picker_text(enabled, lang), row, 1);
+    /* The verified list API has no caption getter. Keep the first language
+     * estimate across Sport Data language changes for this picker only. */
+    if (enabled && !g_nat.split_picker_named) g_nat.split_picker_lang = lang;
+    list_set_cell_utf8(list, split_picker_text(enabled, g_nat.split_picker_lang), row, 1);
     split_trace(enabled ? "RF3: picker name ON done" : "RF3: picker name OFF done");
     g_nat.split_picker_named = enabled ? list : (void *)0;
     g_nat.split_picker_done = enabled;
@@ -2516,7 +2521,7 @@ void sdata_native_set_profile_path(const char *path)
 void sdata_native_set_lang(int lang)
 {
     if (g_nat_mtx_ready) (void)pthread_mutex_lock(g_nat_mtx);
-    g_nat.lang = (lang == SDATA_LANG_EN || lang == SDATA_LANG_ZH_TW) ? lang : SDATA_LANG_ZH;
+    g_nat.lang = (unsigned)lang < SDATA_LANG_COUNT ? lang : SDATA_LANG_ZH;
     if (g_nat_mtx_ready) (void)pthread_mutex_unlock(g_nat_mtx);
 }
 
@@ -2666,7 +2671,7 @@ void sdata_native_try_arm(void)
         g_nat.armed = 1;
         g_nat.status = SDATA_NATIVE_ACTIVE;
         nat_log("native: HMI main-thread 500ms timer armed");
-        nat_log("native: v1.1.6 picker only, stock heading, passive trip rows");
+        nat_log("native: v1.1.8 picker only, stock heading, passive trip rows");
     } else {
         guard_rollback_lock(SD_NATIVE_TRY_LOCK, prev_fails);
         if (!g_nat.arm_fail_logged) {
@@ -2791,7 +2796,7 @@ void sdata_native_set_profile_path(const char *path)
 void sdata_native_set_lang(int lang)
 {
     pthread_mutex_lock(&g_host_nat_mtx);
-    g_host_lang = (lang == SDATA_LANG_EN || lang == SDATA_LANG_ZH_TW) ? lang : SDATA_LANG_ZH;
+    g_host_lang = (unsigned)lang < SDATA_LANG_COUNT ? lang : SDATA_LANG_ZH;
     pthread_mutex_unlock(&g_host_nat_mtx);
 }
 

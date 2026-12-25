@@ -13,6 +13,7 @@ static struct {
     uintptr_t ztv_bc2_ctrl, ztv_splitscreen_ctrl, ztv_split_model, ztv_chmilist;
     void *fn_list_set_text, *fn_list_isvis1, *fn_list_isvis2, *fn_list_find_cmd, *fn_bc2_units;
     int native_op_done, fp_ok, armed, shutting_down, in_cb, in_hook, guard_tripped;
+    int lang;
     sdata_hmi_profile_t prof;
 #include "split_state.inc"
 } g_nat;
@@ -63,6 +64,7 @@ static void list_set_cell_utf8(void *obj, const char *s, int r, int c)
     assert(!g_nat.in_hook && !focus[0] && tree(obj) && !lock_state(obj));
     if (obj == &opt) {
         assert(focus[1] <= 1 && r == position && r >= 0 && c == 1);
+        assert(strlen(s) < sizeof caption);
         strcpy(caption, s);
         ++captions;
         return;
@@ -122,7 +124,8 @@ static void tick(int on)
 {
     uint32_t pane = focus[0], picker = focus[1];
     enabled = on;
-    split_tick(on, lang, value, unit);
+    sdata_native_set_lang(lang);
+    split_tick(on, g_nat.lang, value, unit);
     assert(pane == focus[0] && picker == focus[1] && opt == methods);
     split_flush_trace();
 }
@@ -144,7 +147,13 @@ static void left(int on)
 
 static void check_picker(void)
 {
-    static const char *names[SDATA_LANG_COUNT] = {"旅程电脑", "Trip computer", "旅程電腦"};
+    static const char *names[SDATA_LANG_COUNT] = {
+        "旅程电脑", "Trip computer", "旅程電腦", "Компьютер поездки"
+    };
+    sdata_native_set_lang(-1);
+    assert(g_nat.lang == SDATA_LANG_ZH);
+    sdata_native_set_lang(SDATA_LANG_COUNT);
+    assert(g_nat.lang == SDATA_LANG_ZH);
     for (lang = 0; lang < SDATA_LANG_COUNT; ++lang) {
         int start = captions, refreshes = restores;
         tick(1);
@@ -172,11 +181,28 @@ static void check_picker(void)
         tick(0);
         tick(0);
         assert(captions == start + 2 && !strcmp(caption, names[lang]));
+        if (lang == SDATA_LANG_RU) {
+            uint16_t text[64]; /* native CHmiString staging buffer */
+            assert(strlen(caption) == 33);
+            assert(sdata_utf8_to_utf16(caption, text, 64) == 17);
+            assert(text[0] == 0x041a && text[16] == 0x0438 && !text[17]);
+        }
         menu = focus[1] = 0;
         tick(0);
         tick(0);
         assert(!sdata_native_split_busy() && restores == refreshes + 1);
     }
+    /* A Sport Data language change must not relabel a previous picker. */
+    lang = SDATA_LANG_EN;
+    menu = focus[1] = 1;
+    tick(1);
+    left(1);
+    lang = SDATA_LANG_RU;
+    menu = focus[1] = 1;
+    tick(1);
+    tick(0);
+    assert(!strcmp(caption, names[SDATA_LANG_EN]));
+    left(0);
     lang = SDATA_LANG_ZH;
     int start = captions;
     menu = focus[1] = 1;
@@ -219,7 +245,17 @@ static void check_picker(void)
 
 static void check_trip(void)
 {
+    static const char *ru[] = {"°C ОЖ", "°C масло", "об/мин", "В АКБ", "л топл."};
+    lang = SDATA_LANG_RU;
+    for (int k = 0; k < 5; ++k) {
+        assert(strlen(ru[k]) < sizeof unit[k]);
+        strcpy(unit[k], ru[k]);
+    }
     tick(1);
+    for (int k = 0; k < 5; ++k) {
+        assert(!strcmp(cells[row[k]][1], ru[k]));
+        assert(!strcmp(g_nat.split_rows.units[k], ru[k]));
+    }
     assert(trip == g_trip_text.table + 2 && opt == methods && methods[slot] == (void *)stock);
     int sent = incoming;
     for (int i = 0; i < 25000; ++i) {
@@ -295,7 +331,8 @@ int main(void)
         g_nat.armed = 0;
         split_restore_live_text();
         assert(trip == methods);
-        printf("PASS %s: picker, 3 languages, 25000 OEM writes, 10000 ON/OFF cycles\n", names[i]);
+        printf("PASS %s: picker, %d languages, 25000 OEM writes, 10000 ON/OFF cycles\n",
+               names[i], SDATA_LANG_COUNT);
     }
     return 0;
 }

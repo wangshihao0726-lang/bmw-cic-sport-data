@@ -52,7 +52,7 @@ Grab a regular USB stick (**8 GB – 32 GB** works best; back up anything import
 ### Step 1: Download and **unzip directly onto the USB root**
 
 Open **Releases** on the right side of this GitHub page and download **`BMW-CIC-SportData-Install.zip`**.  
-You can install v1.1.6 directly over v1.1.3 through v1.1.5, including Hotfix 1, or over RightFocus Test3. Copy `copie_scr.sh` and the entire `SDATA/` folder from the same ZIP to the root of the USB drive.
+Install v1.1.8 directly over standard v1.1.3 through v1.1.7, including v1.1.5 Hotfix 1, or over RightFocus Test3. Copy `copie_scr.sh` and the entire `SDATA/` folder from the same ZIP to the root of the USB drive.
 
 ```text
 ✅ RIGHT (you see copie_scr.sh and SDATA as soon as you open the USB):
@@ -114,7 +114,8 @@ All 5 live numbers are ready to go!
   - If the right pane already shows trip data, stay on the left. The five readings appear under the original **Trip computer** title.
   - If you see a map or another view, push the controller right, choose **Splitscreen content → Sport Data** and push left to return. If the menu still says **Trip computer**, select that entry. Only the menu item changes its name.
   - Turn **Splitscreen** off in Sport Data to restore the trip readings. The pane stays open. The next time you open the menu, the item reads **Trip computer** again.
-- **Language / 界面语言 / 介面語言**: One-click cycle between **简体中文**, **English**, and **繁體中文** (saved automatically).
+- **Language** is on row 8 of the Sport Data main page. Each press advances one step through **简体中文 → English → 繁體中文 → Русский → 简体中文**. Your choice survives restarts and upgrades.
+  - From English, press twice for Russian. If the CIC font shows squares instead of Cyrillic letters, press twice more on row 8 to return to English. An E70 with a matching `N62_TUE2` defaults to English until you save a preference.
 - **Background polling** appears below **Language**. Scroll down to find it.
   - **Off** keeps diagnostics idle until you open Sport Data. Leave the page before opening CIC Live Monitor, BMW Diagnostics or another diagnostic app. The top bar and split pane stop showing Sport Data outside the page. Your display choices are saved.
   - **On** (default) keeps data available for either display. The app briefly releases the connection between batches, so updates can pause. Other apps may still encounter contention. With both displays disabled, Sport Data disconnects on exit in either mode.

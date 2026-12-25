@@ -1236,6 +1236,69 @@ static void test_hmi_profile_i18n_and_pid_templates(void)
     printf("[PASS] test_hmi_profile_i18n_and_pid_templates\n");
 }
 
+static void test_ru_ui(void)
+{
+    sdata_telemetry_t tel;
+    char lines[8][96], opts[6][64], hint[96], title[48];
+    char col1[5][32], col2[5][16];
+    uint16_t utf16[64];
+    static const char *const units[5] = { "°C ОЖ", "°C масло", "об/мин", "В АКБ", "л топл." };
+    static const char *const values[5] = { "91", "87", "750", "14.1", "25.5" };
+    unsigned i;
+
+    assert(SDATA_LANG_ZH == 0 && SDATA_LANG_EN == 1 && SDATA_LANG_ZH_TW == 2 && SDATA_LANG_RU == 3);
+    sdata_telemetry_init(&tel, 1000u);
+    sdata_format_split_title_lang(&tel, SDATA_LANG_RU, title, sizeof(title));
+    assert(sdata_str_eq(title, "Sport Data"));
+    sdata_format_main_lines_lang(&tel, SDATA_BAR_OFF, 0, SDATA_LANG_RU, SDATA_NATIVE_ACTIVE, lines);
+    assert(sdata_str_eq(lines[0], "Темп. ОЖ         --"));
+    assert(sdata_str_eq(lines[5], "Верхняя строка   Выкл. >"));
+    assert(sdata_str_eq(lines[6], "Раздел. экран    Выкл."));
+    sdata_format_main_lines_lang(&tel, SDATA_BAR_WT, 1, SDATA_LANG_RU, SDATA_NATIVE_NO_PROFILE, lines);
+    assert(sdata_str_eq(lines[5], "Верхняя строка   Нужен профиль >"));
+    assert(sdata_str_eq(lines[6], "Раздел. экран    Нужен профиль"));
+
+    sdata_telemetry_set_num(&tel, SDATA_CH_WT,   91, SDATA_SRC_MOIP, 100u);
+    sdata_telemetry_set_num(&tel, SDATA_CH_OIL,  87, SDATA_SRC_MOIP, 100u);
+    sdata_telemetry_set_num(&tel, SDATA_CH_RPM, 750, SDATA_SRC_MOIP, 100u);
+    sdata_telemetry_set_num(&tel, SDATA_CH_VOLT,141, SDATA_SRC_MOIP, 100u);
+    sdata_telemetry_set_num(&tel, SDATA_CH_SPD,  42, SDATA_SRC_MOIP, 100u);
+    sdata_telemetry_set_num(&tel, SDATA_CH_FUEL,255, SDATA_SRC_MOIP, 100u);
+    tel.tank_range_valid = 1;
+    tel.tank_range_km = 305;
+    sdata_format_main_lines_lang(&tel, SDATA_BAR_OIL, 1, SDATA_LANG_RU, SDATA_NATIVE_ACTIVE, lines);
+    assert(sdata_str_eq(lines[0], "Темп. ОЖ         91 °C  [Готов]"));
+    assert(sdata_str_eq(lines[1], "Темп. масла      87 °C"));
+    assert(sdata_str_eq(lines[2], "Обороты          750 об/мин"));
+    assert(sdata_str_eq(lines[3], "Напряжение       14.1 В  |  42 км/ч"));
+    assert(sdata_str_eq(lines[4], "Остаток топлива  25.5 л  (305 км)"));
+    assert(sdata_str_eq(lines[5], "Верхняя строка   Темп. масла >"));
+    assert(sdata_str_eq(lines[6], "Раздел. экран    Вкл."));
+    assert(sdata_str_eq(lines[7], "Язык             Русский >"));
+    assert(sdata_utf8_to_utf16(lines[7], utf16, 64u) == 26u);
+    assert(utf16[0] == 0x042fu && utf16[17] == 0x0420u);
+
+    sdata_format_top_menu_lang(SDATA_BAR_RPM, SDATA_LANG_RU, opts, hint);
+    assert(sdata_str_eq(opts[0], "   Выкл."));
+    assert(sdata_str_eq(opts[1], "   Темп. ОЖ"));
+    assert(sdata_str_eq(opts[2], "   Темп. масла"));
+    assert(sdata_str_eq(opts[3], "✓ Обороты"));
+    assert(sdata_str_eq(opts[4], "   Напряжение"));
+    assert(sdata_str_eq(opts[5], "   Остаток топлива"));
+    assert(sdata_str_eq(hint, "Выберите параметр рядом с часами и нажмите BACK"));
+    sdata_format_split_title_lang(&tel, SDATA_LANG_RU, title, sizeof(title));
+    assert(sdata_str_eq(title, "Sport Data · Готов"));
+    assert(sdata_str_eq(sdata_thermal_label(SDATA_THERM_COLD, SDATA_LANG_RU), "Холодный"));
+    assert(sdata_str_eq(sdata_thermal_label(SDATA_THERM_WARM, SDATA_LANG_RU), "Прогрев"));
+    assert(sdata_str_eq(sdata_thermal_label(SDATA_THERM_HOT, SDATA_LANG_RU), "Перегрев!"));
+    sdata_format_split_rows_lang(&tel, SDATA_LANG_RU, col1, col2);
+    for (i = 0u; i < 5u; ++i) {
+        assert(sdata_str_eq(col1[i], values[i]));
+        assert(strlen(units[i]) < sizeof(col2[i]) && sdata_str_eq(col2[i], units[i]));
+    }
+    printf("[PASS] test_ru_ui\n");
+}
+
 static void test_bosch_mevd17_and_vendor_isolation(void)
 {
     sdata_pid_map_t map;
@@ -2353,6 +2416,7 @@ int main(void)
     test_split_off_on_visible_trip();
     test_split_hidden_chooser();
     test_hmi_profile_i18n_and_pid_templates();
+    test_ru_ui();
     test_bosch_mevd17_and_vendor_isolation();
     test_retry_interrupted_readings();
     test_n62_tue2();

@@ -282,7 +282,7 @@ progress() {
   echo "$1" >> "$USB/SD116.TXT"
 }
 
-progress "=== BMW CIC Sport Data v1.1.6 USB Installer SD116 ==="
+progress "=== BMW CIC Sport Data v1.1.8 USB Installer SD116 ==="
 date 2>/dev/null || true
 uname -a 2>/dev/null || true
 echo "USB=$USB"
@@ -1036,8 +1036,24 @@ else
 fi
 """
 
-README_INSTALL = """BMW CIC Sport Data v1.1.7
+README_INSTALL = """BMW CIC Sport Data v1.1.8
 ==========================
+
+[Русский]
+Откройте «Информация об автомобиле» → Sport Data. Выберите восьмую строку и нажимайте
+на контроллер iDrive, пока не появится «Русский». Если сейчас выбран English, нажмите
+дважды. Даже если вместо букв видны квадраты, выберите ту же строку ещё раз.
+Выбор сохраняется после перезапуска. Язык самого CIC менять не нужно.
+
+Для установки скопируйте copie_scr.sh и папку SDATA целиком в корень чистой флешки
+FAT32. Припаркуйтесь, обеспечьте стабильное питание, дождитесь полной загрузки CIC
+и вставьте флешку в USB-разъём в бардачке. Дождитесь перезапуска и извлеките флешку.
+Предварительное удаление Test1 для E70 N62_TUE2 или v1.1.7 не требуется.
+Для отображения русских букв нужна поддержка кириллицы в CIC.
+
+第 8 行可切换俄语，重启后保留选择。车机需支持西里尔字母。原车系统语言不变。
+Select row 8 to cycle through the languages. From English, press twice for Русский.
+Your choice survives restarts. The CIC font must support Cyrillic.
 
 开启 Sport Data 的右侧分屏后，支持改名的原车「分屏显示内容」菜单会把「旅程电脑」
 这一项显示为 Sport Data。右侧标题保留原车「旅程电脑」。首次打开或菜单仍显示原名时，
@@ -1067,7 +1083,7 @@ For overseas F10s (#3 and #4), a silent native connection now triggers a local T
 retry. Recognized F-series diesels use standard readouts. Supported E-series DDE7
 variants, including X1 E84 20d, use their own measurement blocks. RPM stays on screen.
 Matching E70 X5 4.8i N62_TUE2 units report coolant and RPM. Oil stays blank.
-If the text looks like boxes, switch to English on row 8. Use the main page on
+If the text looks like boxes, select Русский or English on row 8. Use the main page on
 firmware without a supported native layout. Active custom PID rules take priority.
 
 E61 525d（#9）使用默认设置即可自动匹配相应的 M57 DDE606 硬件。
@@ -1081,22 +1097,22 @@ Missing readings show --. If needed, export sdata.log and probe_hits.txt after t
 
 将同一包的 copie_scr.sh 和整个 SDATA 文件夹直接复制到空白 FAT32 U 盘根目录。
 停好车并等 CIC 完全启动，再插入手套箱 USB 口。保持供电，等写入和重启完成再拔盘。
-可从通用版 v1.1.3、v1.1.4、v1.1.5（含 Hotfix 1）以及 RightFocus-Test3 或 Recovery-Test1/2 直接覆盖升级。
-v1.1.6 会在 U 盘根目录的 SD116.TXT 追加每次运行记录。
+可从通用版 v1.1.3、v1.1.4、v1.1.5（含 Hotfix 1）、v1.1.6、v1.1.7、E70 N62_TUE2 Test1 以及 RightFocus-Test3 或 Recovery-Test1/2 直接覆盖升级。
+v1.1.8 会在 U 盘根目录的 SD116.TXT 追加每次运行记录。
 请从最后一段 SD116 START 看起。
   INSTALLED_REBOOTING    文件已更新，准备重启。重启后检查分屏。
   UP_TO_DATE_NO_REBOOT   本次检查文件一致，无需重启。上一段可能记录了刚完成的更新。
   NO_REBOOT_FLAG         检测到 SDATA/noreboot.off，已按设置跳过重启。
   FAIL_LAYOUT            同盘缺少匹配的 SDATA/install.sh，请重新完整解压。
-  FAIL_MULTIPLE_USB      同时发现多个 v1.1.6 安装盘，请只接一个。
+  FAIL_MULTIPLE_USB      同时发现多个 SD116 安装盘，请只接一个。
   FAIL_USB_WRITE         请检查 U 盘是否可写及剩余空间。
   FAIL_MISSING_*         文件缺失或为空，请重新完整解压。
   FAIL_HELPER            校验程序复制或自检失败，已停止更新。
   其他 FAIL 或 WARN       保留 SD116.TXT、SDATA_INSTALL.log 和 DONE 排查。
 没有新记录时，检查根目录、U 盘格式、可写性和手套箱 USB 口。
 
-Install directly over the standard v1.1.3, v1.1.4, v1.1.5 (including Hotfix 1),
-RightFocus-Test3 or Recovery-Test1/2. Use the complete package from one ZIP.
+Install directly over the standard v1.1.3, v1.1.4, v1.1.5 (including Hotfix 1), v1.1.6, v1.1.7,
+E70 N62_TUE2 Test1, RightFocus-Test3 or Recovery-Test1/2. Use the complete package from one ZIP.
 Check the last SD116 START block in SD116.TXT. INSTALLED_REBOOTING means an update was
 applied. UP_TO_DATE_NO_REBOOT means the files already matched on this pass. Check earlier
 blocks after a restart. For a failure, keep SD116.TXT, SDATA_INSTALL.log and DONE if present.
@@ -1137,7 +1153,7 @@ If no new record appears, check the USB root, format, write access and glovebox 
   the selected file is missing or incorrect. FAIL_B1003_BUILD indicates inconsistent firmware data
   or an unconfirmed ID 124 upgrade. FAIL_B1003_LAYOUT indicates a nonstandard plugin layout.
   These checks stop installation before changing any installed plugin.
-- Language toggle (简体中文 / English / 繁體中文) built into the main page (persists to lang.cfg).
+- Language toggle (简体中文 / English / 繁體中文 / Русский) built into the main page (persists to lang.cfg).
 
 Install steps:
 1. Copy copie_scr.sh and the complete SDATA directory to the root of a clean FAT32 USB drive.
@@ -1177,7 +1193,7 @@ Install steps:
   FAIL_ID17_IN_USE 或 FAIL_ID124_IN_USE 表示连接器冲突，FAIL_MANIFEST_ID 表示所选配置缺失或 ID 不符。
   FAIL_B1003_BUILD 表示版本信息冲突或无法确认原有 ID 124 适用，FAIL_B1003_LAYOUT 表示插件目录结构不兼容。
   遇到这些情况，安装器都会在改动车机插件前停止。
-- 主页面内置「界面语言」按钮，支持简体中文 / English / 繁體中文 三语一键循环切换并持久化。
+- 主页面内置「界面语言」按钮，支持简体中文 / English / 繁體中文 / Русский 四语一键循环切换并持久化。
 
 安装步骤：
 1. 将 copie_scr.sh 和整个 SDATA 文件夹复制到 FAT32 格式 U 盘根目录。
