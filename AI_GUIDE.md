@@ -61,7 +61,7 @@ HmiMain (SH-4 QNX 6.3.2)
 | `tools/build.py` | Master build/test runner (`--host`, `--sh4`, `--all`, `--qnx-root` / `QNX_ROOT`). |
 | `tools/verify_sh4_elf.py` | Mandatory SH-4 ELF structure & symbol allowlist auditor (`cfw`, `exec`, `sd_shim`, `sd_core`, `helper`). |
 | `tools/gen_hmi_profile.py` | Pure-Python offline `hmi_profile.ini` generator accepting either `HmiMain` or full 128 MB `fs0.img` (`--verify-b0909`, `--verify-b1203`). |
-| `tools/make_install_usb.py` | Generates one-plug auto-reboot `BMW-CIC-SportData-Install.zip` and `BMW-CIC-SportData-Uninstall.zip` using transient `/tmp/sdata_helper` (`tools/sdata_helper.c`). |
+| `tools/make_install_usb.py` | Generates one-plug auto-reboot `BMW-CIC-SportData-Install.zip` and force-clean `BMW-CIC-SportData-Uninstall.zip` (clears `555` perms, deletes `manifest`/`xml` first, handles `EBUSY` on active `.so`, cleans `hmigen` cache) using transient `/tmp/sdata_helper` (`tools/sdata_helper.c`). |
 | `tools/make_dump_hmimain_usb.py` | Generates strictly read-only `BMW-CIC-Dump-HmiMain-USB.zip` (auto-falls back to `fs0.img` on early IFS2 CIC). |
 | `tools/moip_probe.c` / `make_probe_usb.py` / `pack_win_qnx_kit.py` / `build_qnx630_win.cmd` / `encdec_sh.py` | Standalone bus probe, Windows QNX Momentics 6.3.x kit packer, and BMW `copie_scr.sh` encoder. |
 | `tools/win_remote_hmi_helper/` | Optional Windows C# 5.0 / .NET 4.x x86 helper (`BMW-CIC-RemoteHMI-Helper.exe`) for **E-series CIC + K+DCAN only** using local official NCS Expert + SP-Daten (4 hard locks + 1-line `.MAN` diff). |

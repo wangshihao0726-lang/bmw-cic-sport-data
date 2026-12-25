@@ -1,5 +1,17 @@
 # Changelog / 更新日志
 
+## v1.1.7 (2026-12-25) — 超强效一键无损卸载包 / Force-Clean Uninstaller
+
+- 升级 `BMW-CIC-SportData-Uninstall.zip` 为**超强效一键无损卸载包**，专治旧版卸载或误删 `/mnt/hbdebug/sdata` 后残留 `Core missing: /mnt/hbdebug/sdata` 菜单的问题。
+- 新增 4 步强效清理：先解除 `555` 只读权限位 → 优先删除 `SDPlugin.manifest` 与 `SDPlugin.xml`（重启后菜单立即消失）→ 对运行中 `HmiMain` 占用 `SDPlugin.so` 报 `EBUSY` 的情况容错不中断（尝试重命名 `.SDPlugin.so.del`，重启后再插一次可清净空壳）→ 清理 `/usr/Hmi/data/rw/hmigen` 下 SportData 缓存。
+- 扫描覆盖 `/mnt/EFS_RO`、`/usr/Hmi`、`/mnt/hbuser` 与 `/mnt/hbdata` 全部插件目录，新增 `mount` 动态解析设备与完整诊断输出；USB 挂载探测扩展至 `/fs/usb0..4` 与 `/mnt/umass*`，并保留 `native_try.lock` / `poll_bg.cfg` 备份、已干净不循环重启防呆及 `noreboot.off` 选项。
+- 严格保护 `CPL`、`AAP`、`A4AApp`、`PIM`、`TerminalUIApp`、`/mnt/hbdebug/cpl` 与所有原厂文件。已通过宿主机 4 场景卸载仿真回归测试（正常 `555` 全清、`Core missing` + `EBUSY`、重启后二插清壳、已干净不重启），核心插件逻辑与 `v1.1.6` 保持一致。
+
+- Upgraded `BMW-CIC-SportData-Uninstall.zip` to the **force-clean uninstaller**, specifically handling residual `Core missing: /mnt/hbdebug/sdata` menus left behind when `/mnt/hbdebug/sdata` was removed while `Plugins/SDP` remained.
+- Added a 4-step safe removal flow: clear read-only `555` permissions, prioritize deleting `SDPlugin.manifest` and `SDPlugin.xml` (clears the menu on reboot), handle `EBUSY` gracefully on an in-use `SDPlugin.so` (attempts renaming to `.SDPlugin.so.del`; plug the USB once more after reboot to clear the leftover shell), and remove SportData-only cache files under `/usr/Hmi/data/rw/hmigen`.
+- Scans all known plugin roots (`/mnt/EFS_RO`, `/usr/Hmi`, `/mnt/hbuser`, `/mnt/hbdata`) with dynamic `mount` device parsing and full diagnostics; expands USB probe paths to `/fs/usb0..4` and `/mnt/umass*`; preserves `native_try.lock` / `poll_bg.cfg` backups, the already-clean no-reboot guard, and `noreboot.off`.
+- Strictly protects `CPL`, `AAP`, `A4AApp`, `PIM`, `TerminalUIApp`, `/mnt/hbdebug/cpl`, and all stock BMW files. Verified across 4 host-side sandbox regression scenarios (`555` full clean, `Core missing` + `EBUSY`, second plug after reboot, and already-clean no-reboot). Core plugin binaries remain functionally identical to `v1.1.6`.
+
 ## v1.1.6 (2026-12-24) — 海外 F10、柴油适配与分屏菜单 / F10 gateways, diesel readings and splitscreen
 
 - 合入 #3 和 #4 的海外 F10 诊断通道回退，减少重复界面刷新。已识别的 F 系柴油电脑使用标准读数，535d 的实际覆盖范围仍待回传确认。

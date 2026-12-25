@@ -1,6 +1,6 @@
 # BMW CIC Sport Data — E/F 底盘通用（中文说明）
 
-> **[v1.1.6](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/releases/tag/v1.1.6)** 在支持的车机上开启 Sport Data 的「右侧分屏」后，只有分屏菜单中的「旅程电脑」改名为 **Sport Data**，右侧标题仍为「旅程电脑」。RightFocus Test3 已通过实车测试，合并后的 v1.1.6 仍待实车复验。
+> **[v1.1.7](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/releases/tag/v1.1.7)** 升级「超强效一键无损卸载包」（`BMW-CIC-SportData-Uninstall.zip`），专治旧版卸载或误删硬盘后出现的 `Core missing: /mnt/hbdebug/sdata` 残留菜单。同时完整保留 v1.1.6 的海外 F10 网关回退、柴油读数与 Sport Data 分屏菜单改动。
 
 > **E/F 底盘通用 · 免费、源代码公开（非商业用途，Anthropic / Claude 除外），严格只读的全系宝马 CIC 原生实时性能数据插件（兼容 E 系与 F 系全系 CIC）。**  
 > 无需外接 OBD 盒子、无需手机投屏、无需常驻 U 盘——直接原生运行于 `HmiMain` 内部，与 `bmw-cic-mmi` CarPlay 零冲突共存。
@@ -87,7 +87,7 @@
    - 如希望关闭自动重启，可在 `SDATA/`（或 `SDATA_UNINSTALL/`）中放置空文件 `noreboot.off`。
 5. 进入 iDrive → **车辆信息 → Sport Data** 即可使用！
 
-如需彻底无损卸载，使用 `BMW-CIC-SportData-Uninstall.zip` 解压至 FAT32 U 盘根目录插入手套箱 USB 口，等待约 15~20 秒同样会**自动黑屏重启**生效（已卸载干净自动跳过重启防死循环，原日志与配置自动备份至 `SDATA_EXPORT/`，绝不触碰 CarPlay 与原厂文件）。
+如需彻底无损卸载（含专治 `Core missing: /mnt/hbdebug/sdata` 残留菜单），使用新版**超强效一键无损卸载包** `BMW-CIC-SportData-Uninstall.zip` 解压至 FAT32 U 盘根目录插入手套箱 USB 口，等待约 15~20 秒同样会**自动黑屏重启**生效：自动解除 `555` 只读位、优先删除 `manifest/xml`、容错运行中 `.so` 占用（若日志提示 `.so` 曾被占用，重启后再插一次即可清净残壳）、清理 `hmigen` 缓存；已卸载干净自动跳过重启防死循环，原日志与配置自动备份至 `SDATA_EXPORT/`，绝不触碰 CarPlay (`CPL`) / Android Auto (`AAP`) 与原厂文件。
 
 ---
 

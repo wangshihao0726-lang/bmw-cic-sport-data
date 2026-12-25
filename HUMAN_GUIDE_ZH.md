@@ -181,17 +181,18 @@
 
 ---
 
-## 六、不想用了？15 秒彻底恢复原厂（无损卸载）
+## 六、不想用了？15 秒彻底恢复原厂（超强效无损卸载）
 
-什么时候想卸掉，随时都能卸得干干净净：
+什么时候想卸掉，或者以前卸载没删干净留下 `Core missing: /mnt/hbdebug/sdata` 残留菜单，都能一次性清干净：
 
-1. 去 **Releases** 下载 **`BMW-CIC-SportData-Uninstall.zip`**。
+1. 去 **Releases** 下载最新的 **`BMW-CIC-SportData-Uninstall.zip`**（超强效无损卸载包）。
 2. 解压到 FAT32 U 盘最外层（第一眼看到 `copie_scr.sh` 和 `SDATA_UNINSTALL/`）。
 3. 车机开机后插进**副驾驶手套箱 USB 口**，安静等待约 **15～20 秒**，车机会**自动黑屏重启**（无需手动长按音量旋钮 25 秒），宝马 LOGO 重新亮起后即可拔盘！
+   - 会自动解除 `555` 只读权限、优先删掉 `SDPlugin.manifest` / `SDPlugin.xml`（重启后残留菜单立即消失）并清理 `hmigen` 缓存；如果当时运行中的 `SDPlugin.so` 正被占用，日志里会提示，**重启后再插一次同一个 U 盘**就能把残壳也彻底删干净。
    - 原日志与配置会自动备份至 U 盘 `SDATA_EXPORT/`，已卸载干净时会自动跳过重启防死循环。
    - *如需关闭自动重启（可选）*：在 `SDATA_UNINSTALL/` 文件夹里放一个空文件 `noreboot.off`。
 
-完成！它只会清理 Sport Data 自己的文件，**绝对不会碰你的 CarPlay 和任何原厂文件**。
+完成！它只会清理 Sport Data 自己的文件，**绝对不会碰你的 CarPlay (`CPL`)、Android Auto (`AAP`) 和任何原厂文件**。
 
 ---
 

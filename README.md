@@ -1,6 +1,6 @@
 # BMW CIC Sport Data — Universal for E & F-Series（E/F 底盘通用）
 
-> **[v1.1.6](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/releases/tag/v1.1.6)** On supported CIC units, enabling the right pane in Sport Data changes the **Trip computer** menu item to **Sport Data**. The pane title stays **Trip computer**. RightFocus Test3 passed an in-car test. The merged v1.1.6 build still needs an in-car check.
+> **[v1.1.7](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/releases/tag/v1.1.7)** Upgrades `BMW-CIC-SportData-Uninstall.zip` to the **force-clean uninstaller** to clear residual `Core missing: /mnt/hbdebug/sdata` menus, while retaining all v1.1.6 overseas F10 routing, diesel readings, and Sport Data splitscreen menu changes.
 
 > **Overseas F10 and diesel support** includes automatic local TCP fallback for silent native gateways and separate E-series and F-series diesel profiles. See the compatibility tables below for the X1 20d, 525d, 535d and X5 4.8i.
 
@@ -108,7 +108,7 @@ By default, leaving `pid_map.ini` commented out (as in `universal_autoprobe.ini`
    - To disable auto-reboot, place an empty file named `noreboot.off` inside `SDATA/` (or `SDATA_UNINSTALL/`).
 5. Navigate to **Vehicle Information → Sport Data**.
 
-To remove completely, extract `BMW-CIC-SportData-Uninstall.zip` to a FAT32 USB root, plug into the glovebox USB port, and wait ~15–20 seconds — CIC **automatically reboots** (skips reboot if already clean to prevent loops, backs up logs/configs to `SDATA_EXPORT/`, and never touches CarPlay or stock BMW files).
+To remove completely (including clearing residual `Core missing: /mnt/hbdebug/sdata` menus), extract the **force-clean** `BMW-CIC-SportData-Uninstall.zip` to a FAT32 USB root, plug into the glovebox USB port, and wait ~15–20 seconds — it clears `555` read-only permissions, prioritizes removing `SDPlugin.manifest` / `SDPlugin.xml`, handles `EBUSY` on an active `SDPlugin.so` (plug once more after reboot if needed to remove any leftover `.so` shell), cleans SportData-only `hmigen` cache files, backs up logs/configs to `SDATA_EXPORT/`, and **automatically reboots** (skips reboot if already clean to prevent loops). CarPlay (`CPL`), Android Auto (`AAP`), and all stock BMW files stay untouched.
 
 ---
 

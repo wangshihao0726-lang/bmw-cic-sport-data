@@ -630,12 +630,12 @@ fi
 """
 
 UNINSTALL_COPIE = r"""#!/bin/ksh
-# BMW CIC Sport Data - clean uninstaller (keeps CarPlay and stock files)
+# BMW CIC Sport Data - force-clean uninstaller (keeps CarPlay and stock files)
 PATH=/bin:/usr/bin:/sbin:/usr/sbin:/opt/bin:/mnt/EFS_RO/bin:/mnt/EFS_RO/usr/bin:/mnt/EFS_RO/sbin:/mnt/EFS_RO/usr/sbin:/mnt/EFS_RO/opt/bin:/proc/boot
 export PATH
 umask 022
 USB=""
-for d in /fs/usb0 /fs/usb1 /fs/usb2; do
+for d in /fs/usb0 /fs/usb1 /fs/usb2 /fs/usb3 /fs/usb4 /mnt/umass*; do
   if [ -f "$d/SDATA_UNINSTALL/uninstall.sh" ]; then
     USB="$d"
     break
@@ -668,9 +668,7 @@ umask 022
 
 USB="$1"
 SRC="$USB/SDATA_UNINSTALL"
-PLUG="/mnt/EFS_RO/Hmi/data/ro/Plugins"
-EFS_DIR="$PLUG/SDP"
-LEGACY_EFS_DIR="$PLUG/SDATA"
+EFS_MNT="/mnt/EFS_RO"
 HDD_DIR="/mnt/hbdebug/sdata"
 EXPORT_DIR="$USB/SDATA_EXPORT"
 HELPER="/tmp/sdata_helper"
@@ -682,23 +680,84 @@ EFS_RW=0
 rm -f "$REBOOT_FLAG" "$HELPER" 2>/dev/null || true
 
 flush() {
-  /bin/sync 2>/dev/null
-  sync 2>/dev/null
+  /bin/sync 2>/dev/null || true
+  sync 2>/dev/null || true
+}
+
+get_efs_dev_from_mount() {
+  _mnt_out=$(mount 2>/dev/null || true)
+  _dev=""
+  _orig_ifs="$IFS"
+  IFS='
+'
+  for _line in $_mnt_out; do
+    case "$_line" in
+      *" on /mnt/EFS_RO "*|*" on /mnt/EFS_RO"|*" on ${EFS_MNT} "*|*" on ${EFS_MNT}")
+        _cand="${_line%% on *}"
+        if [ -n "$_cand" ]; then
+          _dev="$_cand"
+          break
+        fi
+        ;;
+      *" /mnt/EFS_RO "*|*" /mnt/EFS_RO"|*" ${EFS_MNT} "*|*" ${EFS_MNT}")
+        IFS="$_orig_ifs"
+        for _tok in $_line; do
+          case "$_tok" in
+            /dev/*) _dev="$_tok"; break ;;
+          esac
+        done
+        IFS='
+'
+        [ -n "$_dev" ] && break
+        ;;
+    esac
+  done
+  IFS="$_orig_ifs"
+  echo "$_dev"
 }
 
 remount_rw() {
-  mount -uw /mnt/EFS_RO 2>/dev/null && return 0
-  mount -u -o rw /mnt/EFS_RO 2>/dev/null && return 0
-  mount -uw -o noatime /mnt/EFS_RO 2>/dev/null && return 0
-  mount -u -w /dev/fs0p3 /mnt/EFS_RO 2>/dev/null && return 0
+  if [ "$EFS_RW" -eq 1 ]; then
+    return 0
+  fi
+  echo "INFO: attempting remount_rw on $EFS_MNT"
+  _err=$(mount -uw /mnt/EFS_RO 2>&1) && { EFS_RW=1; echo "INFO: remount_rw OK (mount -uw $EFS_MNT)"; return 0; }
+  echo "WARN: mount -uw $EFS_MNT failed: $_err"
+  _err=$(mount -u -o rw /mnt/EFS_RO 2>&1) && { EFS_RW=1; echo "INFO: remount_rw OK (mount -u -o rw $EFS_MNT)"; return 0; }
+  echo "WARN: mount -u -o rw $EFS_MNT failed: $_err"
+  _err=$(mount -uw -o noatime /mnt/EFS_RO 2>&1) && { EFS_RW=1; echo "INFO: remount_rw OK (mount -uw -o noatime $EFS_MNT)"; return 0; }
+  echo "WARN: mount -uw -o noatime $EFS_MNT failed: $_err"
+  _err=$(mount -u -w /dev/fs0p3 /mnt/EFS_RO 2>&1) && { EFS_RW=1; echo "INFO: remount_rw OK (mount -u -w /dev/fs0p3 $EFS_MNT)"; return 0; }
+  echo "WARN: mount -u -w /dev/fs0p3 $EFS_MNT failed: $_err"
+  _efs_dev=$(get_efs_dev_from_mount)
+  if [ -n "$_efs_dev" ]; then
+    echo "INFO: parsed EFS device from mount: $_efs_dev"
+    _err=$(mount -u -w "$_efs_dev" /mnt/EFS_RO 2>&1) && { EFS_RW=1; echo "INFO: remount_rw OK (mount -u -w $_efs_dev $EFS_MNT)"; return 0; }
+    echo "WARN: mount -u -w $_efs_dev $EFS_MNT failed: $_err"
+  else
+    echo "WARN: could not parse EFS device from mount output"
+  fi
   return 1
 }
 
 remount_ro() {
-  mount -ur /mnt/EFS_RO 2>/dev/null && return 0
-  mount -u -o ro /mnt/EFS_RO 2>/dev/null && return 0
-  mount -ur -o noatime /mnt/EFS_RO 2>/dev/null && return 0
-  mount -u -r /dev/fs0p3 /mnt/EFS_RO 2>/dev/null && return 0
+  if [ "$EFS_RW" -eq 0 ]; then
+    return 0
+  fi
+  echo "INFO: attempting remount_ro on $EFS_MNT"
+  _err=$(mount -ur /mnt/EFS_RO 2>&1) && { EFS_RW=0; echo "INFO: remount_ro OK (mount -ur $EFS_MNT)"; return 0; }
+  echo "WARN: mount -ur $EFS_MNT failed: $_err"
+  _err=$(mount -u -o ro /mnt/EFS_RO 2>&1) && { EFS_RW=0; echo "INFO: remount_ro OK (mount -u -o ro $EFS_MNT)"; return 0; }
+  echo "WARN: mount -u -o ro $EFS_MNT failed: $_err"
+  _err=$(mount -ur -o noatime /mnt/EFS_RO 2>&1) && { EFS_RW=0; echo "INFO: remount_ro OK (mount -ur -o noatime $EFS_MNT)"; return 0; }
+  echo "WARN: mount -ur -o noatime $EFS_MNT failed: $_err"
+  _err=$(mount -u -r /dev/fs0p3 /mnt/EFS_RO 2>&1) && { EFS_RW=0; echo "INFO: remount_ro OK (mount -u -r /dev/fs0p3 $EFS_MNT)"; return 0; }
+  echo "WARN: mount -u -r /dev/fs0p3 $EFS_MNT failed: $_err"
+  _efs_dev=$(get_efs_dev_from_mount)
+  if [ -n "$_efs_dev" ]; then
+    _err=$(mount -u -r "$_efs_dev" /mnt/EFS_RO 2>&1) && { EFS_RW=0; echo "INFO: remount_ro OK (mount -u -r $_efs_dev $EFS_MNT)"; return 0; }
+    echo "WARN: mount -u -r $_efs_dev $EFS_MNT failed: $_err"
+  fi
   return 1
 }
 
@@ -707,7 +766,7 @@ cleanup() {
   if [ "$EFS_RW" -eq 1 ]; then
     sleep 1 2>/dev/null || true
     if remount_ro; then
-      EFS_RW=0
+      echo "INFO: cleanup restored $EFS_MNT to RO"
     else
       echo "WARN: cleanup remount_ro failed"
     fi
@@ -724,9 +783,146 @@ fail() {
   exit 1
 }
 
-echo "=== BMW CIC Sport Data Clean Uninstaller ==="
+is_protected_name() {
+  case "$1" in
+    CPL|AAP|A4AApp|PIM|TerminalUIApp) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+is_sportdata_dir() {
+  _d="$1"
+  _b="$2"
+  case "$_b" in
+    SDP|SDATA|SportData) return 0 ;;
+  esac
+  if [ -e "$_d/SDPlugin.manifest" ] || [ -e "$_d/SDPlugin.so" ] || [ -e "$_d/SDPlugin.xml" ]; then
+    return 0
+  fi
+  return 1
+}
+
+safe_remove_plugin_dir() {
+  _dir="$1"
+  [ -d "$_dir" ] || return 0
+  _base="${_dir##*/}"
+
+  if is_protected_name "$_base"; then
+    echo "PROTECTED: skipping $_dir"
+    return 0
+  fi
+
+  is_sportdata_dir "$_dir" "$_base" || return 0
+
+  echo "FOUND SportData plugin dir: $_dir"
+  ls -la "$_dir" 2>/dev/null || true
+
+  case "$_dir" in
+    "/mnt/EFS_RO/"*|"/usr/Hmi/data/ro/Plugins/"*)
+      if [ "$EFS_RW" -eq 0 ] && [ -d "$EFS_MNT" ]; then
+        remount_rw || {
+          echo "ERROR: cannot remount $EFS_MNT RW for $_dir"
+          return 1
+        }
+      fi
+      ;;
+  esac
+
+  # Step 1: clear read-only 555 permissions on dir and children
+  chmod 777 "$_dir" 2>/dev/null || true
+  for _item in "$_dir"/* "$_dir"/.*; do
+    _ib="${_item##*/}"
+    case "$_ib" in
+      "."|".."|"*") continue ;;
+    esac
+    [ -e "$_item" ] || continue
+    chmod 666 "$_item" 2>/dev/null || true
+  done
+
+  # Step 2: prioritize deleting manifest and xml (never mmap-locked by HmiMain)
+  for _pri in SDPlugin.manifest SDPlugin.xml; do
+    if [ -e "$_dir/$_pri" ]; then
+      rm -f "$_dir/$_pri" 2>/dev/null || true
+      if [ ! -e "$_dir/$_pri" ]; then
+        CHANGED=1
+        echo "REMOVED: $_dir/$_pri"
+      else
+        echo "WARN: failed to remove $_dir/$_pri"
+      fi
+    fi
+  done
+
+  # Step 3: remove SDPlugin.so and remaining files (handle EBUSY gracefully)
+  _so_busy=0
+  for _item in "$_dir"/* "$_dir"/.*; do
+    _ib="${_item##*/}"
+    case "$_ib" in
+      "."|".."|"*") continue ;;
+    esac
+    [ -e "$_item" ] || [ -L "$_item" ] || continue
+    if [ -d "$_item" ] && [ ! -L "$_item" ]; then
+      rm -rf "$_item" 2>/dev/null || true
+      if [ ! -e "$_item" ]; then
+        CHANGED=1
+        echo "REMOVED_SUBDIR: $_item"
+      else
+        echo "WARN: failed to remove subdir $_item"
+      fi
+      continue
+    fi
+    _rm_err=$(rm -f "$_item" 2>&1) || true
+    if [ ! -e "$_item" ] && [ ! -L "$_item" ]; then
+      CHANGED=1
+      echo "REMOVED: $_item"
+    else
+      if [ "$_ib" = "SDPlugin.so" ]; then
+        _so_busy=1
+        echo "WARN: rm -f $_item busy/failed: $_rm_err"
+        if mv -f "$_item" "$_dir/.SDPlugin.so.del" 2>/dev/null; then
+          CHANGED=1
+          echo "MOVED: $_item -> $_dir/.SDPlugin.so.del"
+        fi
+        echo "WARN: SDPlugin.so busy (manifest removed; reboot clears menu; plug USB once more to remove leftover .so)"
+      else
+        echo "WARN: rm -f $_item failed: $_rm_err"
+      fi
+    fi
+  done
+
+  # Step 4: remove directory shell if possible
+  if rmdir "$_dir" 2>/dev/null; then
+    CHANGED=1
+    echo "REMOVED_DIR: $_dir"
+  elif [ "$_so_busy" -eq 0 ]; then
+    rm -rf "$_dir" 2>/dev/null || true
+    if [ ! -d "$_dir" ]; then
+      CHANGED=1
+      echo "REMOVED_DIR: $_dir"
+    else
+      echo "WARN: leftover dir remains: $_dir"
+      ls -la "$_dir" 2>/dev/null || true
+    fi
+  else
+    echo "INFO: leftover shell kept for busy .so (safe to reboot): $_dir"
+    ls -la "$_dir" 2>/dev/null || true
+  fi
+  return 0
+}
+
+echo "=== BMW CIC Sport Data Force-Clean Uninstaller ==="
 date 2>/dev/null || true
 uname -a 2>/dev/null || true
+echo "USB=$USB"
+echo "--- mount ---"
+mount 2>/dev/null || true
+echo "--- df -k ---"
+df -k 2>/dev/null || df 2>/dev/null || true
+echo "--- diag: /usr/Hmi/data/ro/Plugins ---"
+ls -la /usr/Hmi/data/ro/Plugins 2>/dev/null || echo "(not present)"
+echo "--- diag: /mnt/EFS_RO/Hmi/data/ro/Plugins ---"
+ls -la /mnt/EFS_RO/Hmi/data/ro/Plugins 2>/dev/null || echo "(not present)"
+echo "--- diag: /mnt/hbdebug ---"
+ls -la /mnt/hbdebug 2>/dev/null || echo "(not present)"
 
 if [ -s "$SRC/sdata_helper" ]; then
   if cp "$SRC/sdata_helper" "$HELPER" 2>/dev/null && chmod 755 "$HELPER" 2>/dev/null && "$HELPER" ping >/dev/null 2>&1 && "$HELPER" verify "$HELPER" "$SRC/sdata_helper" >/dev/null 2>&1; then
@@ -741,7 +937,7 @@ fi
 # 1. Backup logs & configs to USB before removing
 if [ -d "$HDD_DIR" ]; then
   [ -d "$EXPORT_DIR" ] || mkdir "$EXPORT_DIR" 2>/dev/null || true
-  for f in probe_hits.txt sdata.log shim.log top_bar.cfg split_bar.cfg poll_bg.cfg top_temp.cfg lang.cfg pid_map.ini hmi_profile.ini; do
+  for f in probe_hits.txt sdata.log shim.log native_try.lock top_bar.cfg split_bar.cfg poll_bg.cfg top_temp.cfg lang.cfg pid_map.ini hmi_profile.ini; do
     if [ -f "$HDD_DIR/$f" ]; then
       cp "$HDD_DIR/$f" "$EXPORT_DIR/$f" 2>/dev/null || true
       echo "EXPORTED: $f"
@@ -749,69 +945,75 @@ if [ -d "$HDD_DIR" ]; then
   done
 fi
 
-# 2. Remove only Plugins/SDP and legacy Plugins/SDATA (never touches Plugins/CPL or Plugins/AAP)
-if [ -d "$EFS_DIR" ] || [ -d "$LEGACY_EFS_DIR" ]; then
-  remount_rw || fail "FAIL_REMOUNT_RW" "cannot remount /mnt/EFS_RO read-write"
-  EFS_RW=1
-  if [ -d "$EFS_DIR" ]; then
-    rm -rf "$EFS_DIR" || fail "FAIL_REMOVE_EFS" "failed to remove $EFS_DIR"
-    CHANGED=1
-    echo "REMOVED: $EFS_DIR"
-  fi
-  if [ -d "$LEGACY_EFS_DIR" ]; then
-    rm -rf "$LEGACY_EFS_DIR" || fail "FAIL_REMOVE_EFS" "failed to remove $LEGACY_EFS_DIR"
-    CHANGED=1
-    echo "REMOVED: $LEGACY_EFS_DIR"
-  fi
-  flush
-  if remount_ro; then
-    EFS_RW=0
-  else
-    echo "WARN: remount_ro returned non-zero (cleanup will retry)"
-  fi
-fi
-
-# 3. Clean alternate region plugin dirs
-for ALT in /mnt/hbuser/*/ro/Plugins; do
-  if [ -d "$ALT/SDP" ]; then
-    if rm -rf "$ALT/SDP"; then
-      CHANGED=1
-      echo "REMOVED: $ALT/SDP"
-    else
-      echo "WARN: failed to remove $ALT/SDP"
-    fi
-  fi
-  if [ -d "$ALT/SDATA" ]; then
-    if rm -rf "$ALT/SDATA"; then
-      CHANGED=1
-      echo "REMOVED: $ALT/SDATA"
-    else
-      echo "WARN: failed to remove $ALT/SDATA"
-    fi
-  fi
+# 2. Scan all known plugin roots and safely remove SportData dirs
+REMOUNT_FAILED=0
+for ROOT_PLUG in \
+  /mnt/EFS_RO/Hmi/data/ro/Plugins \
+  /usr/Hmi/data/ro/Plugins \
+  /mnt/hbuser/*/ro/Plugins \
+  /mnt/hbuser/Hmi/data/ro/Plugins \
+  /mnt/hbdata/Hmi/data/ro/Plugins; do
+  [ -d "$ROOT_PLUG" ] || continue
+  for CAND in "$ROOT_PLUG"/*; do
+    [ -d "$CAND" ] || continue
+    safe_remove_plugin_dir "$CAND" || REMOUNT_FAILED=1
+  done
 done
 
-# 4. Remove only /mnt/hbdebug/sdata (never touches /mnt/hbdebug/cpl)
-if [ -d "$HDD_DIR" ]; then
-  rm -rf "$HDD_DIR" || fail "FAIL_REMOVE_HDD" "failed to remove $HDD_DIR"
-  CHANGED=1
-  echo "REMOVED: $HDD_DIR"
+# 3. Restore EFS_RO to read-only promptly after plugin cleanup
+flush
+if [ "$EFS_RW" -eq 1 ]; then
+  remount_ro || echo "WARN: remount_ro returned non-zero (cleanup will retry)"
 fi
 
-if [ "$EFS_RW" -eq 1 ]; then
-  sleep 1 2>/dev/null || true
-  if remount_ro; then
-    EFS_RW=0
-  else
-    echo "WARN: remount_ro retry failed before reboot gate"
+# 4. Remove /mnt/hbdebug/sdata (never touches /mnt/hbdebug/cpl)
+if [ -d "$HDD_DIR" ]; then
+  chmod 777 "$HDD_DIR" 2>/dev/null || true
+  for _item in "$HDD_DIR"/* "$HDD_DIR"/.*; do
+    _ib="${_item##*/}"
+    case "$_ib" in
+      "."|".."|"*") continue ;;
+    esac
+    [ -e "$_item" ] || continue
+    chmod 666 "$_item" 2>/dev/null || true
+  done
+  rm -rf "$HDD_DIR" || echo "WARN: failed to remove $HDD_DIR"
+  if [ ! -d "$HDD_DIR" ]; then
+    CHANGED=1
+    echo "REMOVED: $HDD_DIR"
   fi
 fi
 
-if [ -d "$PLUG/CPL" ]; then
+# 5. Remove SportData-only cache files in /usr/Hmi/data/rw/hmigen
+HMIGEN_DIR="/usr/Hmi/data/rw/hmigen"
+if [ -d "$HMIGEN_DIR" ]; then
+  for _cf in "$HMIGEN_DIR"/*SDPlugin* "$HMIGEN_DIR"/*SportData*; do
+    [ -e "$_cf" ] || [ -L "$_cf" ] || continue
+    rm -f "$_cf" 2>/dev/null || true
+    if [ ! -e "$_cf" ] && [ ! -L "$_cf" ]; then
+      CHANGED=1
+      echo "REMOVED_CACHE: $_cf"
+    else
+      echo "WARN: failed to remove cache $_cf"
+    fi
+  done
+fi
+
+# 6. Final RO check and protected plugin verification
+if [ "$EFS_RW" -eq 1 ]; then
+  sleep 1 2>/dev/null || true
+  remount_ro || echo "WARN: remount_ro retry failed before reboot gate"
+fi
+
+if [ -d /mnt/EFS_RO/Hmi/data/ro/Plugins/CPL ] || [ -d /usr/Hmi/data/ro/Plugins/CPL ]; then
   echo "VERIFIED: CarPlay Plugins/CPL untouched"
 fi
-if [ -d "$PLUG/AAP" ]; then
+if [ -d /mnt/EFS_RO/Hmi/data/ro/Plugins/AAP ] || [ -d /usr/Hmi/data/ro/Plugins/AAP ]; then
   echo "VERIFIED: Android Auto Plugins/AAP untouched"
+fi
+
+if [ "$REMOUNT_FAILED" -eq 1 ] && [ "$CHANGED" -eq 0 ]; then
+  fail "FAIL_REMOUNT_RW" "cannot remount /mnt/EFS_RO read-write; please send SDATA_UNINSTALL.log"
 fi
 
 echo "OK" > "$USB/DONE"
@@ -834,7 +1036,7 @@ else
 fi
 """
 
-README_INSTALL = """BMW CIC Sport Data v1.1.6
+README_INSTALL = """BMW CIC Sport Data v1.1.7
 ==========================
 
 开启 Sport Data 的右侧分屏后，支持改名的原车「分屏显示内容」菜单会把「旅程电脑」
@@ -988,21 +1190,32 @@ Install steps:
 License: MITNC-NC-1.0 (Non-Commercial, see LICENSE)
 """
 
-README_UNINSTALL = """BMW CIC Sport Data - Clean Uninstaller / 独立一键无损卸载包
-===========================================================
+README_UNINSTALL = """BMW CIC Sport Data - Force-Clean Uninstaller / 超强效一键无损卸载包
+================================================================
 
 [EN]
+Force-clean uninstaller that also removes residual "Core missing: /mnt/hbdebug/sdata" menus:
 1. Copy all files in this folder to the root of a FAT32 USB drive.
 2. Turn ignition ON, let CIC boot, insert into the GLOVEBOX USB port (~15 seconds).
-3. Logs/configs are backed up to SDATA_EXPORT/, DONE is set to OK, and CIC automatically reboots
-   (if already clean, reboot is skipped to prevent loops; place noreboot.off in SDATA_UNINSTALL/ to disable).
-   Never touches CarPlay (Plugins/CPL, /mnt/hbdebug/cpl) or stock BMW files.
+3. Clears read-only 555 permissions, prioritizes removing SDPlugin.manifest and SDPlugin.xml,
+   handles EBUSY on SDPlugin.so held open by HmiMain (manifest removed so the menu disappears
+   after reboot; plug the USB once more after reboot to clear any leftover .so shell), removes
+   /mnt/hbdebug/sdata and SportData-only hmigen cache files, backs up logs/configs to
+   SDATA_EXPORT/, writes DONE (OK), and automatically reboots CIC (skips reboot when already
+   clean to prevent loops; place noreboot.off in SDATA_UNINSTALL/ to disable).
+4. Never touches CarPlay (CPL), Android Auto (AAP), A4AApp, PIM, TerminalUIApp, or stock files.
 
 [中文]
-1. 将本目录下所有文件拷贝到 FAT32 格式 U 盘根目录。
+超强效一键无损卸载包（专治旧版卸载或误删硬盘后出现的「Core missing: /mnt/hbdebug/sdata」残留菜单）：
+1. 将本目录下所有文件解压拷贝到 FAT32 格式 U 盘根目录。
 2. 车辆通电启动 CIC 后插入手套箱 USB 口，等待约 15 秒。
-3. 原日志与配置自动备份至 SDATA_EXPORT/、写入 DONE (OK) 后 CIC 会自动重启（已卸载干净时自动跳过重启防循环；
-   可在 SDATA_UNINSTALL/ 放置空文件 noreboot.off 关闭自动重启），绝不触碰 CarPlay 或任何原厂文件。
+3. 自动解除 555 只读权限位，优先删除 SDPlugin.manifest 与 SDPlugin.xml（重启后残留菜单立即消失）；
+   若运行中的 HmiMain 正在占用 SDPlugin.so（报 EBUSY），绝不中断，会先删 manifest 并尝试重命名残留 .so，
+   自动重启后再插一次同一个 U 盘即可把残留空壳彻底清净；同时清理 /mnt/hbdebug/sdata 与 hmigen 缓存。
+4. 原日志与配置自动备份至 SDATA_EXPORT/、写入 DONE (OK) 后 CIC 会自动重启（已卸载干净时自动跳过重启防循环；
+   可在 SDATA_UNINSTALL/ 放置空文件 noreboot.off 关闭自动重启），绝不触碰 CarPlay (CPL)、Android Auto (AAP)、
+   A4AApp、PIM、TerminalUIApp 或任何原厂文件。
+5. 若重启后仍有异常，请将 U 盘根目录生成的 SDATA_UNINSTALL.log 发回排查（含完整 mount/df/Plugins 诊断）。
 
 License: MITNC-NC-1.0 (Non-Commercial, see LICENSE)
 """

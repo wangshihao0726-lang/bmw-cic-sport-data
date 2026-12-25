@@ -147,15 +147,18 @@ Right now, **B0909 (`CIC.C0D`)**, **B1009 (`K10234C`)**, and **late `CIC.C1A` (`
 
 ---
 
-## 6. Clean Uninstall (15 Seconds)
+## 6. Clean Uninstall (15 Seconds — Force-Clean)
 
-1. Download **`BMW-CIC-SportData-Uninstall.zip`** from Releases.
+Use the updated **force-clean** uninstaller whenever you want to remove Sport Data or clear a residual **`Core missing: /mnt/hbdebug/sdata`** menu left by an older uninstaller:
+
+1. Download the latest **`BMW-CIC-SportData-Uninstall.zip`** from Releases.
 2. Unzip it to the **root** of a FAT32 USB drive (you should see `copie_scr.sh` and `SDATA_UNINSTALL/`).
 3. With CIC booted, plug into the **glovebox USB port** and wait **15–20 seconds** — CIC will **automatically go black and reboot** (no need to hold the volume knob for 25 seconds). Unplug the USB drive anytime once the BMW logo comes back!
+   - Clears `555` read-only permissions, prioritizes deleting `SDPlugin.manifest` / `SDPlugin.xml` (so any residual menu disappears on reboot), and cleans SportData-only `hmigen` cache files. If `SDPlugin.so` is busy (`EBUSY`) while `HmiMain` is running, **plug the same USB drive once more after reboot** to clear the leftover `.so` shell.
    - Logs and configs are automatically backed up to `SDATA_EXPORT/`, and reboot is skipped if already clean (no reboot loop).
    - *Optional manual reboot*: Place an empty file named `noreboot.off` inside `SDATA_UNINSTALL/` to disable auto-reboot.
 
-CarPlay and all stock BMW files stay completely untouched.
+CarPlay (`CPL`), Android Auto (`AAP`), and all stock BMW files stay completely untouched.
 
 ---
 
