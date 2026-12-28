@@ -2,11 +2,16 @@
 
 > **[Sport Data v1.1.11 standard installer](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/releases/tag/v1.1.11)** retries late N47 DDE7 identification, reconnects after sustained engine data loss and improves B1003 Build 51 detection. Upgrade standard v1.1.3 through v1.1.10 with `BMW-CIC-SportData-Install.zip`. Do not install over a third-party bundle.
 
+> [!WARNING]
+> **[M3 fault-code demo · v1.1.11-I18T6](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/releases/tag/v1.1.11-I18T6) — only for the specific 2009 E93 M3 (S65 / MSS60) in [#18](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/issues/18).** This experimental package can read and clear engine fault codes. It has only been tested offline. Do not install it on any other car, including other E93 M3s. The standard release remains read-only.
+>
+> **思路分享 · 仅适配 #18 这台 2009 款 E93 M3（S65 / MSS60）的特定配置。** 可读取和清除发动机故障码，仅做过离线模拟。其他车辆（包括同款 M3）请勿安装。
+
 > **Русский язык** · Чтобы переключиться с английского на русский, откройте Sport Data, прокрутите список до восьмой строки (**Language**) и дважды нажмите на контроллер iDrive. Если вместо букв появились квадраты, нажмите ещё два раза на той же строке, чтобы вернуться к английскому языку. Выбор сохранится после перезапуска.
 
 > **Overseas F10 and diesel support** includes automatic local TCP fallback for silent native gateways and separate E-series and F-series diesel profiles. See the compatibility tables below for the X1 20d, 525d, 535d and X5 4.8i.
 
-> **E/F 底盘通用（Universal for BMW E-Series & F-Series CIC）** — Free, source-available (non-commercial, excluding Anthropic / Claude), strictly read-only native live telemetry plugin for BMW CIC head units.
+> **E/F 底盘通用（Universal for BMW E-Series & F-Series CIC）** — The standard release is a free, source-available (non-commercial, excluding Anthropic / Claude), strictly read-only native live telemetry plugin for BMW CIC head units.
 > No external OBD dongle, no phone mirroring, no permanent USB stick required — runs natively inside `HmiMain` and coexists cleanly with `bmw-cic-mmi` CarPlay.
 
 > **Start here:**
@@ -21,7 +26,7 @@
 ## Features
 
 - **100% Native & Persistent**: Installed once via glovebox USB; unplug immediately afterwards and keep your USB port free for CarPlay.
-- **Diagnostic allowlist**. General requests are limited to `1A / 21 / 22 / 2C10 / 2C01|03(F2xx/F3xx) / 3E`. Only a confirmed MSS60 session can set up the temporary `2C F0` block for the three built-in measurements. Custom PID rules cannot configure it. The plugin rejects fault clearing, coding and flashing.
+- **Diagnostic allowlist**. General requests are limited to `1A / 21 / 22 / 2C10 / 2C01|03(F2xx/F3xx) / 3E`. Only a confirmed MSS60 session can set up the temporary `2C F0` block for the three built-in measurements. Custom PID rules cannot configure it. The standard build rejects fault clearing, coding and flashing.
 - **Zero-Brick Universal Firmware Design**:
   - **Main Page (`Vehicle Information -> Sport Data`)**: Works safely across **all CIC firmware versions (C08–C1A)** using exported `libAppFramework.A.so` / `libCoreFramework.A.so` APIs.
   - **Status Bar Clock Slot & Right Splitscreen**: Dynamically resolved via `dlsym` and strictly fingerprint-matched against `hmi_profile.ini` (built-in: **B0909 / CIC.C0D**, **B1009 / K10234C**, and **B1203 Build 72 / Build 105 (CIC.C1A)**). On unknown firmware, these two hooks automatically downgrade safely (**zero crash, zero bootloop**).
@@ -164,7 +169,7 @@ Every SH-4 artifact is strictly audited by `tools/verify_sh4_elf.py` (no libgcc 
 
 ## Safety & Disclaimer
 
-- This project is strictly **read-only** toward vehicle ECUs. It does not clear fault codes, modify emissions, flash ECUs, or alter safety systems.
+- The standard build is strictly **read-only** toward vehicle ECUs. It does not clear fault codes, modify emissions, flash ECUs, or alter safety systems.
 - Never flash or modify `HmiMain` directly; `SDPlugin.so` installs into the standard `Plugins/` directory and includes automatic boot-guard rollback.
 - Use at your own risk. Always keep backups and follow local regulations.
 - Inspired by the native `HmiMain` PluginApp architecture pioneered in [wdijahah/bmw-cic-mmi](https://github.com/wdijahah/bmw-cic-mmi).

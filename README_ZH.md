@@ -2,7 +2,11 @@
 
 > **[Sport Data v1.1.11 标准版](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/releases/tag/v1.1.11)** 改进 N47 DDE7 启动识别和发动机读数中断后的恢复，修正 B1003 Build 51 版本识别。标准版 v1.1.3 至 v1.1.10 可用 `BMW-CIC-SportData-Install.zip` 覆盖升级。第三方整合版请勿覆盖。
 
-> **E/F 底盘通用 · 免费、源代码公开（非商业用途，Anthropic / Claude 除外），严格只读的全系宝马 CIC 原生实时性能数据插件（兼容 E 系与 F 系全系 CIC）。**  
+> [!WARNING]
+> **[发动机读码与清码思路分享 · v1.1.11-I18T6](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/releases/tag/v1.1.11-I18T6) 仅适配 [#18](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/issues/18) 这台 2009 款 E93 M3（S65 / MSS60）的特定配置。**
+> 这个专用实验包可逐条读取故障码，也能一次清除发动机电脑的全部普通故障码。整合版仅做过离线模拟，尚未实车验证。**其他车辆（包括同款 M3）请勿安装。** 上方标准版仍保持只读。
+
+> **标准版 E/F 底盘通用 · 免费、源代码公开（非商业用途，Anthropic / Claude 除外），严格只读的全系宝马 CIC 原生实时性能数据插件（兼容 E 系与 F 系全系 CIC）。**<br>
 > 无需外接 OBD 盒子、无需手机投屏、无需常驻 U 盘——直接原生运行于 `HmiMain` 内部，与 `bmw-cic-mmi` CarPlay 零冲突共存。
 
 > **快速分流导航（点对应入口直接看）：**
@@ -17,7 +21,7 @@
 ## 核心特性
 
 - **100% 原生持久化**：手套箱 U 盘一键安装，**装完即可拔盘**，把原车 USB 口空出来接 CarPlay。
-- **诊断白名单**对通用请求仅放行 `1A / 21 / 22 / 2C10 / 2C01|03(F2xx/F3xx) / 3E`。另有三项内置读数，只有在当前连接确认匹配 MSS60 后，才能配置临时测量块 `2C F0`。自定义规则不能配置该测量块。插件禁止清码、编码和刷写。
+- **诊断白名单**对通用请求仅放行 `1A / 21 / 22 / 2C10 / 2C01|03(F2xx/F3xx) / 3E`。另有三项内置读数，只有在当前连接确认匹配 MSS60 后，才能配置临时测量块 `2C F0`。自定义规则不能配置该测量块。标准版禁止清码、编码和刷写。
 - **全系 CIC 零变砖动态架构**：
   - **主页面（车辆信息 → Sport Data）**：调用 `libAppFramework.A.so` / `libCoreFramework.A.so` 导出接口，天然跨 **`C08 ~ C1A` 所有 CIC 固件版本**安全通用。
   - **顶部时间旁框 + 右侧分屏**：运行时 `dlsym` 动态解析 + 符号指纹严格匹配 `hmi_profile.ini`（内置实车验证 **B0909 / CIC.C0D**、**B1009 / K10234C** 与 **B1203 Build 72 / Build 105（CIC.C1A）**）。遇到未知固件自动静默安全降级，**绝不崩溃或循环重启**。
@@ -141,7 +145,7 @@ QNX_ROOT=/path/to/qnx-sh4-toolchain python3 tools/build.py --all
 
 ## 安全声明与致谢
 
-- 本项目对车辆 ECU **严格只读**，不具备清故障码、屏蔽排放、刷写或控制执行器功能。
+- 标准版对车辆 ECU **严格只读**，不具备清故障码、屏蔽排放、刷写或控制执行器功能。
 - 插件安装在标准 `Plugins/` 目录，绝不修改原厂 `HmiMain`，并自带 65 秒跨整分钟熔断保护与独立无损卸载盘。
 - 许可证：**MIT + NO CLAUDE + NON-COMMERCIAL License (MITNC-NC-1.0)**（`LicenseRef-MITNC-NC-1.0`，基于 [the-shop/mitnc](https://github.com/the-shop/mitnc) 扩展禁止商用条款，详见 [LICENSE](LICENSE)）：
   1. **个人车友完全免费**：允许自由用于个人车辆、非营利学习研究及完全免费的社区非营利分享与贡献；
