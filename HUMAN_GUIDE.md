@@ -52,7 +52,7 @@ Grab a regular USB stick (**8 GB – 32 GB** works best; back up anything import
 ### Step 1: Download and **unzip directly onto the USB root**
 
 Open **Releases** on the right side of this GitHub page and download **`BMW-CIC-SportData-Install.zip`**.  
-You can upgrade directly to v1.1.10 from standard v1.1.3 through v1.1.9 (including v1.1.5 Hotfix 1), RightFocus Test3 or v1.1.8-I14T1. Copy `copie_scr.sh` and the entire `SDATA/` folder from the same ZIP to the root of the USB drive.
+You can upgrade directly to v1.1.11 from standard v1.1.3 through v1.1.10 (including v1.1.5 Hotfix 1), RightFocus Test3 or v1.1.8-I14T1. Copy `copie_scr.sh` and the entire `SDATA/` folder from the same ZIP to the root of the USB drive.
 
 ```text
 ✅ RIGHT (you see copie_scr.sh and SDATA as soon as you open the USB):
@@ -88,7 +88,8 @@ Keep power stable. Some early systems take longer to identify the firmware. The 
 - In `SD116.TXT` at the root of the drive, find the last `SD116 START`. `INSTALLED_REBOOTING` means an update was written. `UP_TO_DATE_NO_REBOOT` means the files matched on that pass. Both can appear after a second scan.
 - If there is no new record, check the USB root, format, write access and glovebox port. `FAIL_LAYOUT` means the matching `SDATA/install.sh` is missing. `FAIL_HELPER` means verification could not start. Extract the same complete ZIP to a clean drive and try again.
 - Check the USB drive on a computer. `OK` in `DONE` confirms the file checks passed. Confirm the menu entry on the CIC.
-- Look for `HMI build=` in `SDATA_INSTALL.log`. Expect `connector id=17` on `B0909-500-0920E Build 84`, `124` on `B1003-500-0947B Build 51` and `0` otherwise. If you see `FAIL_ID17_IN_USE`, `FAIL_ID124_IN_USE` or `FAIL_B1003_BUILD`, keep the log and check the firmware and existing plugins before retrying.
+- Look for `HMI build=` in `SDATA_INSTALL.log`. Expect `connector id=17` on `B0909-500-0920E Build 84`, `124` on `B1003-500-0947B Build 51` and `0` otherwise. If you see `FAIL_B0909_BUILD`, `FAIL_ID17_IN_USE`, `FAIL_ID124_IN_USE` or `FAIL_B1003_BUILD`, keep the log and check the firmware and existing plugins before retrying.
+- H09232A needs a readable head unit build. An existing ID 17 is protected if the build is unknown. I10244A needs a live Build 51 banner and matching hbdata. Do not install over a third-party bundle.
 - *Optional manual reboot*: Place an empty file named `noreboot.off` inside `SDATA/` to skip auto-reboot.
 
 ### Step 5: Enjoy!

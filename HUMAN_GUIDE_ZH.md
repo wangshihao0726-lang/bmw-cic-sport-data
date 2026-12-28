@@ -62,7 +62,7 @@
 ### 第 1 步：下载安装包，**解压到 U 盘最外层**
 
 去本页面右侧（或上方）的 **Releases**，下载 **`BMW-CIC-SportData-Install.zip`**。  
-标准版 v1.1.3 至 v1.1.9（含 v1.1.5 Hotfix 1）、RightFocus Test3 和 v1.1.8-I14T1 均可直接覆盖安装 v1.1.10。请从同一个 ZIP 解压 `copie_scr.sh` 和整个 `SDATA/` 文件夹，放在 U 盘根目录。
+标准版 v1.1.3 至 v1.1.10（含 v1.1.5 Hotfix 1）、RightFocus Test3 和 v1.1.8-I14T1 均可直接覆盖安装 v1.1.11。请从同一个 ZIP 解压 `copie_scr.sh` 和整个 `SDATA/` 文件夹，放在 U 盘根目录。
 
 **一定要长成下面左边这样，千万别放成右边那样！**
 
@@ -104,7 +104,8 @@
 - 在 U 盘根目录打开 `SD116.TXT`。从最后一段 `SD116 START` 看起。`INSTALLED_REBOOTING` 表示已写入更新，`UP_TO_DATE_NO_REBOOT` 表示本次检查文件相同。若重启后又扫描一次，两条记录可能先后出现。
 - 没有新记录时，先检查 U 盘根目录、格式、写入权限和手套箱 USB 口。`FAIL_LAYOUT` 表示缺少同一版本的 `SDATA/install.sh`。`FAIL_HELPER` 表示校验工具未通过自检，安装已停止。用同一个完整 ZIP 准备空白盘后再试。
 - 把 U 盘插回电脑。`DONE` 为 `OK` 表示文件安装检查通过，还需在车机确认菜单入口。
-- 在 `SDATA_INSTALL.log` 的 `HMI build=` 一行核对版本。`B0909-500-0920E Build 84` 用 `17`，`B1003-500-0947B Build 51` 用 `124`，其余用 `0`。若出现 `FAIL_ID17_IN_USE`、`FAIL_ID124_IN_USE` 或 `FAIL_B1003_BUILD`，保留日志并核对车机版本与已有插件。
+- 在 `SDATA_INSTALL.log` 的 `HMI build=` 一行核对版本。`B0909-500-0920E Build 84` 用 `17`，`B1003-500-0947B Build 51` 用 `124`，其余通常用 `0`。若出现 `FAIL_B0909_BUILD`、 `FAIL_ID17_IN_USE`、`FAIL_ID124_IN_USE` 或 `FAIL_B1003_BUILD`，保留日志并核对车机版本与已有插件。
+- H09232A 需要读到主机版本标识。已安装 ID 17 且无法确认版本时会停止。I10244A 需要实机 Build 51 和匹配的 hbdata。第三方整合包请勿用标准版覆盖。
 - *如需关闭自动重启（可选）*：在 `SDATA/` 文件夹里放一个空文件 `noreboot.off`。
 
 ### 第 5 步：打开看效果！

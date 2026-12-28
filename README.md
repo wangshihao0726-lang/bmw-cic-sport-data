@@ -1,6 +1,6 @@
 # BMW CIC Sport Data — Universal for E & F-Series（E/F 底盘通用）
 
-> **[Sport Data v1.1.10 standard installer](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/releases/tag/v1.1.10)** shortens the four rows of Russian text that were cut off on the 8.8-inch CIC screen in [#11](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/issues/11#issuecomment-8064095295). Use `BMW-CIC-SportData-Install.zip` to upgrade directly from v1.1.8 or v1.1.9. Your language setting is preserved.
+> **[Sport Data v1.1.11 standard installer](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/releases/tag/v1.1.11)** retries late N47 DDE7 identification, reconnects after sustained engine data loss and improves B1003 Build 51 detection. Upgrade standard v1.1.3 through v1.1.10 with `BMW-CIC-SportData-Install.zip`. Do not install over a third-party bundle.
 
 > **Русский язык** · Чтобы переключиться с английского на русский, откройте Sport Data, прокрутите список до восьмой строки (**Language**) и дважды нажмите на контроллер iDrive. Если вместо букв появились квадраты, нажмите ещё два раза на той же строке, чтобы вернуться к английскому языку. Выбор сохранится после перезапуска.
 
@@ -31,7 +31,7 @@
 - **Right splitscreen** uses the factory trip pane on supported builds. Turn on **Splitscreen** in Sport Data. If another view is open, push the controller right, select **Splitscreen content → Sport Data** and push left to return. If the menu still says **Trip computer**, select that entry. iDrive controls focus. Turning the setting off restores the **Trip computer** menu label and trip readings.
 - **Background polling** defaults to **On** for the status bar and split pane. Between batches the diagnostic connection closes briefly. With both displays off, leaving Sport Data stops polling in either mode.
 - **Language** on row 8 of the main page cycles through **简体中文 → English → 繁體中文 → Русский → 简体中文**. Russian requires Cyrillic characters in the CIC font. The E70 owner in #11 confirmed Cyrillic text and live readings in v1.1.8. The revised layout still needs an in-car check.
-- **Automatic MOST connector selection** uses ID `17` on `B0909-500-0920E Build 84`, `124` on `B1003-500-0947B Build 51` and `0` otherwise. Keep all three manifests on the USB. The installer installs one and stops if it detects a conflict or cannot confirm an existing ID 124. See `SDATA_INSTALL.log` for details.
+- **Automatic MOST connector selection** uses ID `17` on `B0909-500-0920E Build 84`, `124` on `B1003-500-0947B Build 51` and normally `0` elsewhere. Keep all three manifests on the USB. The installer installs one and stops if it detects a conflict or cannot identify the build for an existing ID 17 or 124. See `SDATA_INSTALL.log` for details.
 - **CarPlay and Android Auto** keep their own `CPL` and `AAP` files. Sport Data keeps the status bar and splitscreen visible during CarPlay background audio, records `/dev/shmem/cpl.route` in diagnostics and honors `nobar.off` and `nosplit.off`.
 
 ---
@@ -63,7 +63,7 @@ HmiMain (SH-4 QNX 6.3.2)
 | Firmware | Main Page + Live Bus | Status Bar + Splitscreen | Status |
 |---|---|---|---|
 | **CIC.C0D (`B0909-500-0920E Build 84`)** | Yes | Yes (built-in profile) | **Real-car verified (E92 330i N52 — full features)** |
-| **B1003-500-0947B Build 51** | ID 124 | Main page only | E60 530Li in #10. Existing profiles and the startup guard are preserved. |
+| **B1003-500-0947B Build 51** | ID 124 | Main page only | Accepts padded I09466A files (#10). I10244A (#17) requires a live Build 51 banner and the exact I09471A hbdata version. Existing profiles and the startup guard are preserved. |
 | **B1107 Build 11** | Yes | No built-in profile | Use the main page with #9 and #11. |
 | **CIC.C10 / K10234C (`B1009-500-1023AJ Build 100`, F02 etc.)** | Yes | Yes (built-in B1009 profile) | **F02 N52 main page / right splitscreen / speed / fuel / voltage real-car verified; engine coolant/oil/RPM `v1.1.0` includes GMTP `b[11]=0x01` & F-series UDS fix (Mock-verified, pending real-car re-test)** |
 | **CIC.C1A (`B1203-490-1143A Build 72` / `M11432B`)** | Yes | Yes (built-in B1203 profile, `sub1`/`sub4` MI hooks included) | **Real-car verified: E89 Z4 28i N20 (all 5 telemetry items + right splitscreen working perfectly); E82 1M N54 (main + split verified); E84 X1 N20 / E9x LCI `M11432B` (main verified); `v1.0.4` `sub4` bar fix included** |

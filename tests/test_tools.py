@@ -399,6 +399,42 @@ class TestLiveKshInstallerAndDumper(unittest.TestCase):
                 self.assertEqual(ET.parse(mf).findtext(".//pluginAppConnector/id"), str(expected),
                                  r.stdout)
 
+    def test_build84_unconfirmed_id17_does_not_fall_back_to_zero(self):
+        for l6, existing, live in ((True, True, False), (False, True, False),
+                                   (True, False, False), (True, True, True)):
+            with self.subTest(l6=l6, existing=existing, live=live), tempfile.TemporaryDirectory() as td:
+                sb = Path(td)
+                mounts = _create_sandbox_base(sb, '/dev/fs0p3 32768 26830 5938 82% /mnt/EFS_RO')
+                if l6:
+                    (sb / 'etc').mkdir()
+                    (sb / 'etc/L6Version.txt').write_bytes(b' H09232A\r\n')
+                if live:
+                    (sb / 'usr/Hmi/bin').mkdir(parents=True)
+                    (sb / 'usr/Hmi/bin/HmiMain').write_bytes(b'CIC_L6_Release B0909-500-0920E Build 84\0')
+                mf = sb / 'mnt/EFS_RO/Hmi/data/ro/Plugins/SDP/SDPlugin.manifest'
+                core = sb / 'mnt/hbdebug/sdata/libsportdata_core.so'
+                orig = (sb / 'usb/SDATA/SDPlugin_0920E.manifest').read_bytes()
+                if existing:
+                    mf.parent.mkdir()
+                    mf.write_bytes(orig)
+                    core.parent.mkdir()
+                    core.write_bytes(b'old core')
+                r = self._run_sandboxed(_sandbox_install_script(inst_mod.INSTALL_SH, sb), sb)
+                if live:
+                    self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                    self.assertIn('connector id=17', r.stdout)
+                    self.assertEqual(mf.read_bytes(), orig)
+                    continue
+                self.assertNotEqual(r.returncode, 0, r.stdout)
+                self.assertEqual((sb / 'usb/DONE').read_text().strip(), 'FAIL_B0909_BUILD')
+                self.assertFalse(mounts.exists())
+                self.assertFalse((sb / 'tmp/sdata_need_reboot').exists())
+                self.assertEqual(mf.exists(), existing)
+                self.assertEqual(core.exists(), existing)
+                if existing:
+                    self.assertEqual(mf.read_bytes(), orig)
+                    self.assertEqual(core.read_bytes(), b'old core')
+
     def test_b1003_match_and_reinstall(self):
         banner = b"CIC_L6_Release B1003-500-0947B Build 51 - Rev:34870(+LC)\0"
         for source in ("direct", "flash", "pair", "fresh", "partial", "other", "near"):
@@ -452,6 +488,56 @@ class TestLiveKshInstallerAndDumper(unittest.TestCase):
                     for name, data in saved.items():
                         self.assertEqual((hdd / name).read_bytes(), data)
                         self.assertEqual((sb / "usb/SDATA_EXPORT" / name).read_bytes(), data)
+
+    def test_b1003_exact_version_ids(self):
+        banner = b"CIC_L6_Release B1003-500-0947B Build 51 - Rev:34870(+LC)\0"
+        hb = b"LxH_A_I09471A_CL34325_asn|4.6.11"
+        integrated = b"LxH_A_E08354A_CL4312|1.11.9"
+        for l6, data, build, allowed in (
+                (b" I09466A\r\n", hb + b"\r\n", banner, True),
+                (b"\t I10244A \t\r\n", b" " + hb + b"\t\r\n", banner, True),
+                (b"I10244A", hb, None, False),
+                (b"I10244A", hb, banner.replace(b"51 ", b"510 "), False),
+                (b"I10244A", None, banner, False),
+                (b"I10244A", hb + b"0", banner, False),
+                (b"I10244A", hb + b"\nextra", banner, False),
+                (b"I10244A\nextra", hb, banner, False),
+                (b"I10244A\0", hb, banner, False),
+                (b"I10244A" + b" " * 110, hb, banner, False),
+                (b" I09466A\r\n", integrated, banner, False),
+                (b" I09466A\r\n", integrated, None, False)):
+            with self.subTest(l6=l6, hb=data, build=build), tempfile.TemporaryDirectory() as td:
+                sb = Path(td)
+                mounts = _create_sandbox_base(sb, "/dev/fs0p3 46848 44783 2064 96% /mnt/EFS_RO")
+                for path, raw in (("etc/L6Version.txt", l6), ("mnt/hbdata/.version", data), ("dev/fs0", build)):
+                    if raw is not None:
+                        (sb / path).parent.mkdir(parents=True, exist_ok=True)
+                        (sb / path).write_bytes(raw)
+                plug = sb / "mnt/EFS_RO/Hmi/data/ro/Plugins"
+                hdd = sb / "mnt/hbdebug/sdata"
+                hdd.mkdir()
+                hmi = plug / "SDP/SDPlugin.manifest"
+                hmi.parent.mkdir()
+                # An installed ID 0 must not hide an unsafe fallback during this test.
+                original = (sb / "usb/SDATA/SDPlugin.manifest").read_bytes()
+                hmi.write_bytes(original)
+                core = hdd / "libsportdata_core.so"
+                core.write_bytes(b"existing core")
+                (hdd / "native_try.lock").write_bytes(b"2\n")
+                script = _sandbox_install_script(inst_mod.INSTALL_SH, sb)
+                r = self._run_sandboxed(script, sb)
+                self.assertEqual((hdd / "native_try.lock").read_bytes(), b"2\n")
+                if allowed:
+                    self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                    self.assertEqual(ET.parse(hmi).findtext(".//pluginAppConnector/id"), "124")
+                    self.assertIn("UP_TO_DATE_NO_REBOOT", self._run_sandboxed(script, sb).stdout)
+                else:
+                    self.assertNotEqual(r.returncode, 0, r.stdout)
+                    self.assertEqual((sb / "usb/DONE").read_text().strip(), "FAIL_B1003_BUILD")
+                    self.assertFalse(mounts.exists())
+                    self.assertFalse((sb / "tmp/sdata_need_reboot").exists())
+                    self.assertEqual(hmi.read_bytes(), original)
+                    self.assertEqual(core.read_bytes(), b"existing core")
 
     def test_b1003_protect_existing_install_on_mismatch_or_failed_copy(self):
         for cause, error in (("unknown", "FAIL_B1003_BUILD"), ("mixed", "FAIL_B1003_BUILD"),
@@ -1097,7 +1183,7 @@ exec "{real_helper}" "$@"
             self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
             inst_log1 = (sb / "usb" / "SDATA_INSTALL.log").read_text(encoding="utf-8")
             self.assertTrue(inst_log1.startswith("SD116\n"))
-            self.assertIn("v1.1.10 USB Installer SD116", inst_log1)
+            self.assertIn("v1.1.11 USB Installer SD116", inst_log1)
             self.assertIn("INSTALLED_REBOOTING", inst_log1)
             trace = sb / "usb/SD116.TXT"
             self.assertIn("SD116 START", trace.read_text())
@@ -1335,7 +1421,7 @@ class TestPackagingAndCompliance(unittest.TestCase):
                         self.assertEqual(zf.read("SDATA/install.sh"), inst_mod.INSTALL_SH.encode())
                         self.assertEqual(encdec_sh.transform(zf.read("copie_scr.sh")), inst_mod.INSTALL_COPIE.encode())
                         for item in ("SDATA/README.txt", "SDATA/install.sh"):
-                            self.assertIn(b"v1.1.10", zf.read(item))
+                            self.assertIn(b"v1.1.11", zf.read(item))
                         guide = zf.read("SDATA/README.txt").decode()
                         self.assertIn("S65 / MSS60", guide)
                         self.assertIn("v1.1.8-I14T1", guide)

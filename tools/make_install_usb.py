@@ -282,7 +282,7 @@ progress() {
   echo "$1" >> "$USB/SD116.TXT"
 }
 
-progress "=== BMW CIC Sport Data v1.1.10 USB Installer SD116 ==="
+progress "=== BMW CIC Sport Data v1.1.11 USB Installer SD116 ==="
 date 2>/dev/null || true
 uname -a 2>/dev/null || true
 echo "USB=$USB"
@@ -359,21 +359,33 @@ for cand in /usr/Hmi/bin/HmiMain /mnt/EFS_RO/Hmi/bin/HmiMain /mnt/EFS_RO/usr/Hmi
   fi
 done
 
-# Early IFS2 units can hide HmiMain. Only use the known pair of live
-# version files if neither the binary nor flash yielded a release banner.
+# QNX ksh varies in its treatment of CRLF. Distinguish a missing optional
+# file from an invalid token so a malformed ID cannot pass as absent.
 read_version() {
-  value=""
-  [ -r "$1" ] || return 1
-  read -r value < "$1" || true
-  echo "${value%[[:cntrl:]]}"
+  [ -e "$1" ] || return 0
+  "$HELPER" version-id "$1" || echo INVALID
 }
 l6=$(read_version /etc/L6Version.txt)
 hb=$(read_version /mnt/hbdata/.version)
+B1003_HB="LxH_A_I09471A_CL34325_asn|4.6.11"
+# The #17 L6 version is accepted only alongside a live Build 51 banner.
+# In particular it cannot use the two-file fallback or be silently given ID 0.
+if [ "$l6" = I10244A ] && { [ "$HMI_BUILD" != "$B1003" ] || [ "$hb" != "$B1003_HB" ]; }; then
+  fail FAIL_B1003_BUILD "I10244A requires a live Build 51 banner and matching hbdata"
+fi
 if [ -z "$HMI_BUILD" ]; then
+  # H09232A alone does not confirm the Build 84 connector on #13.
+  if [ "$l6" = H09232A ]; then
+    fail FAIL_B0909_BUILD "H09232A requires a live HMI banner"
+  fi
+  # Do not overwrite a third-party package (#20) if its HMI is hidden.
+  if [ "$l6" = I09466A ] && [ "$hb" = "LxH_A_E08354A_CL4312|1.11.9" ]; then
+    fail FAIL_B1003_BUILD "unconfirmed Build 51 on nonstandard hbdata"
+  fi
   if [ "$l6" = "H09451A" ] && [ "$hb" = "LxH_A_H09252A_CL13681_asn|3.11.3" ]; then
     HMI_BUILD="B0909-500-0920E-Build84"
     HMI_SOURCE="L6Version+hbdata"
-  elif [ "$l6" = "I09466A" ] && [ "$hb" = "LxH_A_I09471A_CL34325_asn|4.6.11" ]; then
+  elif [ "$l6" = "I09466A" ] && [ "$hb" = "$B1003_HB" ]; then
     HMI_BUILD="$B1003"
     HMI_SOURCE="L6Version+hbdata"
   else
@@ -386,10 +398,11 @@ case "$HMI_BUILD" in
     MANIFEST_SRC="$SRC/SDPlugin_0920E.manifest"
     ;;
   "$B1003")
-    if [ -n "$l6" ] && [ "$l6" != "I09466A" ]; then
+    progress "Build 51 L6=[$l6] hbdata=[$hb]"
+    if [ -n "$l6" ] && [ "$l6" != "I09466A" ] && [ "$l6" != "I10244A" ]; then
       fail FAIL_B1003_BUILD "unexpected L6Version"
     fi
-    if [ -n "$hb" ] && [ "$hb" != "LxH_A_I09471A_CL34325_asn|4.6.11" ]; then
+    if [ -n "$hb" ] && [ "$hb" != "$B1003_HB" ]; then
       fail FAIL_B1003_BUILD "unexpected hbdata version"
     fi
     CONNECTOR_ID=124
@@ -432,7 +445,7 @@ fi
 for mf in "$PLUG"/*/*.manifest /mnt/hbuser/*/ro/Plugins/*/*.manifest; do
   [ -f "$mf" ] || continue
   case "$mf" in
-    "$EFS_DIR/SDPlugin.manifest") ;; # protect an installed ID 124 if identification failed
+    "$EFS_DIR/SDPlugin.manifest") ;; # protect an installed ID 17 or 124 if identification failed
     *"/SDP/"*|*"/SDATA/"*) continue ;;
   esac
   # Inspect every connector, including compact and multiline XML.
@@ -456,6 +469,9 @@ for mf in "$PLUG"/*/*.manifest /mnt/hbuser/*/ro/Plugins/*/*.manifest; do
       MID="${MID#0}"
     done
     if [ "$mf" = "$EFS_DIR/SDPlugin.manifest" ]; then
+      if [ "$MID" = 17 ] && [ "$HMI_BUILD" = unknown ]; then
+        fail FAIL_B0909_BUILD "cannot confirm firmware for installed ID 17"
+      fi
       if [ "$MID" = 124 ] && [ "$CONNECTOR_ID" != 124 ]; then
         fail FAIL_B1003_BUILD "cannot confirm Build 51 for installed ID 124"
       fi
@@ -1036,8 +1052,29 @@ else
 fi
 """
 
-README_INSTALL = """BMW CIC Sport Data v1.1.10
+README_INSTALL = """BMW CIC Sport Data v1.1.11
+Standard package only. Keep third-party bundles on their original installation path.
+For #13 this version retries DDE7 identification and reconnects after a sustained dropout.
+On standard installations it also retries the session when a previously working Siemens 224000 block
+fails for three rounds while the cluster remains responsive. No PID changes are needed.
+Only one recovery attempt is allowed per 30 seconds. These fixes were simulated offline.
+
+仅供标准安装。第三方整合版请勿覆盖。DDE7 启动识别迟到时重新识别。仪表仍有应答时，
+此前正常的 DDE7 读数或 Siemens 224000 三项读数连续丢失会触发受限重连。无需改 PID。
+每 30 秒最多尝试一次这类恢复。已做离线模拟，仍需实车验证。
 ==========================
+
+[B1003-500-0947B Build 51 · #10 / #17]
+修正版本文件首尾空白和 CRLF 换行导致的识别失败。I09466A 沿用已有匹配规则。
+I10244A 还需同时确认实机 Build 51 和 hbdata LxH_A_I09471A_CL34325_asn|4.6.11。
+本机型沿用 ID 124，仅支持主页。遇到 FAIL_B1003_BUILD 请保留日志，不要强改版本或 ID。
+第三方整合包请先向其维护者确认兼容性，不要直接覆盖。
+
+The installer now handles padding and CRLF in version files. Existing I09466A rules
+stay in place. I10244A needs both a live Build 51 banner and the exact hbdata version
+above. Build 51 uses ID 124 for the main page only. If you see FAIL_B1003_BUILD,
+keep the logs and leave the IDs alone. Check compatibility with your maintainer
+before updating a third-party integration.
 
 [Русский · 8,8″ · #11]
 На главном экране сокращены четыре строки. Статус прогрева и запас хода теперь
@@ -1120,8 +1157,8 @@ Missing readings show --. If needed, export sdata.log and probe_hits.txt after t
 
 将同一包的 copie_scr.sh 和整个 SDATA 文件夹直接复制到空白 FAT32 U 盘根目录。
 停好车并等 CIC 完全启动，再插入手套箱 USB 口。保持供电，等写入和重启完成再拔盘。
-可从通用版 v1.1.3、v1.1.4、v1.1.5（含 Hotfix 1）、v1.1.6、v1.1.7、v1.1.8、v1.1.8-I14T1、E70 N62_TUE2 Test1 以及 RightFocus-Test3 或 Recovery-Test1/2 直接覆盖升级。
-v1.1.10 会在 U 盘根目录的 SD116.TXT 追加每次运行记录。
+可从通用版 v1.1.3 至 v1.1.10（含 v1.1.5 Hotfix 1）、v1.1.8-I14T1、E70 N62_TUE2 Test1 以及 RightFocus-Test3 或 Recovery-Test1/2 直接覆盖升级。
+v1.1.11 会在 U 盘根目录的 SD116.TXT 追加每次运行记录。
 请从最后一段 SD116 START 看起。
   INSTALLED_REBOOTING    文件已更新，准备重启。重启后检查分屏。
   UP_TO_DATE_NO_REBOOT   本次检查文件一致，无需重启。上一段可能记录了刚完成的更新。
@@ -1134,7 +1171,7 @@ v1.1.10 会在 U 盘根目录的 SD116.TXT 追加每次运行记录。
   其他 FAIL 或 WARN       保留 SD116.TXT、SDATA_INSTALL.log 和 DONE 排查。
 没有新记录时，检查根目录、U 盘格式、可写性和手套箱 USB 口。
 
-Install directly over the standard v1.1.3, v1.1.4, v1.1.5 (including Hotfix 1), v1.1.6, v1.1.7, v1.1.8,
+Install directly over standard v1.1.3 through v1.1.10 (including v1.1.5 Hotfix 1),
 v1.1.8-I14T1, E70 N62_TUE2 Test1, RightFocus-Test3 or Recovery-Test1/2. Use the complete package from one ZIP.
 Check the last SD116 START block in SD116.TXT. INSTALLED_REBOOTING means an update was
 applied. UP_TO_DATE_NO_REBOOT means the files already matched on this pass. Check earlier
@@ -1147,7 +1184,9 @@ If no new record appears, check the USB root, format, write access and glovebox 
 - Prerequisite: CIC coding must have REMOTE_HMI = aktiv (same as bmw-cic-mmi CarPlay).
 - Universal across CIC firmware versions (C08..C1A):
   * Copy all three manifests. The installer selects MOST ID 17 on B0909-500-0920E Build 84,
-    ID 124 on B1003-500-0947B Build 51 and ID 0 on other or unknown builds.
+    ID 124 on B1003-500-0947B Build 51 and normally ID 0 on other builds.
+    If the build is unknown with H09232A or an existing ID 17, the installer stops
+    with FAIL_B0909_BUILD. Keep the log and leave the connector unchanged.
     Build 51 uses the Sport Data main page only. Its stock clock and split pane stay in place.
     Upgrades on this build preserve hmi_profile.ini and native_try.lock.
   * Status-bar clock slot & Splitscreen auto-match hmi_profile.ini (built-in: B0909/CIC.C0D, B1009/K10234C, B1203 Build 72 & Build 105).
@@ -1192,7 +1231,8 @@ Install steps:
 - 前置条件：CIC 编码需为 REMOTE_HMI = aktiv（与 bmw-cic-mmi CarPlay 相同）。
 - 全系 CIC 通用（C08~C1A）：
   * 请将三份 manifest 一起复制到 U 盘。安装时自动匹配 MOST 连接器。B0909-500-0920E Build 84 用 17，
-    B1003-500-0947B Build 51 用 124，其他版本及识别不到的版本用 0。
+    B1003-500-0947B Build 51 用 124，其余通常用 0。
+    H09232A 或已有 ID 17 且无法确认主机版本时，安装会停在 FAIL_B0909_BUILD，请保留日志。
     该 Build 51 仅启用 Sport Data 主页面，保留原车顶栏和分屏，升级时保留 hmi_profile.ini 和 native_try.lock。
   * 顶部时间旁框与右侧分屏通过 11 符号指纹动态匹配 hmi_profile.ini（内置实车已验 B0909/CIC.C0D、B1009/K10234C、B1203 Build 72 与 Build 105）。
     无法匹配固件时保留原车顶栏和分屏。

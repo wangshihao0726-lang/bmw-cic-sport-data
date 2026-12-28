@@ -1,5 +1,15 @@
 # Changelog / 更新日志
 
+## v1.1.11 (2026-12-28) — 发动机读数恢复和安装识别 / Engine data recovery and installation checks
+
+- #13 的 N47 DDE7 在启动时应答较晚会重新识别。仪表仍在线、DDE7 KWP 读数持续超时，或原本正常的 Siemens 224000 三项读数连续三轮失败时，尝试沿原通道重连。两类恢复共用 30 秒间隔，失效读数仍显示空值。
+- #10、#17 修正 B1003 Build 51 版本文件首尾空白和 CRLF 的处理。I10244A 需同时核对主机 Build 51 和完整的 hbdata 版本。保留 ID 124，仅启用主页。H09232A 或已装 ID 17 而主机版本未知时停止安装。
+- 仅用于标准版。#20 的第三方整合版另用专包。沿用原分屏焦点和诊断限制。离线模拟和安装测试通过，仍需车主实测。
+
+- Retry late N47 DDE7 identification (#13). Reopen the current route if KWP reads time out repeatedly while the cluster still responds, or if the previously working Siemens 224000 block fails for all three readings in three consecutive rounds with a responsive cluster. The two paths share a 30-second cooldown. Stale samples still expire.
+- Handle whitespace and CRLF in B1003 Build 51 version files (#10, #17). I10244A needs both a live Build 51 banner and an exact hbdata match. Build 51 keeps ID 124 and the main page only. Stop on an unknown build with H09232A or an installed ID 17.
+- Standard installations only. The third-party integration in #20 requires its own package. Split-screen focus and diagnostic restrictions remain unchanged. Tested offline with simulated responses and installer fixtures. In-car confirmation is pending.
+
 ## v1.1.10 (2026-12-25) — 俄语主页排版 / Russian main page
 
 - 针对 [#11 车主](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/issues/11#issuecomment-8064095295)反馈的 8.8 英寸屏幕截字问题，缩短了俄语主页的水温状态、油量与续航两行文字，以及顶栏和分屏缺少配置时的提示。车主已确认 v1.1.8 俄文和读数正常，新排版待实车确认。

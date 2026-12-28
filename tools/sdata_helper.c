@@ -9,6 +9,7 @@
  *   verify <fileA> <fileB> Byte-for-byte compare; exit 0 iff both are
  *                          readable, non-empty, and identical.
  *   hmi-build <file>       Print a CIC release key from HmiMain or fs0, read-only.
+ *   version-id <file>      Read one bounded ASCII L6 or hbdata version token.
  *   sysreboot [delay_sec]  sync -> sleep(delay) -> sync -> sysmgr_reboot().
  *                          Delay defaults to 3s and is clamped to 0..10s.
  *                          On non-QNX hosts, prints HOST_DRY_RUN_SYSREBOOT
@@ -216,6 +217,34 @@ static int cmd_hmi_build(const char *path)
     return 1;
 }
 
+/* Early QNX shells differ in how read and [[:cntrl:]] handle CRLF.
+ * Strip only surrounding SP/HT and one line ending. Never accept a prefix,
+ * an embedded NUL or another line as part of the firmware identity. */
+static int cmd_version_id(const char *path)
+{
+    char id[96];
+    size_t start = 0, end, i;
+    qnx_FILE *f = fopen(path, "rb");
+    if (!f) return 1;
+    end = fread(id, 1, sizeof(id), f);
+    (void)fclose(f);
+    if (!end || end == sizeof(id)) return 1;
+    if (id[end - 1] == '\n') --end;
+    if (end && id[end - 1] == '\r') --end;
+    while (end && (id[end - 1] == ' ' || id[end - 1] == '\t')) --end;
+    while (start < end && (id[start] == ' ' || id[start] == '\t')) ++start;
+    if (start == end) return 1;
+    for (i = start; i < end; ++i) {
+        char c = id[i];
+        if (!is_digit(c) && !(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') &&
+            c != '_' && c != '.' && c != '|' && c != '-') return 1;
+    }
+    id[end] = '\0';
+    write_str(id + start);
+    write_str("\n");
+    return 0;
+}
+
 static int cmd_sysreboot(unsigned int delay_sec)
 {
 #ifdef __QNXNTO__
@@ -238,7 +267,7 @@ static int cmd_sysreboot(unsigned int delay_sec)
 int main(int argc, char **argv)
 {
     if (argc < 2) {
-        write_str("usage: sdata_helper <ping|verify <a> <b>|hmi-build <file>|sysreboot [0..10]>\n");
+        write_str("usage: sdata_helper <ping|verify <a> <b>|hmi-build <file>|version-id <file>|sysreboot [0..10]>\n");
         return 2;
     }
     if (str_eq(argv[1], "ping")) {
@@ -247,6 +276,9 @@ int main(int argc, char **argv)
     }
     if (str_eq(argv[1], "hmi-build")) {
         return argc == 3 ? cmd_hmi_build(argv[2]) : 2;
+    }
+    if (str_eq(argv[1], "version-id")) {
+        return argc == 3 ? cmd_version_id(argv[2]) : 2;
     }
     if (str_eq(argv[1], "verify")) {
         if (argc != 4) {
@@ -262,6 +294,6 @@ int main(int argc, char **argv)
         }
         return cmd_sysreboot(delay);
     }
-    write_str("usage: sdata_helper <ping|verify <a> <b>|hmi-build <file>|sysreboot [0..10]>\n");
+    write_str("usage: sdata_helper <ping|verify <a> <b>|hmi-build <file>|version-id <file>|sysreboot [0..10]>\n");
     return 2;
 }
