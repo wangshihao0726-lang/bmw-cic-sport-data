@@ -1,13 +1,7 @@
-/*
- * BMW E92 CIC Sport Data 车机硬盘核心引擎 (libsportdata_core.so, v7)。
- *
- * 特性：
- *   - 实车通过原生 QNX Channel (mtp03-out / mtp03-in) 直连 B0909 GMTP v1
- *   - 严格只读 4-ECU (JBE/MSV80/GS1912/KOMBI) 自动探测与动态锁存轮询（5 项精确指标，已彻底移除车速）
- *   - 主界面 9 行独立中文排版 + 顶部时钟栏二级单选菜单（最多 1 项，持久化至 top_bar.cfg）
- *   - 右侧分屏常驻显示（通过「旅程电脑」专用分屏列表，持久化至 split_bar.cfg）
- *   - 顶栏与右侧分屏均由 hmi_native_b0909.c 在 HMI GUI 主线程 500ms 定时器内安全刷新
- */
+/* I20T1. Keep the installed eight-row loader. No native UI activation,
+ * secondary screen, model 598 or configuration writes on start/stop.
+ * This loader emits focus-on even on leaving a page. Only an explicit
+ * button action may start the time-limited monitoring session. */
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -61,7 +55,8 @@ typedef struct sd_core_state {
     int               page_focus_seen;
     uint32_t          ui_valid;
     char              ui_text[16][96];     /* Nine main rows and seven top-menu models. */
-    int               poll_background;
+    int               manual;
+    uint32_t          manual_since;
     volatile int      poll_mode;
     int               no_bar, no_split;
     int               split_enabled;
@@ -203,87 +198,16 @@ static void native_log_cb(const char *msg)
     core_log(msg);
 }
 
-static void load_top_bar_cfg(void)
-{
-    char buf[32];
-    size_t n = 0u;
-    if (sdata_file_read_all(g_sd.path_top_cfg, buf, sizeof(buf), &n) == 0 && n > 0u) {
-        if (buf[0] >= '0' && buf[0] <= '5') {
-            int m = (int)(buf[0] - '0');
-            g_sd.bar.mode = m;
-            g_sd.bar.enabled = (m != SDATA_BAR_OFF) ? 1 : 0;
-            return;
-        }
-    }
-    /* 兼容读取旧版 top_temp.cfg */
-    if (sdata_file_read_all(g_sd.path_old_top_cfg, buf, sizeof(buf), &n) == 0 && n > 0u) {
-        if (buf[0] == '0') {
-            g_sd.bar.mode = SDATA_BAR_OFF;
-            g_sd.bar.enabled = 0;
-            return;
-        }
-    }
-    g_sd.bar.mode = SDATA_BAR_WT;
-    g_sd.bar.enabled = 1;
-}
+#if defined(SDATA_HOST_TEST) && defined(I20_SHORT_TEST)
+#define I20_WINDOW_MS 4000u
+#else
+#define I20_WINDOW_MS 600000u
+#endif
 
-static void save_top_bar_cfg(void)
-{
-    int m = g_sd.bar.mode;
-    uint8_t v[2];
-    if (m < SDATA_BAR_OFF || m >= SDATA_BAR_MODE_COUNT) m = SDATA_BAR_OFF;
-    v[0] = (uint8_t)('0' + m);
-    v[1] = (uint8_t)'\n';
-    (void)sdata_file_write_all(g_sd.path_top_cfg, v, sizeof(v));
-}
-
-static void load_split_cfg(void)
-{
-    char buf[32];
-    size_t n = 0u;
-    if (sdata_file_read_all(g_sd.path_split_cfg, buf, sizeof(buf), &n) == 0 && n > 0u) {
-        if (buf[0] == '0') {
-            g_sd.split_enabled = 0;
-            return;
-        }
-        if (buf[0] == '1') {
-            g_sd.split_enabled = 1;
-            return;
-        }
-    }
-    g_sd.split_enabled = 1;
-}
-
-static void save_split_cfg(void)
-{
-    const uint8_t v[2] = { g_sd.split_enabled ? (uint8_t)'1' : (uint8_t)'0', (uint8_t)'\n' };
-    (void)sdata_file_write_all(g_sd.path_split_cfg, v, sizeof(v));
-}
-
-/* Absent on upgrades from 1.1.1. If an existing preference is unreadable,
- * be conservative and do not start diagnostics until the page opens. */
-static void load_poll_cfg(void)
-{
-    char buf[8];
-    size_t n = 0u;
-    if (!sdata_file_exists(g_sd.path_poll_cfg)) {
-        g_sd.poll_background = 1;
-        return;
-    }
-    g_sd.poll_background = sdata_file_read_all(g_sd.path_poll_cfg, buf, sizeof(buf), &n) == 0 &&
-                           buf[0] == '1' && (n == 1u || (n == 2u && buf[1] == '\n'));
-}
-
-/* Called with g_sd_mtx held. The worker owns sockets and QNX handles, even
- * when the user leaves during connection setup or a diagnostic request. */
 static void update_poll_mode_locked(void)
 {
-    int display = (g_sd.bar.enabled && !g_sd.no_bar) || (g_sd.split_enabled && !g_sd.no_split);
-    int mode = g_sd.page_focused ? POLL_FOREGROUND :
-               (g_sd.poll_background && display ? POLL_BACKGROUND : POLL_IDLE);
-    if (mode == POLL_IDLE && g_sd.poll_mode != POLL_IDLE) {
-        sdata_moip_request_abort(&g_sd.moip);
-    }
+    int mode = g_sd.manual && g_sd.page_focused ? POLL_FOREGROUND : POLL_IDLE;
+    if (mode == POLL_IDLE && g_sd.poll_mode != POLL_IDLE) sdata_moip_request_abort(&g_sd.moip);
     g_sd.poll_mode = mode;
 }
 
@@ -292,12 +216,12 @@ static int poll_cancelled(void)
     return !g_sd.running || g_sd.rescan_req || g_sd.moip.abort_flag || g_sd.poll_mode == POLL_IDLE;
 }
 
-static const char *poll_label(int lang, int enabled)
+static const char *i20_button(int lang, int active)
 {
-    if (lang == SDATA_LANG_RU) return enabled ? "Фоновый опрос    Вкл." : "Фоновый опрос    Выкл.";
-    if (lang == SDATA_LANG_EN) return enabled ? "Background polling    On" : "Background polling    Off";
-    if (lang == SDATA_LANG_ZH_TW) return enabled ? "背景資料擷取    開啟" : "背景資料擷取    關閉";
-    return enabled ? "后台数据采集    开启" : "后台数据采集    关闭";
+    if (lang == SDATA_LANG_RU) return active ? "Остановить опрос" : "Начать опрос (10 мин)";
+    if (lang == SDATA_LANG_EN) return active ? "Stop polling" : "Start polling (10 min)";
+    if (lang == SDATA_LANG_ZH_TW) return active ? "停止讀取" : "開始讀取（10 分鐘）";
+    return active ? "停止读取" : "开始读取（10 分钟）";
 }
 
 static void load_lang_cfg(void)
@@ -372,9 +296,9 @@ static int publish_model(uint32_t id, const char *text)
     uint32_t row, bit;
     int busy;
     if (!g_sd.running || !g_sd.host.update_text_utf8) return 0;
-    if (id >= SD_MODEL_LINE_WT && id <= SD_MODEL_BTN_BG) row = id - SD_MODEL_LINE_WT;
-    else if (id >= SD_MODEL_OPT_OFF && id <= SD_MODEL_OPT_HINT) row = 9u + id - SD_MODEL_OPT_OFF;
-    else return 0;
+    /* Never address the stock submenu IDs on the renumbered host. */
+    if (id < 590u || id > 597u) return 0;
+    row = id - SD_MODEL_LINE_WT;
     bit = 1u << row;
     busy = sdata_native_split_busy();
     sdata_mutex_lock(&g_sd_mtx);
@@ -400,72 +324,27 @@ static int publish_model(uint32_t id, const char *text)
     return 1;
 }
 
-#if defined(__GNUC__)
-__attribute__((noinline))
-#endif
-static void push_top_menu_models(int bar_mode, int lang)
-{
-    char opts[6][64];
-    char hint[96];
-    int i;
-    if (!g_sd.running || !g_sd.host.update_text_utf8) return;
-    sdata_format_top_menu_lang(bar_mode, lang, opts, hint);
-    for (i = 0; i < 6; ++i) {
-        if (!publish_model(SD_MODEL_OPT_OFF + (uint32_t)i, opts[i])) return;
-    }
-    (void)publish_model(SD_MODEL_OPT_HINT, hint);
-}
-
-#if defined(__GNUC__)
-__attribute__((noinline))
-#endif
 static void push_ui(void)
 {
     char lines[8][96];
-    char top_slot[24];
-    char split_title[48];
-    char col1[5][32];
-    char col2[5][16];
-    int bar_mode, split_en, lang, nat_st, i;
-    const char *poll_text;
-    uint32_t now_ms = sdata_clock_ms();
-
+    int i, lang;
     if (!g_sd.running || !g_sd_mtx_inited) return;
-    nat_st = sdata_native_get_status();
-
     sdata_mutex_lock(&g_sd_mtx);
     if (!g_sd.running) {
         sdata_mutex_unlock(&g_sd_mtx);
         return;
     }
-    sdata_telemetry_expire(&g_sd.tel, now_ms);
-    bar_mode = g_sd.bar.mode;
-    split_en = g_sd.split_enabled;
-    lang     = g_sd.lang;
-    sdata_format_main_lines_lang(&g_sd.tel, bar_mode, split_en, lang, nat_st, lines);
-    (void)sdata_bar_format_slot(bar_mode, &g_sd.tel, top_slot, sizeof(top_slot));
-    sdata_format_split_title_lang(&g_sd.tel, lang, split_title, sizeof(split_title));
-    sdata_format_split_rows_lang(&g_sd.tel, lang, col1, col2);
-    poll_text = poll_label(lang, g_sd.poll_background);
-    if (g_sd.poll_mode == POLL_IDLE) {
-        top_slot[0] = '\0';
-        split_en = 0;
-    }
-
-    /* Keep publication ordered with page exits. These only copy into the
-     * native display cache. Release the core lock before calling the host. */
-    sdata_native_set_lang(lang);
-    sdata_native_publish(top_slot, split_en, col1, col2);
-    sdata_native_publish_split_title(split_title);
+    sdata_telemetry_expire(&g_sd.tel, sdata_clock_ms());
+    lang = g_sd.lang;
+    sdata_format_main_lines_lang(&g_sd.tel, SDATA_BAR_OFF, 0, lang, SDATA_NATIVE_NO_PROFILE, lines);
+    sdata_str_copy(lines[5], sizeof(lines[5]), i20_button(lang, g_sd.manual));
+    sdata_str_copy(lines[6], sizeof(lines[6]), lang == SDATA_LANG_EN ? "I20T1   Manual polling" :
+                   lang == SDATA_LANG_RU ? "I20T1   Вручную" :
+                   lang == SDATA_LANG_ZH_TW ? "I20T1   手動模式" : "I20T1   手动模式");
     sdata_mutex_unlock(&g_sd_mtx);
-
-    /* The eight formatted main rows are consecutive models 590..597. */
     for (i = 0; i < 8; ++i) {
         if (!publish_model(SD_MODEL_LINE_WT + (uint32_t)i, lines[i])) return;
     }
-    if (!publish_model(SD_MODEL_BTN_BG, poll_text)) return;
-
-    push_top_menu_models(bar_mode, lang);
 }
 
 static void save_snapshot_now(void)
@@ -2677,7 +2556,7 @@ static void *worker_main(void *arg)
     sdata_moip_cfg_t cfg;
     uint32_t backoff_ms = 1000u;
     uint32_t conn_ok_ms = 0u;
-    uint32_t flags_ms = sdata_clock_ms();
+
     int resume = OPEN_FULL;
     uint16_t resume_dev = 0u;
     (void)arg;
@@ -2687,22 +2566,12 @@ static void *worker_main(void *arg)
     push_ui();
 
     while (g_sd.running) {
-        /* 幂等挂载 HMI GUI 主线程 500ms 定时器（驱动顶部时间旁框与右侧分屏） */
-        sdata_native_try_arm();
-
-        if ((uint32_t)(sdata_clock_ms() - flags_ms) >= 1000u) {
-            int no_bar = sdata_file_exists(g_sd.path_no_bar);
-            int no_split = sdata_file_exists(g_sd.path_no_split);
-            flags_ms = sdata_clock_ms();
-            if (g_sd.no_bar != no_bar || g_sd.no_split != no_split) {
-                sdata_mutex_lock(&g_sd_mtx);
-                g_sd.no_bar = no_bar;
-                g_sd.no_split = no_split;
-                update_poll_mode_locked();
-                sdata_mutex_unlock(&g_sd_mtx);
-                push_ui();
-            }
+        sdata_mutex_lock(&g_sd_mtx);
+        if (g_sd.manual && (uint32_t)(sdata_clock_ms() - g_sd.manual_since) >= I20_WINDOW_MS) {
+            g_sd.manual = 0;
+            update_poll_mode_locked();
         }
+        sdata_mutex_unlock(&g_sd_mtx);
         if (g_sd.moip.abort_flag) {
             release_session(1);
             resume = OPEN_FULL;
@@ -2777,7 +2646,7 @@ static void *worker_main(void *arg)
                     sdata_mutex_unlock(&g_sd_mtx);
                     probe_ecu_ident(warm);
                     if (g_sd.tel.moip_connected && !poll_cancelled()) {
-                        if (g_sd.engine_map == MAP_UNIVERSAL) discover_real_dids();
+                        if (g_sd.engine_map == MAP_UNIVERSAL && !g_sd.skip_wide_scan) discover_real_dids();
                     }
                 } else if (warm == RESUME_DDE) {
                     probe_ecu_ident(RESUME_DDE);
@@ -2869,39 +2738,13 @@ static void on_action(uint32_t action_id)
 {
     if (!g_sd.running || !g_sd_mtx_inited) return;
     if (action_id == SD_ACT_OPEN_TOP_MENU) {
-        int bar_mode, lang;
         sdata_mutex_lock(&g_sd_mtx);
-        if (!g_sd.running) {
-            sdata_mutex_unlock(&g_sd_mtx);
-            return;
+        if (g_sd.running && g_sd.page_focused) {
+            g_sd.manual = !g_sd.manual;
+            if (g_sd.manual) g_sd.manual_since = sdata_clock_ms();
+            update_poll_mode_locked();
         }
-        bar_mode = g_sd.bar.mode;
-        lang = g_sd.lang;
-        g_sd.ui_valid = 0u;
         sdata_mutex_unlock(&g_sd_mtx);
-        push_top_menu_models(bar_mode, lang);
-        if (g_sd.running && g_sd.host.trigger_event) {
-            g_sd.host.trigger_event(g_sd.host.user, SD_EVT_OPEN_TOP_MENU);
-        }
-        return;
-    }
-    if (action_id == SD_ACT_TOGGLE_BG) {
-        uint8_t v[2];
-        int enabled, saved;
-        sdata_mutex_lock(&g_sd_mtx);
-        if (!g_sd.running) {
-            sdata_mutex_unlock(&g_sd_mtx);
-            return;
-        }
-        enabled = !g_sd.poll_background;
-        g_sd.poll_background = enabled;
-        update_poll_mode_locked();
-        v[0] = enabled ? '1' : '0';
-        v[1] = '\n';
-        saved = sdata_file_write_all(g_sd.path_poll_cfg, v, sizeof(v));
-        sdata_mutex_unlock(&g_sd_mtx);
-        if (saved != 0) core_log("poll_bg.cfg write failed, setting is temporary");
-        core_log(enabled ? "Background polling on" : "Foreground only");
         push_ui();
         return;
     }
@@ -2920,35 +2763,6 @@ static void on_action(uint32_t action_id)
         push_ui();
         return;
     }
-    if (action_id >= SD_ACT_TOP_OPT_OFF && action_id <= SD_ACT_TOP_OPT_FUEL) {
-        int new_mode = (int)(action_id - SD_ACT_TOP_OPT_OFF);
-        sdata_mutex_lock(&g_sd_mtx);
-        if (!g_sd.running) {
-            sdata_mutex_unlock(&g_sd_mtx);
-            return;
-        }
-        g_sd.bar.mode = new_mode;
-        g_sd.bar.enabled = (new_mode != SDATA_BAR_OFF) ? 1 : 0;
-        update_poll_mode_locked();
-        save_top_bar_cfg();
-        sdata_mutex_unlock(&g_sd_mtx);
-        push_ui();
-        return;
-    }
-    if (action_id == SD_ACT_TOGGLE_SPLIT) {
-        sdata_mutex_lock(&g_sd_mtx);
-        if (!g_sd.running) {
-            sdata_mutex_unlock(&g_sd_mtx);
-            return;
-        }
-        g_sd.split_enabled = !g_sd.split_enabled;
-        update_poll_mode_locked();
-        save_split_cfg();
-        sdata_mutex_unlock(&g_sd_mtx);
-        /* Change the overlay only. Native right-focus input owns navigation. */
-        push_ui();
-        return;
-    }
 }
 
 static void on_page_focus(int focused)
@@ -2961,6 +2775,7 @@ static void on_page_focus(int focused)
     }
     g_sd.page_focused = focused != 0;
     if (focused) g_sd.page_focus_seen = 1;
+    else g_sd.manual = 0;
     g_sd.ui_valid = 0u;
     update_poll_mode_locked();
     sdata_mutex_unlock(&g_sd_mtx);
@@ -3094,11 +2909,11 @@ const sd_core_ops_t *sd_core_bind(const sd_host_ops_t *host)
 
     /* 在启动工作线程和对外暴露回调前同步完成初始配置加载，彻底根除初始化期无锁数据竞态 */
     (void)sdata_mkdir_p(g_sd.data_dir);
-    load_top_bar_cfg();
-    load_split_cfg();
-    load_poll_cfg();
-    g_sd.no_bar = sdata_file_exists(g_sd.path_no_bar);
-    g_sd.no_split = sdata_file_exists(g_sd.path_no_split);
+    g_sd.manual = 0;
+    g_sd.skip_wide_scan = 1;
+    g_sd.bar.mode = SDATA_BAR_OFF;
+    g_sd.bar.enabled = g_sd.split_enabled = 0;
+    g_sd.no_bar = g_sd.no_split = 1;
     update_poll_mode_locked();
     load_lang_cfg();
     if (sdata_pid_map_load_file(&g_sd.map, g_sd.path_pid_map) == 0) {
@@ -3115,8 +2930,7 @@ const sd_core_ops_t *sd_core_bind(const sd_host_ops_t *host)
     sdata_str_copy(g_sd.hint, sizeof(g_sd.hint), "Connecting mtp03...");
     sdata_mutex_unlock(&g_sd_mtx);
 
-    core_log("v1.1.11");
-    core_log(g_sd.poll_background ? "v1.1.11 background polling on" : "v1.1.11 foreground only");
+    core_log("v1.1.11-I20T1 manual polling idle");
     core_log(loaded_custom_map ? "Loaded custom pid_map.ini"
                                : "Loaded built-in universal BMW CIC autoprobe table");
 

@@ -127,7 +127,7 @@ def build_and_test_host():
 
     # 3b. 宿主机原生 HmiMain 双层核心引擎联调测试器 (sd_core_main.c)
     sd_test_bin = BUILD_HOST / "test_sd_plugin_host"
-    run([cc] + cflags + ["-DSDATA_HOST_TEST"] + [str(ROOT / s) for s in CORE_SRCS] + [
+    run([cc] + cflags + ["-DSDATA_HOST_TEST", "-DI20_SHORT_TEST"] + [str(ROOT / s) for s in CORE_SRCS] + [
         str(ROOT / "src/core/hmi_native_b0909.c"),
         str(ROOT / "src/plat/plat_posix.c"),
         str(ROOT / "src/plugin/sd_core_main.c"),
@@ -135,21 +135,10 @@ def build_and_test_host():
         "-pthread", "-o", str(sd_test_bin),
     ], label="编译宿主机原生插件测试器 test_sd_plugin_host")
 
-    # 4. 端到端 MOIP 1.2 + B0909 GMTP v1 本地 TCP 仿真测试
-    run([sys.executable, str(ROOT / "tests/test_e2e_moip.py"),
-         str(probe_nt_bin), str(mod_test_bin), str(sd_test_bin)],
-        label="运行端到端 MOIP / GMTP 仿真集成测试")
-    run([sys.executable, str(ROOT / "tests/test_polling.py")],
-        label="验证后台采集开关、页面退出和诊断连接释放")
-    # 4b. 编译宿主机辅助工具 sdata_helper（dry-run sysreboot，供 test_tools.py 仿真调用）
-    helper_host_bin = BUILD_HOST / "sdata_helper"
-    run([cc] + cflags + [str(ROOT / "tools/sdata_helper.c"), "-o", str(helper_host_bin)],
-        label="编译宿主机辅助工具 sdata_helper (dry-run sysreboot)")
-    # 5. 安装/卸载/提取脚本与工具链单测
-    test_tools = ROOT / "tests" / "test_tools.py"
-    if test_tools.exists():
-        run([sys.executable, str(test_tools)], label="运行工具链、脚本与打包回归测试 test_tools.py")
-    return [probe_bin, probe_nt_bin, hsfz_bin, sd_test_bin, helper_host_bin]
+    # This tag targets the eight-row loader and has a different UI contract.
+    run([sys.executable, str(ROOT / 'tests/test_i20.py')], label='Test manual polling and recovery')
+    run([sys.executable, str(ROOT / 'i20/installer/test_i20.py')], label='Test matched installer pair')
+    return [probe_bin, probe_nt_bin, hsfz_bin, sd_test_bin]
 
 
 def find_qnx_toolchain(qnx_root_arg: str = None):
@@ -476,35 +465,14 @@ def main():
     if do_sh4:
         artifacts.extend(build_and_verify_sh4(args.qnx_root))
 
-    # 生成完整即插即用手套箱 U 盘只读探针包（含 QNX 6.3.2 SH-4 moip_probe）与通用安装/卸载/提取包
-    usb_probe = OUT / "usb" / "E92-MOIP-Probe-USB"
-    sh4_probe_bin = OUT / "build" / "sh4_exec" / "moip_probe"
-    if do_sh4 and sh4_probe_bin.exists():
-        run([sys.executable, str(ROOT / "tools/make_probe_usb.py"),
-             "--out", str(usb_probe), "--probe-bin", str(sh4_probe_bin)],
-            label="生成即插即用手套箱 U 盘只读探针包 (含 SH-4 moip_probe)")
-        run([sys.executable, str(ROOT / "tools/make_install_usb.py")],
-            label="生成全系 BMW CIC 通用安装/卸载 U 盘包")
-        artifacts.extend([
-            usb_probe / "copie_scr.sh",
-            usb_probe / "E92_MOIP_PROBE" / "moip_probe",
-            OUT / "BMW-CIC-SportData-Install.zip",
-            OUT / "BMW-CIC-SportData-Uninstall.zip",
-        ])
-
     if do_sh4:
-        run([sys.executable, str(ROOT / "tools/make_dump_hmimain_usb.py")],
-            label="生成只读 HmiMain 提取 U 盘包")
-        usb_check = OUT / "usb" / "E92-MOIP-Check-USB"
-        run([sys.executable, str(ROOT / "tools/make_probe_usb.py"), "--out", str(usb_check)],
-            label="生成免编译纯脚本检查 U 盘包")
-        run([sys.executable, str(ROOT / "tools/pack_win_qnx_kit.py")],
-            label="打包 Windows QNX 6.3.0 一键编译工具包")
-        artifacts.extend([
-            OUT / "BMW-CIC-Dump-HmiMain-USB.zip",
-            usb_check / "copie_scr.sh",
-            OUT / "E92-MOIP-Probe-QNX630-WinKit.zip",
-        ])
+        installer = ROOT / 'i20/installer'
+        cmd = [sys.executable, str(installer / 'make_i20.py')]
+        if args.qnx_root:
+            cmd.extend(['--qnx-root', args.qnx_root])
+        run(cmd, label='Build matched I20T1 test and rollback packages')
+        artifacts.extend(installer / 'out' / ('BMW-CIC-SportData-B1003-v1.1.11-I20T1-' + role + '.zip')
+                         for role in ('Test', 'Rollback'))
         write_receipt(artifacts, "receipt.txt")
     else:
         write_receipt(artifacts, "receipt_host.txt")

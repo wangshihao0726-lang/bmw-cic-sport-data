@@ -1,0 +1,12 @@
+BMW CIC Sport Data v1.1.11-I20T1　#20 本机原核心回退包
+
+本包只撤回同批次 I20T1 测试核心，不卸载 Sport Data 或 CarPlay，不恢复或改写配置。
+仅适用于已装该测试包且仍保留本机原核心备份的 #20 整合版主机。内不含原版核心。
+
+1. 退出 Test 盘，备份日志，保持供电稳定。不要在行驶中、主机重启不稳时操作。
+2. 本 Rollback ZIP 单独解压到空白可写 FAT32 盘根目录，只应有 copie_scr.sh 和 I20BACK。
+   等 CIC 正常启动再插手套箱 USB，等写入、重启和读写结束再拔。
+3. SD116.TXT 末段 RESTORED_REBOOTING 表示已从本机备份恢复。文件已经是原版时，
+   UP_TO_DATE_NO_REBOOT 表示不再写入、不再重启。备份留在本机，不要手动删除。
+4. 如果出现 FAIL_，停止操作，私下发来 SD116.TXT、SDATA_INSTALL.log 和 DONE。
+   不要混用 Test 盘、原整合盘或通用卸载盘。原整合盘可能重新部署配置，Test 盘会重新安装。

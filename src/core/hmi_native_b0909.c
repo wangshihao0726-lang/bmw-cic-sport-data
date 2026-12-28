@@ -2500,7 +2500,7 @@ void sdata_native_init(void *plugin_app, sdata_native_log_fn log_cb)
     g_nat.plugin_app = plugin_app;
     g_nat.log_cb = log_cb;
     g_nat.timer_id = -1;
-    g_nat.split_en = 1;
+    g_nat.split_en = 0;
     g_nat.lang = SDATA_LANG_ZH;
     g_nat.status = SDATA_NATIVE_IDLE;
     g_nat.cds_temp_ntf_rc = -1;
@@ -2758,7 +2758,7 @@ void sdata_native_shutdown(void)
 
 static pthread_mutex_t g_host_nat_mtx = PTHREAD_MUTEX_INITIALIZER;
 static char g_host_top[24];
-static int  g_host_split_en = 1;
+static int  g_host_split_en = 0;
 static int  g_host_split_busy;
 static int  g_host_lang = SDATA_LANG_ZH;
 static volatile int g_host_status = SDATA_NATIVE_IDLE;
@@ -2774,7 +2774,7 @@ void sdata_native_init(void *plugin_app, sdata_native_log_fn log_cb)
     (void)log_cb;
     pthread_mutex_lock(&g_host_nat_mtx);
     g_host_top[0] = '\0';
-    g_host_split_en = 1;
+    g_host_split_en = 0;
     g_host_split_busy = 0;
     g_host_lang = SDATA_LANG_ZH;
     g_host_status = SDATA_NATIVE_IDLE;

@@ -1480,4 +1480,4 @@ def build_packages():
 
 
 if __name__ == "__main__":
-    build_packages()
+    raise SystemExit('I20T1 requires its own installer. Run tools/build.py --sh4.')

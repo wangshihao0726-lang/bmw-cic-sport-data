@@ -49,6 +49,7 @@ static void mock_update_utf8(void *user, uint32_t model_id, const char *utf8)
 {
     int right = 0;
     (void)user;
+    assert(model_id >= 590u && model_id <= 597u);
     if (model_id >= 640u || !utf8) return;
     pthread_mutex_lock(&g_mtx);
     if (g_hold_range && model_id == SD_MODEL_LINE_FUEL && strstr(utf8, "200 km")) {
@@ -571,7 +572,7 @@ static int polling_driver(uint16_t port, const char *dir, uint16_t hsfz_port,
         switch (ch) {
         case 'F': ops->on_page_focus(1); break;
         case 'B': ops->on_page_focus(0); break;
-        case 'P': ops->on_action(SD_ACT_TOGGLE_BG); break;
+        case 'P': ops->on_action(574u); break;
         case 'T': ops->on_action(SD_ACT_TOP_OPT_OFF); break;
         case 'W': ops->on_action(SD_ACT_TOP_OPT_WT); break;
         case 'X': ops->on_action(SD_ACT_TOGGLE_SPLIT); break;
@@ -637,7 +638,7 @@ static int polling_driver(uint16_t port, const char *dir, uint16_t hsfz_port,
             continue;
         default: assert(ch == '?'); break;
         }
-        get_model(SD_MODEL_BTN_BG, text, sizeof(text));
+        get_model(595u, text, sizeof(text));
         get_model(SD_MODEL_LINE_WT, wt, sizeof(wt));
         sdata_native_get_published(top, sizeof(top), &split, col1, col2);
         printf("%s|%s|%d|%s\n", text, top, split, wt);
