@@ -1,0 +1,645 @@
+diff --git a/src/plugin/sd_core_main.c b/src/plugin/sd_core_main.c
+--- a/src/plugin/sd_core_main.c
++++ b/src/plugin/sd_core_main.c
+@@ -47,6 +47,8 @@
+ #define SD_SILENT_ROUNDS 3u
+ #define SD_REOPEN_COOLDOWN_MS 30000u
+ enum { POLL_IDLE, POLL_BACKGROUND, POLL_FOREGROUND };
++/* Dedicated #9 / #16 test build. No gasoline or broad-scan fallback. */
++#define SD_M57_T1 1
+ enum engine_map { MAP_UNIVERSAL, MAP_DDE606, MAP_N62, MAP_DDE7_KWP, MAP_DDE7_UDS, MAP_MSS60 };
+
+ typedef struct sd_core_state {
+@@ -75,6 +77,11 @@
+     int               ecu_online_count;
+     uint8_t           dme_vendor;
+     uint32_t          mss60_ident_ms;      /* Last incomplete reconfirmation. */
++    int               stock_diesel_template;
++    char              m57_path[160];
++    char              m57_identity[112];
++    char              m57_report[288];
++    const char       *m57_result[3];  /* WT, oil, RPM. Worker-owned. */
+     int               stock_s65_template; /* Exact legacy S65/S85 candidate only. */
+     enum engine_map   engine_map;         /* Built-in map selected by a positive ECU identity. */
+     uint8_t           cached_tester;       /* 实测直达 0x12 后记住的路由 tester，重连优先 */
+@@ -144,7 +151,7 @@
+ static sd_core_state_t g_sd;
+ /* Keep the original candidate map for a change of ECU. Never rewrite an
+  * owner's pid_map.ini or relax the supplier filter for other engines. */
+-static sdata_pid_map_t g_s65_template;
++static sdata_pid_map_t g_legacy_template;
+ /* 永久静态互斥锁：置于 g_sd 外且关机不销毁，防止 AppFramework 残余回调或重绑触发 UAF */
+ static sdata_mutex_t   g_sd_mtx;
+ static volatile int    g_sd_mtx_inited = 0;
+@@ -826,10 +833,64 @@
+ {
+     if (g_worker_rsp.size < 6u) return previous;
+     if (vendor != SDATA_DME_VENDOR_ANY) g_sd.dme_vendor = vendor;
++    if (SD_M57_T1) return MAP_UNIVERSAL;
+     g_sd.dme_f150_prof = prof;
+     g_sd.dme_f150_idx = index;
+     return !g_sd.map.loaded_from_file && prof == SDATA_F150_PROF_BOSCH_DIESEL
+            ? MAP_DDE7_UDS : MAP_UNIVERSAL;
++}
++
++/* This report only includes labels, response lengths, supplier/part fields
++ * and per-channel outcomes. Never copy the VIN or raw identity frames. */
++static void m57_identity(int rc, int request)
++{
++    char *id = g_sd.m57_identity;
++    size_t cap = sizeof(g_sd.m57_identity);
++    size_t len = g_worker_rsp.size;
++    const uint8_t *rsp = g_worker_rsp.bytes;
++    if (rc != 0) {
++        sdata_str_copy(id, cap, rc == 1 ? "NRC" : rc == 2 ? "NO_REPLY" :
++                                rc == 3 ? "ROUTE_ERROR" : "IO_ERROR");
++        return;
++    }
++    if (request == 2) {
++        sdata_str_copy(id, cap, "REACHABLE_ONLY");
++        return;
++    }
++    sdata_str_copy(id, cap, request ? "F150" :
++        sdata_is_dde606_m57(rsp, len) ? "DDE606" : "UNKNOWN");
++    sdata_str_append(id, cap, " len=");
++    sdata_append_u32(id, cap, (uint32_t)len);
++    if (!request && (len == 31u || len == 60u)) {
++        sdata_str_append(id, cap, " vendor=");
++        sdata_append_hex_u8(id, cap, sdata_extract_1a80_vendor(rsp, len));
++        sdata_str_append(id, cap, " part=");
++        sdata_append_hex_bytes(id, cap, rsp+4, 4u, '\0');
++    } else if (request && len >= 6u) {
++        sdata_str_append(id, cap, " diag=");
++        sdata_append_hex_bytes(id, cap, rsp+3, 3u, '\0');
++    }
++}
++
++static void m57_report(void)
++{
++    static const char *const labels[] = {"\nWT=", "\nOIL=", "\nRPM="};
++    unsigned i;
++    char line[sizeof(g_sd.m57_report)];
++    sdata_str_copy(line, sizeof(line), "v1.1.10-M57T1\nident=");
++    sdata_str_append(line, sizeof(line), g_sd.m57_identity);
++    sdata_str_append(line, sizeof(line), g_sd.stock_diesel_template ? "\nconfig=GENERIC_9" :
++                     g_sd.map.loaded_from_file ? "\nconfig=CUSTOM" : "\nconfig=DEFAULT");
++    sdata_str_append(line, sizeof(line), g_sd.engine_map == MAP_DDE606 ? "\nmap=DDE606" :
++                     g_sd.map.loaded_from_file && !g_sd.stock_diesel_template ? "\nmap=CUSTOM" : "\nmap=STANDARD");
++    for (i = 0u; i < 3u; ++i) {
++        sdata_str_append(line, sizeof(line), labels[i]);
++        sdata_str_append(line, sizeof(line), g_sd.m57_result[i] ? g_sd.m57_result[i] : "NOT_TRIED");
++    }
++    sdata_str_append(line, sizeof(line), "\n");
++    if (!sdata_str_eq(line, g_sd.m57_report) &&
++        sdata_file_write_all(g_sd.m57_path, (const uint8_t *)line, sdata_str_len(line)) == 0)
++        sdata_str_copy(g_sd.m57_report, sizeof(g_sd.m57_report), line);
+ }
+
+ /* A warm F0 session only needs to reconfirm the DME. Keep KOMBI polling
+@@ -846,7 +907,8 @@
+     int online = 0;
+     /* A transient loss of identification on reconnect must not turn a
+      * recognized diesel into a gasoline DME. A fresh identity replaces it. */
+-    enum engine_map selected = g_sd.engine_map;
++    enum engine_map selected = SD_M57_T1 ? MAP_UNIVERSAL : g_sd.engine_map;
++    sdata_str_copy(g_sd.m57_identity, sizeof(g_sd.m57_identity), "NOT_PROBED");
+
+     sdata_mutex_lock(&g_sd_mtx);
+     g_sd.moip.mss60_confirmed = 0u;
+@@ -928,6 +990,7 @@
+                 }
+             }
+         }
++        if (ecus[i] == SDATA_ECU_DME) m57_identity(r, used_ident_req);
+         if (r == 0 || r == 1) {
+             uint8_t detected_vendor = SDATA_DME_VENDOR_ANY;
+             uint8_t f150_prof = SDATA_F150_PROF_NONE;
+@@ -942,7 +1005,11 @@
+                 if (ecus[i] == SDATA_ECU_DME && used_ident_req == 0) {
+                     detected_vendor = sdata_extract_1a80_vendor(g_worker_rsp.bytes, g_worker_rsp.size);
+                     if (detected_vendor != SDATA_DME_VENDOR_ANY) g_sd.dme_vendor = detected_vendor;
+-                    if ((!g_sd.map.loaded_from_file || g_sd.stock_s65_template) &&
++                    if (SD_M57_T1) {
++                        if ((!g_sd.map.loaded_from_file || g_sd.stock_diesel_template) &&
++                            sdata_is_dde606_m57(g_worker_rsp.bytes, g_worker_rsp.size))
++                            selected = MAP_DDE606;
++                    } else if ((!g_sd.map.loaded_from_file || g_sd.stock_s65_template) &&
+                         sdata_is_mss60_s65(g_worker_rsp.bytes, g_worker_rsp.size)) {
+                         selected = MAP_MSS60;
+                         g_sd.moip.mss60_confirmed = 1u;
+@@ -1035,7 +1102,9 @@
+         g_sd.tel.ch[SDATA_CH_WT].valid = 0;
+         g_sd.tel.ch[SDATA_CH_OIL].valid = 0;
+     }
+-    if ((!g_sd.map.loaded_from_file || g_sd.stock_s65_template) && selected != g_sd.engine_map) {
++    if ((!g_sd.map.loaded_from_file || g_sd.stock_s65_template || g_sd.stock_diesel_template) &&
++        selected != g_sd.engine_map) {
++        memset(g_sd.m57_result, 0, sizeof(g_sd.m57_result));
+         /* Locks are indexes into the previous map. Invalidate them and
+          * the previous engine values together, including any CDS fallback. */
+         if ((selected == MAP_N62 || g_sd.engine_map == MAP_N62) && !sdata_file_exists(g_sd.path_lang_cfg))
+@@ -1047,8 +1116,8 @@
+         case MAP_DDE7_UDS: sdata_pid_map_load_dde7_uds(&g_sd.map); break;
+         case MAP_MSS60:    sdata_pid_map_load_mss60_s65(&g_sd.map); break;
+         default:
+-            if (g_sd.stock_s65_template) memcpy(&g_sd.map, &g_s65_template, sizeof(g_sd.map));
+-            else sdata_pid_map_load_universal_autoprobe(&g_sd.map);
++            if (g_sd.stock_s65_template || g_sd.stock_diesel_template) memcpy(&g_sd.map, &g_legacy_template, sizeof(g_sd.map));
++            else sdata_pid_map_load_dde7_uds(&g_sd.map);
+             break;
+         }
+         if (selected != MAP_UNIVERSAL && selected != MAP_DDE7_UDS) {
+@@ -1064,6 +1133,7 @@
+         g_sd.hits_logged = 0;
+     }
+     sdata_mutex_unlock(&g_sd_mtx);
++    m57_report();
+     if (g_sd.moip.mss60_confirmed && !g_sd.hits_logged)
+         core_log("MSS60 S65 matched, F0 RPM=5800 WT=5802 OIL=581C");
+     if (selected == MAP_N62 && !g_sd.hits_logged)
+@@ -1742,9 +1812,30 @@
+         "FUEL=60,210A,8,u16be,10,128,0,0,1000,minlen=10\n"
+         "FUEL=60,222010,3,u16be,1,1,0,0,1000,len=5..6\n";
+     return map->count == 8u &&
+-           sdata_pid_map_parse_text(&g_s65_template, legacy, sizeof(legacy) - 1u) == 0 &&
+-           map->count == g_s65_template.count &&
+-           bytes_eq((const uint8_t *)map->rules, (const uint8_t *)g_s65_template.rules,
++           sdata_pid_map_parse_text(&g_legacy_template, legacy, sizeof(legacy) - 1u) == 0 &&
++           map->count == g_legacy_template.count &&
++           bytes_eq((const uint8_t *)map->rules, (const uint8_t *)g_legacy_template.rules,
++                    map->count * sizeof(map->rules[0]));
++}
++
++/* Compare all nine active rules, including order, scale, flags and bounds.
++ * Keep a copy for reconnects. The file on the CIC is never converted. */
++static int stock_diesel_template(const sdata_pid_map_t *map)
++{
++    static const char generic[] =
++        "WT=12,22F405,3,u8,1,1,-40,-40,150,len=4\n"
++        "OIL=12,22F45C,3,u8,1,1,-40,-40,170,len=4\n"
++        "RPM=12,22F40C,3,u16be,1,4,0,0,6500,len=5\n"
++        "VOLT=12,22F442,3,u16be,1,100,0,90,165,len=5\n"
++        "VOLT=60,2121,2,u16be,1,100,0,90,165,verified,len=4\n"
++        "VOLT=63,22170C,3,u16be,1,100,0,90,165,len=5\n"
++        "FUEL=60,210A,8,u16be,10,128,0,0,1000,minlen=10\n"
++        "FUEL=60,22D10D,3,u16be,1,10,0,0,1000,len=5..6\n"
++        "FUEL=60,222010,3,u16be,1,1,0,0,1000,len=5..6\n";
++    return map->count == 9u &&
++           sdata_pid_map_parse_text(&g_legacy_template, generic, sizeof(generic) - 1u) == 0 &&
++           map->count == g_legacy_template.count &&
++           bytes_eq((const uint8_t *)map->rules, (const uint8_t *)g_legacy_template.rules,
+                     map->count * sizeof(map->rules[0]));
+ }
+
+@@ -1950,6 +2041,9 @@
+             }
+         }
+
++        if (r->ecu == SDATA_ECU_DME && r->channel <= SDATA_CH_RPM && rc != 0)
++            g_sd.m57_result[r->channel] = rc == 1 ? "NRC" : rc == 2 ? "TIMEOUT" :
++                                          rc == 3 ? "ROUTE_ERROR" : "IO_ERROR";
+         /* Count distinct previously responsive ECUs, not the number of
+          * channels decoded from a shared engine block. */
+         if (r->ecu == SDATA_ECU_DME || r->ecu == SDATA_ECU_KOMBI) {
+@@ -1972,6 +2066,8 @@
+                 sdata_telemetry_set_raw(&g_sd.tel, r->ecu, rsp_ptr->bytes, rsp_ptr->size);
+             }
+             locked_ok = sdata_autoprobe_try_lock(&g_sd.ap, &g_sd.map, i, rsp_ptr->bytes, rsp_ptr->size, &g_sd.tel, now_ms);
++            if (r->ecu == SDATA_ECU_DME && r->channel <= SDATA_CH_RPM)
++                g_sd.m57_result[r->channel] = locked_ok ? "OK" : "INVALID";
+             if (!locked_ok) {
+                 /* 修复 rc==0 但长度/数值校验失败未记 miss 导致 350ms 死循环发包，以及已锁通道失配自愈 */
+                 if (!g_sd.ap.locked[r->channel]) {
+@@ -2106,7 +2202,7 @@
+     }
+
+     /* F 系汽油机 (MSV90 / MSD87 / MEVD172 / MEVD1724) UDS 22 40 00 与动态块 2C F303 机油温度采集 */
+-    if (!transport_lost && !poll_cancelled() && is_ecu_online(SDATA_ECU_DME) &&
++    if (!SD_M57_T1 && !transport_lost && !poll_cancelled() && is_ecu_online(SDATA_ECU_DME) &&
+         (g_sd.dme_f150_prof == SDATA_F150_PROF_SIEMENS_GAS ||
+          g_sd.dme_f150_prof == SDATA_F150_PROF_BOSCH_GAS)) {
+         /* 1) F 系 22 40 00 水温/转速补充解码（兼容任意软件版本帧长） */
+@@ -2687,7 +2783,7 @@
+                 conn_ok_ms = sdata_clock_ms();
+                 /* F0 definitions require a fresh identity on every connection,
+                  * including a voluntary background polling gap. */
+-                if (!warm || g_sd.engine_map == MAP_MSS60) {
++                if (!warm || g_sd.engine_map == MAP_MSS60 || g_sd.engine_map == MAP_DDE606) {
+                     sdata_mutex_lock(&g_sd_mtx);
+                     g_sd.consec_most_errs = 0;
+                     (void)sdata_autoprobe_maybe_revive(&g_sd.ap, &g_sd.map, conn_ok_ms, 1u);
+@@ -2700,6 +2796,10 @@
+                 if (poll_cancelled()) continue;
+                 push_ui();
+             } else {
++                if (!g_sd.ever_connected) {
++                    sdata_str_copy(g_sd.m57_identity, sizeof(g_sd.m57_identity), "NO_SESSION");
++                    m57_report();
++                }
+                 (void)apply_native_cds_fallback();
+                 (void)poll_local_cic_volt_hsfz();
+                 if (poll_cancelled()) continue;
+@@ -2719,6 +2819,7 @@
+         }
+         if (g_sd.tel.moip_connected) {
+             poll_rules_round();
++            m57_report();
+         }
+         if (poll_cancelled()) continue;
+         (void)apply_native_cds_fallback();
+@@ -2947,7 +3048,7 @@
+     g_sd.qnx_allowed = sdata_qnx_chan_supported();
+     g_sd.use_qnx_channel = g_sd.qnx_allowed;
+     g_sd.poll_interval_ms = 350u;
+-    g_sd.skip_wide_scan = 0;
++    g_sd.skip_wide_scan = SD_M57_T1;
+
+ #ifdef SDATA_HOST_TEST
+     g_sd.skip_wide_scan = 1;
+@@ -2990,11 +3091,14 @@
+     g_sd.no_split = sdata_file_exists(g_sd.path_no_split);
+     update_poll_mode_locked();
+     load_lang_cfg();
++    if (!sdata_file_exists(g_sd.path_lang_cfg)) g_sd.lang = SDATA_LANG_EN;
++    make_path(g_sd.m57_path, sizeof(g_sd.m57_path), g_sd.data_dir, "M57T1.txt");
+     if (sdata_pid_map_load_file(&g_sd.map, g_sd.path_pid_map) == 0) {
+         loaded_custom_map = 1;
+-        g_sd.stock_s65_template = stock_s65_template(&g_sd.map);
++        g_sd.stock_s65_template = !SD_M57_T1 && stock_s65_template(&g_sd.map);
++        g_sd.stock_diesel_template = stock_diesel_template(&g_sd.map);
+     } else {
+-        sdata_pid_map_load_universal_autoprobe(&g_sd.map);
++        sdata_pid_map_load_dde7_uds(&g_sd.map);
+     }
+
+     sdata_native_init(host->user, &native_log_cb);
+@@ -3004,10 +3108,12 @@
+     sdata_str_copy(g_sd.hint, sizeof(g_sd.hint), "Connecting mtp03...");
+     sdata_mutex_unlock(&g_sd_mtx);
+
+-    core_log("v1.1.10");
+-    core_log(g_sd.poll_background ? "v1.1.10 background polling on" : "v1.1.10 foreground only");
++    sdata_str_copy(g_sd.m57_identity, sizeof(g_sd.m57_identity), "WAITING");
++    m57_report();
++    core_log("v1.1.10-M57T1");
++    core_log(g_sd.poll_background ? "v1.1.10-M57T1 background polling on" : "v1.1.10-M57T1 foreground only");
+     core_log(loaded_custom_map ? "Loaded custom pid_map.ini"
+-                               : "Loaded built-in universal BMW CIC autoprobe table");
++                               : "M57T1 standard diesel rules pending identification");
+
+     if (sdata_thread_start(&g_sd.worker, &worker_main, (void *)0) != 0) {
+         sdata_mutex_lock(&g_sd_mtx);
+diff --git a/tests/test_polling.py b/tests/test_polling.py
+--- a/tests/test_polling.py
++++ b/tests/test_polling.py
+@@ -956,6 +956,65 @@
+             self.assertIn("5.9 L", fuel)
+             self.assertNotIn((0x12, "224000"), srv.requests_seen)
+
++    def test_m57t1_template_and_edit(self):
++        template = Path(__file__).resolve().parents[1] / "profiles/pid_maps/diesel_m57_n47_n57_dde.ini"
++        original = template.read_bytes().replace(b"\n", b"\r\n")
++        for edited in (False, True):
++            with self.subTest(edited=edited):
++                srv = self.server(M57)
++                ini = original.replace(b",6500,", b",6400,") if edited else original
++                (self.path / "pid_map.ini").write_bytes(ini)
++                with self.plugin(srv) as send:
++                    send("F")
++                    self.wait(lambda: "5.9 L" in send("D")[3], "KOMBI")
++                    report = (self.path / "M57T1.txt").read_text()
++                    self.assertIn("ident=DDE606", report)
++                    self.assertIn("config=CUSTOM" if edited else "config=GENERIC_9", report)
++                    self.assertIn("map=CUSTOM" if edited else "map=DDE606", report)
++                    self.assertEqual((0x12, "2C10009E0095") in srv.requests_seen, not edited)
++                    if not edited:
++                        self.assertIn("WT=OK\nOIL=OK\nRPM=OK", report)
++                        self.assertIn("720 rpm", send("D")[1])
++                    self.assertEqual((self.path / "pid_map.ini").read_bytes(), ini)
++
++    def test_m57t1_standard_only(self):
++        class Unknown(M57):
++            exact = False
++            def _make_ecu_reply(self, ecu, req):
++                if ecu == 0x12 and req == bytes.fromhex("1A80"):
++                    ident = bytearray(super()._make_ecu_reply(ecu, req))
++                    ident[-17:] = b"SENSITIVE12345678"
++                    return bytes(ident)
++                if ecu == 0x12 and req == bytes.fromhex("22F405"):
++                    return bytes.fromhex("62 F4 05 6C")
++                return super()._make_ecu_reply(ecu, req)
++        srv = self.server(Unknown)
++        with self.plugin(srv) as send:
++            send("F")
++            self.wait(lambda: "5.9 L" in send("D")[3], "KOMBI")
++            self.assertIn("68 °C", send()[3])
++            report = (self.path / "M57T1.txt").read_text()
++            self.assertIn("ident=UNKNOWN", report)
++            self.assertIn("map=STANDARD", report)
++            self.assertIn("WT=OK\nOIL=NRC\nRPM=NRC", report)
++            self.assertNotIn("SENSITIVE", report)
++            self.assertNotIn(b"SENSITIVE".hex().upper(), report)
++            self.assertTrue({s for e,s in srv.requests_seen if e == 0x12} <=
++                            {"1A80", "22F150", "22F442", "22F405", "22F45C", "22F40C", "22F40D"})
++
++    def test_m57t1_no_reply(self):
++        class Silent(M57):
++            def _make_ecu_reply(self, ecu, req):
++                if ecu == 0x12:
++                    return None
++                return super()._make_ecu_reply(ecu, req)
++        srv = self.server(Silent)
++        with self.plugin(srv) as send:
++            send("F")
++            self.wait(lambda: "ident=NO_REPLY" in (self.path / "M57T1.txt").read_text(), "no DDE reply", 10)
++            self.assertFalse(any(s.startswith("2C10") for _, s in srv.requests_seen))
++            self.assertIn("--", send()[3])
++
+     def test_issue9_other_bosch(self):
+         srv = self.server(M57)
+         srv.exact = False
+@@ -964,8 +1023,10 @@
+             self.wait(lambda: (0x60, "210A") in srv.requests_seen, "KOMBI")
+             send("R")
+             self.assertIn("--", send()[3])
+-            self.assertIn((0x12, "224000"), srv.requests_seen)
+-            self.assertIn((0x12, "225805"), srv.requests_seen)
++            # M57T1 keeps unknown Bosch ECUs on the standard read path.
++            self.assertNotIn((0x12, "224000"), srv.requests_seen)
++            self.assertNotIn((0x12, "225805"), srv.requests_seen)
++            self.assertIn((0x12, "22F405"), srv.requests_seen)
+             self.assertFalse(any(s.startswith("2C10") for _, s in srv.requests_seen))
+
+     def test_issue9_keep_custom(self):
+diff --git a/tools/make_install_usb.py b/tools/make_install_usb.py
+--- a/tools/make_install_usb.py
++++ b/tools/make_install_usb.py
+@@ -282,7 +282,7 @@
+   echo "$1" >> "$USB/SD116.TXT"
+ }
+
+-progress "=== BMW CIC Sport Data v1.1.10 USB Installer SD116 ==="
++progress "=== BMW CIC Sport Data v1.1.10-M57T1 USB Installer SD116 ==="
+ date 2>/dev/null || true
+ uname -a 2>/dev/null || true
+ echo "USB=$USB"
+@@ -474,6 +474,19 @@
+ # 3. Back up existing logs/configs only after the build and connector checks.
+ if [ -d "$HDD_DIR" ]; then
+   [ -d "$EXPORT_DIR" ] || mkdir "$EXPORT_DIR" 2>/dev/null || true
++  # A report is usable only after a verified copy. Never mistake a previous
++  # vehicle's USB file for a successful export on this run.
++  report=M57T1.txt
++  dest="$EXPORT_DIR/$report"
++  if [ ! -s "$HDD_DIR/$report" ]; then
++    progress "REPORT_NOT_READY $report"
++  elif [ ! -d "$dest" ] && cp "$HDD_DIR/$report" "$dest.new" 2>/dev/null &&
++       files_match "$dest.new" "$HDD_DIR/$report" && mv -f "$dest.new" "$dest"; then
++    progress "REPORT_EXPORTED $report"
++  else
++    rm -f "$dest.new" 2>/dev/null || true
++    progress "REPORT_COPY_FAILED $report"
++  fi
+   for f in probe_hits.txt sdata.log shim.log native_try.lock top_bar.cfg split_bar.cfg poll_bg.cfg top_temp.cfg lang.cfg pid_map.ini hmi_profile.ini did_scan.done; do
+     if [ -f "$HDD_DIR/$f" ]; then
+       cp "$HDD_DIR/$f" "$EXPORT_DIR/$f" 2>/dev/null || true
+@@ -494,11 +507,8 @@
+ if [ ! -f "$HDD_DIR/pid_map.ini" ]; then
+   inst_file "$SRC/pid_map.ini" "$HDD_DIR/pid_map.ini" 644 0 || fail "FAIL_COPY_PIDMAP" "failed to install pid_map.ini"
+   echo "INFO: deployed default universal pid_map.ini"
+-elif [ "$CONNECTOR_ID" != 124 ] && ! has_active_pid_rules "$HDD_DIR/pid_map.ini"; then
+-  inst_file "$SRC/pid_map.ini" "$HDD_DIR/pid_map.ini" 644 0 || fail "FAIL_COPY_PIDMAP" "failed to refresh pid_map.ini"
+-  echo "INFO: refreshed comment-only pid_map.ini"
+ else
+-  echo "INFO: preserved customized pid_map.ini"
++  echo "INFO: M57T1 preserved installed pid_map.ini"
+ fi
+
+ # Build 51 stays on the main page. Keep its original profile and startup guard.
+@@ -596,8 +606,7 @@
+ fi
+
+ if [ "$CHANGED" -eq 1 ] && [ "$CONNECTOR_ID" != 124 ]; then
+-  rm -f "$HDD_DIR/shim.log" "$HDD_DIR/native_try.lock"
+-  echo "INFO: cleared old shim.log & native_try.lock for fresh boot (kept user configs)"
++  echo "INFO: M57T1 preserved existing startup guard and log"
+ fi
+
+ echo "--- Plugins dir after ---"
+@@ -1036,195 +1045,27 @@
+ fi
+ """
+
+-README_INSTALL = """BMW CIC Sport Data v1.1.10
+-==========================
+-
+-[Русский · 8,8″ · #11]
+-На главном экране сокращены четыре строки. Статус прогрева и запас хода теперь
+-занимают меньше места. «Нет проф.» означает, что для верхней строки и разделённого
+-экрана нет подходящего профиля. На B1107 Build 11 показания доступны на главном экране.
+-Обновление с v1.1.8 или v1.1.9 не требует удаления. Выбранный язык сохранится.
+-
+-俄语主页为水温状态和续航留出更多空间，缩短了顶栏和分屏缺少配置时的提示。
+-v1.1.8 和 v1.1.9 可直接覆盖，保留语言选择。B1107 Build 11 默认只使用主页。
+-The Russian main page uses shorter rows for coolant, range and both profile notices.
+-Upgrade directly from v1.1.8 or v1.1.9 to keep your language setting.
+-
+-[E92 M3 · S65 / MSS60]
+-保留 #14 车主实测的转速、水温和机油温度读法。匹配该发动机电脑后自动启用。
+-可从 v1.1.8 和 v1.1.8-I14T1 直接覆盖，保留默认 pid_map.ini 即可。原 S65/S85 候选模板也能自动切换。
+-手动修改的有效规则优先。不要同时用 Live Monitor、INPA 等软件采集，以免争用临时测量块。
+-车主已验证暖机工况，冷启动和其他 MSS60 版本尚待确认。S85/MSS65 仍使用原有候选规则。
+-
+-The matching E92 M3 now reads RPM, coolant temperature and engine oil temperature automatically.
+-Upgrade in place from v1.1.8 or v1.1.8-I14T1. Keep the default pid_map.ini or the unmodified
+-S65/S85 template. Edited active rules take priority. Stop other diagnostic clients such as
+-Live Monitor and INPA before polling. The owner tested a warm engine. Cold starts, other
+-MSS60 variants and S85/MSS65 remain unconfirmed.
+-
+-[Русский]
+-Откройте «Информация об автомобиле» → Sport Data. Выберите восьмую строку и нажимайте
+-на контроллер iDrive, пока не появится «Русский». Если сейчас выбран English, нажмите
+-дважды. Даже если вместо букв видны квадраты, выберите ту же строку ещё раз.
+-Выбор сохраняется после перезапуска. Язык самого CIC менять не нужно.
+-
+-Для установки скопируйте copie_scr.sh и папку SDATA целиком в корень чистой флешки
+-FAT32. Припаркуйтесь, обеспечьте стабильное питание, дождитесь полной загрузки CIC
+-и вставьте флешку в USB-разъём в бардачке. Дождитесь перезапуска и извлеките флешку.
+-Можно обновиться с v1.1.8, v1.1.8-I14T1 или Test1 для E70 N62_TUE2 без предварительного удаления.
+-Для отображения русских букв нужна поддержка кириллицы в CIC.
+-
+-第 8 行可切换俄语，重启后保留选择。车机需支持西里尔字母。原车系统语言不变。
+-Select row 8 to cycle through the languages. From English, press twice for Русский.
+-Your choice survives restarts. The CIC font must support Cyrillic.
+-
+-开启 Sport Data 的右侧分屏后，支持改名的原车「分屏显示内容」菜单会把「旅程电脑」
+-这一项显示为 Sport Data。右侧标题保留原车「旅程电脑」。首次打开或菜单仍显示原名时，
+-直接选「旅程电脑」即可。左推旋钮返回左侧查看五项读数。关闭叠加后恢复原车旅程数据，
+-下次打开菜单时恢复原名。右推、左推和内容选择仍由 iDrive 控制。
+-
+-With the overlay on, supported CIC units show Sport Data in place of Trip computer
+-in the stock splitscreen selection menu. The heading stays Trip computer. On first
+-use, or if the menu still shows Trip computer, select that item. Move left to see the
+-five readings. Turn the overlay off to restore the trip data and the original name
+-when you next open the menu. iDrive still controls focus and content selection.
+-
+-保留 v1.1.5 Hotfix 1 的分屏读数稳定和断线重试修复。曾经读到的数据中断后会重试，
+-发动机和仪表连续多轮同时失联时会尝试重连。过期数据仍显示 --。
+-
+-The v1.1.5 Hotfix 1 fixes remain in place. Factory trip updates no longer overwrite
+-the five pinned readings. Sport Data retries previously working readings after a
+-dropout and attempts to reconnect after sustained loss of both engine and cluster
+-data. Expired readings still show --.
+-
+-海外 F10（#3、#4）在原生诊断通道无应答时尝试本机 TCP。已识别的 F 系柴油电脑
+-采用标准只读数据。匹配的 E 系 DDE7（含 X1 E84 20d）使用独立测量表。保留转速。
+-E70 X5 4.8i 的匹配版本 N62_TUE2 支持水温、转速，机油温度显示 --。
+-若文字是方块，可在第 8 行切换英文。缺少支持的车机布局时请使用主页。
+-
+-For overseas F10s (#3 and #4), a silent native connection now triggers a local TCP
+-retry. Recognized F-series diesels use standard readouts. Supported E-series DDE7
+-variants, including X1 E84 20d, use their own measurement blocks. RPM stays on screen.
+-Matching E70 X5 4.8i N62_TUE2 units report coolant and RPM. Oil stays blank.
+-If the text looks like boxes, select Русский or English on row 8. Use the main page on
+-firmware without a supported native layout. Active custom PID rules take priority.
+-
+-E61 525d（#9）使用默认设置即可自动匹配相应的 M57 DDE606 硬件。
+-此车的 B1107 Build 11 请在「车辆信息 -> Sport Data」主页查看。车主已反馈能看到水温、油温和转速。
+-请保留默认 pid_map.ini。自行启用的标定优先。无法取得有效读数时显示 --。
+-
+-For the E61 525d in #9, leave pid_map.ini at its default. The matching M57 DDE606
+-uses the built-in profile. A custom active map takes priority. On B1107 Build 11,
+-check Vehicle Information -> Sport Data. The owner reported coolant, oil and RPM readings.
+-Missing readings show --. If needed, export sdata.log and probe_hits.txt after the update.
+-
+-将同一包的 copie_scr.sh 和整个 SDATA 文件夹直接复制到空白 FAT32 U 盘根目录。
+-停好车并等 CIC 完全启动，再插入手套箱 USB 口。保持供电，等写入和重启完成再拔盘。
+-可从通用版 v1.1.3、v1.1.4、v1.1.5（含 Hotfix 1）、v1.1.6、v1.1.7、v1.1.8、v1.1.8-I14T1、E70 N62_TUE2 Test1 以及 RightFocus-Test3 或 Recovery-Test1/2 直接覆盖升级。
+-v1.1.10 会在 U 盘根目录的 SD116.TXT 追加每次运行记录。
+-请从最后一段 SD116 START 看起。
+-  INSTALLED_REBOOTING    文件已更新，准备重启。重启后检查分屏。
+-  UP_TO_DATE_NO_REBOOT   本次检查文件一致，无需重启。上一段可能记录了刚完成的更新。
+-  NO_REBOOT_FLAG         检测到 SDATA/noreboot.off，已按设置跳过重启。
+-  FAIL_LAYOUT            同盘缺少匹配的 SDATA/install.sh，请重新完整解压。
+-  FAIL_MULTIPLE_USB      同时发现多个 SD116 安装盘，请只接一个。
+-  FAIL_USB_WRITE         请检查 U 盘是否可写及剩余空间。
+-  FAIL_MISSING_*         文件缺失或为空，请重新完整解压。
+-  FAIL_HELPER            校验程序复制或自检失败，已停止更新。
+-  其他 FAIL 或 WARN       保留 SD116.TXT、SDATA_INSTALL.log 和 DONE 排查。
+-没有新记录时，检查根目录、U 盘格式、可写性和手套箱 USB 口。
+-
+-Install directly over the standard v1.1.3, v1.1.4, v1.1.5 (including Hotfix 1), v1.1.6, v1.1.7, v1.1.8,
+-v1.1.8-I14T1, E70 N62_TUE2 Test1, RightFocus-Test3 or Recovery-Test1/2. Use the complete package from one ZIP.
+-Check the last SD116 START block in SD116.TXT. INSTALLED_REBOOTING means an update was
+-applied. UP_TO_DATE_NO_REBOOT means the files already matched on this pass. Check earlier
+-blocks after a restart. For a failure, keep SD116.TXT, SDATA_INSTALL.log and DONE if present.
+-If no new record appears, check the USB root, format, write access and glovebox port.
+-
+-[English]
+-- Persistent native HmiMain PluginApp (Vehicle Information -> Sport Data).
+-  Unplug the USB after install to keep your glovebox USB free for CarPlay!
+-- Prerequisite: CIC coding must have REMOTE_HMI = aktiv (same as bmw-cic-mmi CarPlay).
+-- Universal across CIC firmware versions (C08..C1A):
+-  * Copy all three manifests. The installer selects MOST ID 17 on B0909-500-0920E Build 84,
+-    ID 124 on B1003-500-0947B Build 51 and ID 0 on other or unknown builds.
+-    Build 51 uses the Sport Data main page only. Its stock clock and split pane stay in place.
+-    Upgrades on this build preserve hmi_profile.ini and native_try.lock.
+-  * Status-bar clock slot & Splitscreen auto-match hmi_profile.ini (built-in: B0909/CIC.C0D, B1009/K10234C, B1203 Build 72 & Build 105).
+-    Unknown firmware keeps the stock clock and split pane.
+-  * Oil temperature, RPM and speed show live values. Coolant status including Ready remains.
+-    To use another diagnostic app, set Sport Data -> Background polling -> Off and leave the page.
+-    On (default) leaves short gaps between background batches. With both displays off, polling stops on exit.
+-    Your preference survives a reboot. Tested in simulation, pending F10 535d verification.
+-  * Enable the factory split screen and turn on Sport Data -> Splitscreen. If Trip computer is
+-    already selected, the readings appear without opening the menu. To switch from another view,
+-    move right, press the controller and choose Splitscreen content -> Sport Data. If the item
+-    still reads Trip computer, select it instead. Move left to return to the main pane.
+-    Only the menu item changes on supported units. The overlay requires one of the four built-in
+-    layouts. Other builds retain the factory split screen.
+-  * To prepare a status-bar profile for another firmware, dump HmiMain using the
+-    read-only dumper USB and run tools/gen_hmi_profile.py -> place hmi_profile.ini in SDATA/.
+-  * The four profiles are built in. Reference files are available under profiles/hmi_profiles/ in the source repository.
+-- Upgrade behavior:
+-  * Existing customized pid_map.ini on CIC is preserved on upgrade (uninstall first to switch templates).
+-  * Except on the Build 51 above, SDATA/hmi_profile.ini on the USB replaces the existing profile
+-    after a backup attempt to SDATA_EXPORT/.
+-- Strictly read-only diagnostic allowlist (1A / 21 / 22 / 2C10 / 2C01|03(F2xx/F3xx) / 3E only). 0x14 & writes blocked.
+-- Only the selected manifest is installed in Plugins/SDP. The installer leaves CPL and AAP files untouched.
+-  Check SDATA_INSTALL.log for the HMI build, detection source and connector id.
+-  FAIL_ID17_IN_USE or FAIL_ID124_IN_USE indicates a connector conflict. FAIL_MANIFEST_ID means
+-  the selected file is missing or incorrect. FAIL_B1003_BUILD indicates inconsistent firmware data
+-  or an unconfirmed ID 124 upgrade. FAIL_B1003_LAYOUT indicates a nonstandard plugin layout.
+-  These checks stop installation before changing any installed plugin.
+-- Language toggle (简体中文 / English / 繁體中文 / Русский) built into the main page (persists to lang.cfg).
+-
+-Install steps:
+-1. Copy copie_scr.sh and the complete SDATA directory to the root of a clean FAT32 USB drive.
+-2. Turn ignition ON, let CIC finish booting, plug into the GLOVEBOX USB port.
+-3. Keep power stable while the installer checks the firmware. Reading flash can take extra time.
+-   If files changed, wait for CIC to restart and USB activity to stop before unplugging. Identical files skip the reboot.
+-   * Built-in byte-level check skips reboot if the USB stays plugged in (no reboot loop).
+-   * To disable auto-reboot, place an empty file named noreboot.off inside SDATA/.
+-4. Open iDrive -> Vehicle Information -> Sport Data!
+-
+-[简体中文]
+-- 直接写入 CIC 内部持久运行（装完即可拔掉 U 盘，把原车手套箱 USB 口空出来接 CarPlay）。
+-- 前置条件：CIC 编码需为 REMOTE_HMI = aktiv（与 bmw-cic-mmi CarPlay 相同）。
+-- 全系 CIC 通用（C08~C1A）：
+-  * 请将三份 manifest 一起复制到 U 盘。安装时自动匹配 MOST 连接器。B0909-500-0920E Build 84 用 17，
+-    B1003-500-0947B Build 51 用 124，其他版本及识别不到的版本用 0。
+-    该 Build 51 仅启用 Sport Data 主页面，保留原车顶栏和分屏，升级时保留 hmi_profile.ini 和 native_try.lock。
+-  * 顶部时间旁框与右侧分屏通过 11 符号指纹动态匹配 hmi_profile.ini（内置实车已验 B0909/CIC.C0D、B1009/K10234C、B1203 Build 72 与 Build 105）。
+-    无法匹配固件时保留原车顶栏和分屏。
+-  * 油温、转速、车速只显示实时值，保留水温旁的就绪等状态提示。
+-    使用其他诊断应用前，把 Sport Data -> 后台数据采集切到关闭，再退出页面。
+-    默认开启时，后台分批采集，批次之间会短暂断开。两个显示都关闭时退出页面会停止采集。
+-    重启后保留设置。已完成模拟测试，F10 535d 实车待验证。
+-  * 保持原车分屏开启，在 Sport Data 中打开「右侧分屏」。若原来选的是「旅程电脑」，
+-    会直接显示五项读数，无需重选。若右侧是地图等其他内容，右推并按下旋钮，
+-    在「分屏显示内容」里选择 Sport Data。仍显示原名时选「旅程电脑」，再左推返回。
+-    仅在支持改名的车机上更改菜单项。分屏叠加支持四种内置布局，其他固件保留原车分屏。
+-  * 如需在其他固件适配顶栏，用只读提取盘导出 HmiMain（或 fs0.img）并运行 tools/gen_hmi_profile.py，
+-    将生成的 hmi_profile.ini 放入 SDATA/ 目录即可。
+-  * 四套配置均已内置，参考文件见源码仓库的 profiles/hmi_profiles/。
+-- 升级说明：
+-  * 升级时默认保留车机上已自定义的 pid_map.ini（如需更换模板请先用卸载盘清理）。
+-  * 除上述 Build 51 外，手动放入 SDATA/hmi_profile.ini 会覆盖更新车机配置，更新前尝试备份到 SDATA_EXPORT/。
+-- 严格只读诊断白名单（仅 1A/21/22/2C10/2C01|03(F2xx/F3xx)/3E），永久禁绝 0x14 清码与一切写/刷写服务。
+-- 只把选中的配置装进 Plugins/SDP，不改动 CarPlay 和 Android Auto 文件。
+-  在 SDATA_INSTALL.log 里查 HMI build、source 和 connector id 可确认识别结果。
+-  FAIL_ID17_IN_USE 或 FAIL_ID124_IN_USE 表示连接器冲突，FAIL_MANIFEST_ID 表示所选配置缺失或 ID 不符。
+-  FAIL_B1003_BUILD 表示版本信息冲突或无法确认原有 ID 124 适用，FAIL_B1003_LAYOUT 表示插件目录结构不兼容。
+-  遇到这些情况，安装器都会在改动车机插件前停止。
+-- 主页面内置「界面语言」按钮，支持简体中文 / English / 繁體中文 / Русский 四语一键循环切换并持久化。
+-
+-安装步骤：
+-1. 将 copie_scr.sh 和整个 SDATA 文件夹复制到 FAT32 格式 U 盘根目录。
+-2. 车辆通电启动 CIC 后，插入手套箱 USB 口。
+-3. 识别固件期间保持供电，读取闪存时可能稍久。安装有变化时会自动重启，等重启完成、U 盘停止读写后再拔盘。内容一致会跳过重启。
+-   * 重启后若再次扫描，安装器会逐字节比对文件。内容一致时会跳过重启。
+-   * 如希望关闭自动重启，可在 SDATA/ 目录下放一个空文件 noreboot.off。
+-4. 在 iDrive 进入「车辆信息 -> Sport Data」即可使用！
++README_INSTALL = """BMW CIC Sport Data v1.1.10-M57T1
++E60 535d / E61 525d with CIC and M57 diesel, test build for #9 and #16
++
++1. Keep the existing pid_map.ini. Extract copie_scr.sh and the whole SDATA folder
++   to the root of a clean FAT32 drive. Do not mix files from other builds.
++2. Park, keep power stable and wait for CIC to start. Insert the drive in the
++   glovebox USB port. Wait for installation, reboot and USB activity to finish.
++3. Remove the drive. With the car parked outdoors, close other diagnostic tools
++   and open Vehicle Information > Sport Data for 60 seconds at idle. Row 8
++   changes language. English is the default unless a language has been saved.
++4. Reinsert the same drive. After USB activity ends, check SD116.TXT and look
++   for SDATA_EXPORT/M57T1.txt. UP_TO_DATE_NO_REBOOT is normal on reinsertion.
++   Use the file only if this run says REPORT_EXPORTED M57T1.txt in SD116.TXT.
++   Send just M57T1.txt, your model and year, and the readings you saw. Please
++   keep other logs private as they may contain vehicle identifiers.
++
++Only the confirmed DDE606 identity selects the E61 measurement profile. The
++original nine-rule diesel template can now switch in memory without rewriting
++the vehicle's file. Edited maps take priority. With the default map, other
++controllers use standard readings only. A missing value stays --. This build
++has not been verified on your car. No DPF regeneration feature is included.
+
+ License: MITNC-NC-1.0 (Non-Commercial, see LICENSE)
+ """

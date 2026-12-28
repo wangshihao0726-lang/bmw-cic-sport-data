@@ -1,0 +1,933 @@
+diff --git a/include/sdata/hmi_profile.h b/include/sdata/hmi_profile.h
+--- a/include/sdata/hmi_profile.h
++++ b/include/sdata/hmi_profile.h
+@@ -119,6 +119,9 @@
+ void sdata_hmi_profile_load_builtin_b0909(sdata_hmi_profile_t *p);
+ void sdata_hmi_profile_load_builtin_b1203(sdata_hmi_profile_t *p);
+ void sdata_hmi_profile_load_builtin_b1203_b105(sdata_hmi_profile_t *p);
++void sdata_hmi_profile_load_builtin_b1107(sdata_hmi_profile_t *p);
++int  sdata_hmi_profile_match_b1107(sdata_hmi_profile_t *p,
++                                   const uint32_t syms11[SDATA_HMI_SYM_COUNT], uint32_t adapter);
+ void sdata_hmi_profile_load_builtin_b1009(sdata_hmi_profile_t *p);
+ int  sdata_hmi_profile_validate(const sdata_hmi_profile_t *p);
+ int  sdata_hmi_profile_matches_syms(const sdata_hmi_profile_t *p, const uint32_t syms11[SDATA_HMI_SYM_COUNT]);
+diff --git a/include/sdata/statusbar_b0909.h b/include/sdata/statusbar_b0909.h
+--- a/include/sdata/statusbar_b0909.h
++++ b/include/sdata/statusbar_b0909.h
+@@ -196,6 +196,38 @@
+ #define SDATA_B1203_B105_FN_FUEL_GET           0x08bf0038u
+ #define SDATA_B1203_B105_FN_FKTIDS_GET         0x08d18600u
+
++/* CIC HIGH B1107-501-1121A Build 11, Rev 58135. UI only, 12-symbol match. */
++#define SDATA_B1107_ZTV_STATUSBAR_CTRL    0x091e22a8u
++#define SDATA_B1107_ZTV_STATUSBAR_NORMAL  0x091f02f8u
++#define SDATA_B1107_ZTV_STATUSBAR_MAP     0x091f04f4u
++#define SDATA_B1107_SYM_CTRL_DIR          0x092e03ccu
++#define SDATA_B1107_ZTV_CGFXLABEL         0x091fc854u
++#define SDATA_B1107_ZTV_CHMILIST          0x091ba470u
++#define SDATA_B1107_ZTV_BC2_CTRL          0x09196ec8u
++#define SDATA_B1107_ZTV_SPLITSCREEN_CTRL  0x091e1d0cu
++#define SDATA_B1107_ZTV_LOCAL_CONN        0x0923533cu
++#define SDATA_B1107_ZTV_GEN_MSGR          0x092478c4u
++#define SDATA_B1107_ZTV_CHMITIMER         0x0922c040u
++#define SDATA_B1107_ZTV_COMM_ADAPTER      0x092354acu
++#define SDATA_B1107_FN_HMISTR_CTOR        0x081f9738u
++#define SDATA_B1107_FN_HMISTR_ISEMPTY     0x08283f40u
++#define SDATA_B1107_FN_HMISTR_DTOR        0x081f9270u
++#define SDATA_B1107_FN_HMISTR_ASSIGN_U16  0x081fe974u
++#define SDATA_B1107_FN_BAR_NORMAL_UPD     0x08a58d00u
++#define SDATA_B1107_FN_BAR_MAP_UPD        0x08a5ca98u
++#define SDATA_B1107_FN_BAR_TRIGGER_UPD    0x08ac40c0u
++#define SDATA_B1107_FN_TIMER_SET          0x08246d0cu
++#define SDATA_B1107_FN_TIMER_KILL         0x08246cdcu
++#define SDATA_B1107_FN_ASTR_CTOR          0x081f3cc8u
++#define SDATA_B1107_FN_ASTR_DTOR          0x081f9218u
++#define SDATA_B1107_FN_CTRLDIR_FIND       0x0895cc20u
++#define SDATA_B1107_FN_LISTCELL_CTOR      0x088fa7a0u
++#define SDATA_B1107_FN_LISTCELL_DTOR      0x088faab4u
++#define SDATA_B1107_FN_LIST_FIND_CMD      0x088eeb78u
++#define SDATA_B1107_FN_LIST_SET_TEXT      0x088ed794u
++#define SDATA_B1107_FN_LISTLOCK_CTOR      0x08228040u
++#define SDATA_B1107_FN_LISTLOCK_DTOR      0x081f4264u
++
+ /*
+  * CIC K10234C (B1009-500-1023AJ Build 100) 离线 SH-4 反汇编实证符号、内部函数、偏移与 Proxy 遥测表。
+  * 属于 B1203 架构族，但 CHmiControllerBase 比 B1203 小 4B 且适配器/定时器偏移不同，
+diff --git a/src/core/hmi_native_b0909.c b/src/core/hmi_native_b0909.c
+--- a/src/core/hmi_native_b0909.c
++++ b/src/core/hmi_native_b0909.c
+@@ -1,16 +1,8 @@
+ /*
+- * BMW CIC 通用原生 HMI GUI 主线程桥接实现（运行时 dlsym + 动态 Profile 驱动）。
+- *
+- * 重要安全保证：
+- *   - 全部 HmiMain 对象读写仅在 CHmiTimer 回调（即 HMI GUI 主线程）内执行
+- *   - 启动时运行时 dlsym 解析 14 个导出符号，并以 11 符号指纹精确匹配
+- *     外部 hmi_profile.ini 或内置已实车验证的 B0909 Profile；不匹配则静默降级
+- *   - 实时从 _ZTV9CGfxLabel 与 _ZTV8CHmiList 读取并交叉校验全部关键虚表槽位非空
+- *   - 仅对 m_TimeAmPmLabel / m_Navi_TimeAmPmLabel 实例克隆虚表拦截 setText，
+- *     启用态无条件拦回 24h 空串与 12h "AM"/"PM" 覆盖；卸载时等待在途回调退出并核对实时全局指针再还原
+- *   - 仅在「空 <-> 非空」转换时调用 repositionTimeLabels，数值变化仅更新文本 + triggerUpdate
+- *   - 独立检测 m_Navi_TimeAmPmLabel 晚就绪并补刷
+- *   - 严格构造 CHmiString 后再调用 CGfxLabel::getText
++ * BMW CIC HIGH B1107 Build 11 native UI test for #11 and #19.
++ * The B1203 family uses the Normal/Map peer and list methods. No B0909
++ * label slots or external profile are used. Validate all twelve symbols
++ * before accessing the profile-specific slots and object offsets.
+  *   - 采用纯只读无断言 THmiMap::find 查找控制器（绝不触发 CHmiAssert）
+  *   - 右侧仅在无焦点、原车列表就绪时更新数值和单位，保留原车标题，仅在分屏菜单可见时替换旅程电脑条目
+  *   - 内置启动防循环重启熔断器 (native_try.lock)：写锁失败即放弃 arm；连续 2 次未完成
+@@ -569,7 +561,6 @@
+     void *self;
+     uint32_t syms11[SDATA_HMI_SYM_COUNT];
+     sdata_hmi_profile_t cand;
+-    void **lbl_vt;
+     void **list_vt;
+     int matched = 0;
+
+@@ -584,12 +575,6 @@
+         return 0;
+     }
+
+-    g_nat.sym_active_statusbar = (uintptr_t)dlsym(self, "_ZN16CPeerL6StatusBar16m_activStatusBarE");
+-    g_nat.sym_time_hours_lbl   = (uintptr_t)dlsym(self, "_ZN16CPeerL6StatusBar16m_TimeHoursLabelE");
+-    g_nat.sym_time_sep_lbl     = (uintptr_t)dlsym(self, "_ZN16CPeerL6StatusBar20m_TimeSeparatorLabelE");
+-    g_nat.sym_time_min_lbl     = (uintptr_t)dlsym(self, "_ZN16CPeerL6StatusBar18m_TimeMinutesLabelE");
+-    g_nat.sym_time_ampm_lbl    = (uintptr_t)dlsym(self, "_ZN16CPeerL6StatusBar15m_TimeAmPmLabelE");
+-    g_nat.sym_navi_ampm_lbl    = (uintptr_t)dlsym(self, "_ZN16CPeerL6StatusBar20m_Navi_TimeAmPmLabelE");
+     g_nat.sym_ctrl_dir         = (uintptr_t)dlsym(self, "_ZN18CHmiControllerBase22m_pControllerDirectoryE");
+     g_nat.ztv_cgfxlabel        = (uintptr_t)dlsym(self, "_ZTV9CGfxLabel");
+     g_nat.ztv_chmilist         = (uintptr_t)dlsym(self, "_ZTV8CHmiList");
+@@ -598,108 +583,10 @@
+     g_nat.ztv_split_model      = (uintptr_t)dlsym(self, "_ZTV12CSplitscreen");
+     g_nat.fn_bc2_units = dlsym(self, "_ZN28CVehBoardComputer2Controller14onCurrentUnitsEP17CSvcFunctionProxy");
+     g_nat.ztv_local_conn       = (uintptr_t)dlsym(self, "_ZTV24CLocalPluginAppConnector");
+-    g_nat.ztv_local_msgr       = (uintptr_t)dlsym(self, "_ZTV15CLocalMessenger");
+     g_nat.ztv_chmitimer        = (uintptr_t)dlsym(self, "_ZTV9CHmiTimer");
+
+-    /* 分支 1：B0909 家族（14 个导出符号齐全，100% 保持原逻辑） */
+-    if (g_nat.sym_active_statusbar && g_nat.sym_time_hours_lbl &&
+-        g_nat.sym_time_sep_lbl     && g_nat.sym_time_min_lbl   &&
+-        g_nat.sym_time_ampm_lbl    && g_nat.sym_navi_ampm_lbl  &&
+-        g_nat.sym_ctrl_dir         && g_nat.ztv_cgfxlabel      &&
+-        g_nat.ztv_chmilist         && g_nat.ztv_bc2_ctrl       &&
+-        g_nat.ztv_splitscreen_ctrl && g_nat.ztv_local_conn     &&
+-        g_nat.ztv_local_msgr       && g_nat.ztv_chmitimer) {
+-        syms11[0]  = (uint32_t)g_nat.sym_active_statusbar;
+-        syms11[1]  = (uint32_t)g_nat.sym_time_ampm_lbl;
+-        syms11[2]  = (uint32_t)g_nat.sym_navi_ampm_lbl;
+-        syms11[3]  = (uint32_t)g_nat.sym_ctrl_dir;
+-        syms11[4]  = (uint32_t)g_nat.ztv_cgfxlabel;
+-        syms11[5]  = (uint32_t)g_nat.ztv_chmilist;
+-        syms11[6]  = (uint32_t)g_nat.ztv_bc2_ctrl;
+-        syms11[7]  = (uint32_t)g_nat.ztv_splitscreen_ctrl;
+-        syms11[8]  = (uint32_t)g_nat.ztv_local_conn;
+-        syms11[9]  = (uint32_t)g_nat.ztv_local_msgr;
+-        syms11[10] = (uint32_t)g_nat.ztv_chmitimer;
+-
+-        /* 1) 优先匹配外部 hmi_profile.ini（严防跨代误匹配） */
+-        if (g_nat.profile_path[0] != '\0' &&
+-            sdata_hmi_profile_load_matching_file(g_nat.profile_path, syms11, &cand) == 0 &&
+-            cand.hmi_arch == SDATA_HMI_ARCH_B0909) {
+-            matched = 1;
+-        } else {
+-            /* 2) 回退匹配内置已实车验证的 B0909 Profile */
+-            sdata_hmi_profile_load_builtin_b0909(&cand);
+-            if (sdata_hmi_profile_validate(&cand) && sdata_hmi_profile_matches_syms(&cand, syms11)) {
+-                matched = 1;
+-            }
+-        }
+-
+-        if (!matched) {
+-            g_nat.status = SDATA_NATIVE_NO_PROFILE;
+-            nat_log("native: no matching B0909 HMI profile -> safe downgrade (main page active)");
+-            return 0;
+-        }
+-
+-        /* 3) 从实时虚表读取并交叉校验全部会被调用的虚表槽函数指针 */
+-        lbl_vt  = (void **)(g_nat.ztv_cgfxlabel + 8u);
+-        list_vt = (void **)(g_nat.ztv_chmilist + 8u);
+-
+-        g_nat.fn_lbl_settext   = lbl_vt[cand.vt_lbl_settext];
+-        g_nat.fn_lbl_gettext   = lbl_vt[cand.vt_lbl_gettext];
+-        g_nat.fn_list_isvis1   = list_vt[cand.vt_list_isvis1];
+-        g_nat.fn_list_isvis2   = list_vt[cand.vt_list_isvis2];
+-        g_nat.fn_list_set_text = list_vt[cand.vt_list_settext];
+-        g_nat.fn_list_find_cmd = list_vt[cand.vt_list_findcmd];
+-        g_nat.fn_list_lock     = list_vt[cand.vt_list_lock];
+-
+-        if (!is_valid_code_ptr(g_nat.fn_lbl_settext) ||
+-            !is_valid_code_ptr(g_nat.fn_lbl_gettext) ||
+-            !is_valid_code_ptr(g_nat.fn_list_isvis1) ||
+-            !is_valid_code_ptr(g_nat.fn_list_isvis2) ||
+-            !is_valid_code_ptr(g_nat.fn_list_set_text) ||
+-            !is_valid_code_ptr(g_nat.fn_list_find_cmd)) {
+-            g_nat.status = SDATA_NATIVE_NO_PROFILE;
+-            nat_log("native: required vtable slot invalid -> safe downgrade");
+-            return 0;
+-        }
+-        if ((cand.fn_listlock_ctor == 0u || cand.fn_listlock_dtor == 0u) &&
+-            !is_valid_code_ptr(g_nat.fn_list_lock)) {
+-            g_nat.status = SDATA_NATIVE_NO_PROFILE;
+-            nat_log("native: CHmiList lock vtable slot invalid -> safe downgrade");
+-            return 0;
+-        }
+-        if (cand.fn_cgfxlabel_settext != 0u &&
+-            (uintptr_t)g_nat.fn_lbl_settext != (uintptr_t)cand.fn_cgfxlabel_settext) {
+-            g_nat.status = SDATA_NATIVE_NO_PROFILE;
+-            nat_log("native: CGfxLabel::setText vtable mismatch -> safe downgrade");
+-            return 0;
+-        }
+-        if (cand.fn_list_set_text != 0u &&
+-            (uintptr_t)g_nat.fn_list_set_text != (uintptr_t)cand.fn_list_set_text) {
+-            g_nat.status = SDATA_NATIVE_NO_PROFILE;
+-            nat_log("native: CHmiList::setText vtable mismatch -> safe downgrade");
+-            return 0;
+-        }
+-        if (cand.fn_list_find_cmd != 0u &&
+-            (uintptr_t)g_nat.fn_list_find_cmd != (uintptr_t)cand.fn_list_find_cmd) {
+-            g_nat.status = SDATA_NATIVE_NO_PROFILE;
+-            nat_log("native: CHmiList::findCmd vtable mismatch -> safe downgrade");
+-            return 0;
+-        }
+-
+-        memcpy(&g_nat.prof, &cand, sizeof(g_nat.prof));
+-        g_nat.fp_ok = 1;
+-        {
+-            char msg[96];
+-            msg[0] = '\0';
+-            sdata_str_append(msg, sizeof(msg), "native: HMI profile matched: ");
+-            sdata_str_append(msg, sizeof(msg), g_nat.prof.name);
+-            nat_log(msg);
+-        }
+-        return 1;
+-    }
+-
+-    /* 分支 2：CIC.C1A (B1203) 家族（11+1 导出符号） */
++    /* Even if the head unit was subsequently reflashed, only the B1107
++     * profile may enable native UI in this build. */
+     g_nat.sym_active_statusbar = (uintptr_t)dlsym(self, "_ZTV23CHmiStatusbarController");
+     g_nat.sym_time_ampm_lbl    = (uintptr_t)dlsym(self, "_ZTV22CPeerL6StatusbarNormal");
+     g_nat.sym_navi_ampm_lbl    = (uintptr_t)dlsym(self, "_ZTV19CPeerL6StatusbarMap");
+@@ -737,39 +624,13 @@
+         return 0;
+     }
+
+-    /* 1) 优先匹配外部 hmi_profile.ini（要求 arch=b1203 且第 12 符号 ztv_comm_adapter 精确一致） */
+-    if (g_nat.profile_path[0] != '\0' &&
+-        sdata_hmi_profile_load_matching_file(g_nat.profile_path, syms11, &cand) == 0 &&
+-        cand.hmi_arch == SDATA_HMI_ARCH_B1203 &&
+-        cand.ztv_comm_adapter == (uint32_t)g_nat.ztv_comm_adapter) {
+-        matched = 1;
+-    } else {
+-        /* 2) 依次回退匹配内置 CIC.C1A / F 系 / K10234C B1203 族 Profile (Build 72 -> Build 105 -> B1009) */
+-        sdata_hmi_profile_load_builtin_b1203(&cand);
+-        if (sdata_hmi_profile_validate(&cand) &&
+-            sdata_hmi_profile_matches_syms(&cand, syms11) &&
+-            cand.ztv_comm_adapter == (uint32_t)g_nat.ztv_comm_adapter) {
+-            matched = 1;
+-        } else {
+-            sdata_hmi_profile_load_builtin_b1203_b105(&cand);
+-            if (sdata_hmi_profile_validate(&cand) &&
+-                sdata_hmi_profile_matches_syms(&cand, syms11) &&
+-                cand.ztv_comm_adapter == (uint32_t)g_nat.ztv_comm_adapter) {
+-                matched = 1;
+-            } else {
+-                sdata_hmi_profile_load_builtin_b1009(&cand);
+-                if (sdata_hmi_profile_validate(&cand) &&
+-                    sdata_hmi_profile_matches_syms(&cand, syms11) &&
+-                    cand.ztv_comm_adapter == (uint32_t)g_nat.ztv_comm_adapter) {
+-                    matched = 1;
+-                }
+-            }
+-        }
+-    }
++    /* I19T1 is a single-build test. An unverified external file must never
++     * override the verified UI addresses, even after a partial fingerprint match. */
++    matched = sdata_hmi_profile_match_b1107(&cand, syms11, (uint32_t)g_nat.ztv_comm_adapter);
+
+     if (!matched) {
+         g_nat.status = SDATA_NATIVE_NO_PROFILE;
+-        nat_log("native: no matching B1203 HMI profile -> safe downgrade (main page active)");
++        nat_log("native: I19T1 B1107 fingerprint mismatch -> safe downgrade (main page active)");
+         return 0;
+     }
+
+@@ -1559,7 +1420,7 @@
+ }
+
+ /* Layouts verified from both CSplitscreenController focus handlers and
+- * CVehBoardComputer2Controller::onCurrentUnits on the four built-in builds.
++ * CVehBoardComputer2Controller::onCurrentUnits on the listed builds.
+  * Never infer the focus offsets solely from the architecture (B1009 differs). */
+ typedef struct {
+     uintptr_t bc2, sc, model, units;
+@@ -1581,6 +1442,10 @@
+           0x08f1bae8u, 0x085f240cu, 44u, 112u, 24u, 0x0883d8a4u, 0x0883d14cu,
+           SDATA_B1009_ZTV_CHMILIST, SDATA_B1009_FN_LIST_SET_TEXT, SDATA_B1009_FN_LIST_FIND_CMD,
+           127u, 58u, 74u },
++        { SDATA_B1107_ZTV_BC2_CTRL, SDATA_B1107_ZTV_SPLITSCREEN_CTRL,
++          0x091e1cc4u, 0x086813b4u, 48u, 112u, 24u, 0x088f4228u, 0x088f3a04u,
++          SDATA_B1107_ZTV_CHMILIST, SDATA_B1107_FN_LIST_SET_TEXT, SDATA_B1107_FN_LIST_FIND_CMD,
++          120u, 58u, 74u },
+         { SDATA_B1203_ZTV_BC2_CTRL, SDATA_B1203_ZTV_SPLITSCREEN_CTRL,
+           0x091f5260u, 0x0868b264u, 48u, 112u, 24u, 0x088ff3f8u, 0x088febd4u,
+           SDATA_B1203_ZTV_CHMILIST, SDATA_B1203_FN_LIST_SET_TEXT, SDATA_B1203_FN_LIST_FIND_CMD,
+@@ -2671,7 +2536,7 @@
+         g_nat.armed = 1;
+         g_nat.status = SDATA_NATIVE_ACTIVE;
+         nat_log("native: HMI main-thread 500ms timer armed");
+-        nat_log("native: v1.1.10 picker only, stock heading, passive trip rows");
++        nat_log("native: v1.1.10-I19T1 picker only, stock heading, passive trip rows");
+     } else {
+         guard_rollback_lock(SD_NATIVE_TRY_LOCK, prev_fails);
+         if (!g_nat.arm_fail_logged) {
+diff --git a/src/core/hmi_profile.c b/src/core/hmi_profile.c
+--- a/src/core/hmi_profile.c
++++ b/src/core/hmi_profile.c
+@@ -218,6 +218,59 @@
+     p->fn_engspeed_get        = SDATA_B1203_B105_FN_ENGSPEED_GET;
+     p->fn_fuel_get            = SDATA_B1203_B105_FN_FUEL_GET;
+     p->fn_fktids_get          = SDATA_B1203_B105_FN_FKTIDS_GET;
++}
++
++void sdata_hmi_profile_load_builtin_b1107(sdata_hmi_profile_t *p)
++{
++    if (!p) return;
++    sdata_hmi_profile_init_b1203_defaults(p);
++    sdata_str_copy(p->name, sizeof(p->name), "B1107-501-1121A-Build11");
++
++    p->sym_active_statusbar   = SDATA_B1107_ZTV_STATUSBAR_CTRL;
++    p->sym_time_ampm_lbl      = SDATA_B1107_ZTV_STATUSBAR_NORMAL;
++    p->sym_navi_ampm_lbl      = SDATA_B1107_ZTV_STATUSBAR_MAP;
++    p->sym_ctrl_dir           = SDATA_B1107_SYM_CTRL_DIR;
++    p->ztv_cgfxlabel          = SDATA_B1107_ZTV_CGFXLABEL;
++    p->ztv_chmilist           = SDATA_B1107_ZTV_CHMILIST;
++    p->ztv_bc2_ctrl           = SDATA_B1107_ZTV_BC2_CTRL;
++    p->ztv_splitscreen_ctrl   = SDATA_B1107_ZTV_SPLITSCREEN_CTRL;
++    p->ztv_local_conn         = SDATA_B1107_ZTV_LOCAL_CONN;
++    p->ztv_local_msgr         = SDATA_B1107_ZTV_GEN_MSGR;
++    p->ztv_chmitimer          = SDATA_B1107_ZTV_CHMITIMER;
++    p->ztv_comm_adapter       = SDATA_B1107_ZTV_COMM_ADAPTER;
++
++    p->fn_hmistr_ctor         = SDATA_B1107_FN_HMISTR_CTOR;
++    p->fn_hmistr_isempty      = SDATA_B1107_FN_HMISTR_ISEMPTY;
++    p->fn_hmistr_dtor         = SDATA_B1107_FN_HMISTR_DTOR;
++    p->fn_hmistr_assign_utf16 = SDATA_B1107_FN_HMISTR_ASSIGN_U16;
++    p->fn_bar_repos_time      = SDATA_B1107_FN_BAR_NORMAL_UPD;
++    p->fn_bar_map_upd_time    = SDATA_B1107_FN_BAR_MAP_UPD;
++    p->fn_bar_trigger_upd     = SDATA_B1107_FN_BAR_TRIGGER_UPD;
++    p->fn_timer_set           = SDATA_B1107_FN_TIMER_SET;
++    p->fn_timer_kill          = SDATA_B1107_FN_TIMER_KILL;
++    p->fn_astr_ctor           = SDATA_B1107_FN_ASTR_CTOR;
++    p->fn_astr_dtor           = SDATA_B1107_FN_ASTR_DTOR;
++    p->fn_ctrldir_find        = SDATA_B1107_FN_CTRLDIR_FIND;
++    p->fn_listcell_ctor       = SDATA_B1107_FN_LISTCELL_CTOR;
++    p->fn_listcell_dtor       = SDATA_B1107_FN_LISTCELL_DTOR;
++
++    p->fn_list_find_cmd       = SDATA_B1107_FN_LIST_FIND_CMD;
++    p->fn_list_set_text       = SDATA_B1107_FN_LIST_SET_TEXT;
++    p->fn_listlock_ctor       = SDATA_B1107_FN_LISTLOCK_CTOR;
++    p->fn_listlock_dtor       = SDATA_B1107_FN_LISTLOCK_DTOR;
++
++    /* I19T1 verifies the UI only. Keep optional native telemetry disabled. */
++    p->off_pxy_engtemp = p->off_pxy_engspeed = p->off_pxy_carspeed = 0u;
++    p->off_pxy_fuel = p->off_pxy_fktids = p->off_pxy_dyneng = 0u;
++}
++
++int sdata_hmi_profile_match_b1107(sdata_hmi_profile_t *p,
++                                  const uint32_t syms11[SDATA_HMI_SYM_COUNT], uint32_t adapter)
++{
++    if (!p || !syms11) return 0;
++    sdata_hmi_profile_load_builtin_b1107(p);
++    return sdata_hmi_profile_validate(p) && sdata_hmi_profile_matches_syms(p, syms11) &&
++           p->ztv_comm_adapter == adapter;
+ }
+
+ void sdata_hmi_profile_load_builtin_b1009(sdata_hmi_profile_t *p)
+diff --git a/src/plugin/sd_core_main.c b/src/plugin/sd_core_main.c
+--- a/src/plugin/sd_core_main.c
++++ b/src/plugin/sd_core_main.c
+@@ -2596,6 +2596,7 @@
+     uint32_t conn_ok_ms = 0u;
+     uint32_t flags_ms = sdata_clock_ms();
+     int resume = 0;
++    int ui_requested = 0;
+     uint16_t resume_dev = 0u;
+     (void)arg;
+     memset(&cfg, 0, sizeof(cfg));
+@@ -2605,7 +2606,14 @@
+
+     while (g_sd.running) {
+         /* 幂等挂载 HMI GUI 主线程 500ms 定时器（驱动顶部时间旁框与右侧分屏） */
+-        sdata_native_try_arm();
++        /* No I19T1 native UI attempt at cold boot. First enter Sport Data. */
++        if (!ui_requested) {
++            sdata_mutex_lock(&g_sd_mtx);
++            ui_requested = g_sd.page_focus_seen;
++            sdata_mutex_unlock(&g_sd_mtx);
++            if (ui_requested) core_log("I19T1: page seen, checking native UI");
++        }
++        if (ui_requested) sdata_native_try_arm();
+
+         if ((uint32_t)(sdata_clock_ms() - flags_ms) >= 1000u) {
+             int no_bar = sdata_file_exists(g_sd.path_no_bar);
+@@ -3004,8 +3012,8 @@
+     sdata_str_copy(g_sd.hint, sizeof(g_sd.hint), "Connecting mtp03...");
+     sdata_mutex_unlock(&g_sd_mtx);
+
+-    core_log("v1.1.10");
+-    core_log(g_sd.poll_background ? "v1.1.10 background polling on" : "v1.1.10 foreground only");
++    core_log("v1.1.10-I19T1");
++    core_log(g_sd.poll_background ? "v1.1.10-I19T1 background polling on" : "v1.1.10-I19T1 foreground only");
+     core_log(loaded_custom_map ? "Loaded custom pid_map.ini"
+                                : "Loaded built-in universal BMW CIC autoprobe table");
+
+diff --git a/tests/native_split_fixture.c b/tests/native_split_fixture.c
+--- a/tests/native_split_fixture.c
++++ b/tests/native_split_fixture.c
+@@ -297,9 +297,9 @@
+
+ int main(void)
+ {
+-    static const char *names[] = {"B0909", "B1009", "B1203", "B1203_B105"};
+-    assert(sizeof layouts / sizeof layouts[0] == 4);
+-    for (int i = 0; i < 4; ++i) {
++    static const char *names[] = {"B0909", "B1009", "B1107", "B1203", "B1203_B105"};
++    assert(sizeof layouts / sizeof layouts[0] == sizeof names / sizeof names[0]);
++    for (unsigned i = 0; i < sizeof layouts / sizeof layouts[0]; ++i) {
+         setup(&layouts[i]);
+         tick(0);
+         focus[0] = 1;
+diff --git a/tests/test_core.c b/tests/test_core.c
+--- a/tests/test_core.c
++++ b/tests/test_core.c
+@@ -1674,6 +1674,29 @@
+     printf("[PASS] test_dde606_measurements\n");
+ }
+
++static void test_i19_b1107(void)
++{
++    sdata_hmi_profile_t p;
++    uint32_t symbols[SDATA_HMI_SYM_COUNT] = {
++        0x091e22a8u, 0x091f02f8u, 0x091f04f4u, 0x092e03ccu, 0x091fc854u,
++        0x091ba470u, 0x09196ec8u, 0x091e1d0cu, 0x0923533cu, 0x092478c4u, 0x0922c040u
++    };
++    unsigned i;
++    assert(sdata_hmi_profile_match_b1107(&p, symbols, 0x092354acu));
++    assert(p.hmi_arch == SDATA_HMI_ARCH_B1203 && p.off_map_ampm_cache == 0x14f0u);
++    assert(p.off_bar_timedata == 0x278u && p.off_sc_optlist == 60u && p.off_bc2_list == 76u);
++    assert(p.vt_bar_init == 22u && p.vt_bar_update == 28u && p.vt_comp_getpeer == 48u);
++    assert(p.split_cmd_id == 12u && p.vt_list_settext == 58u && p.vt_list_findcmd == 74u);
++    assert(!p.fn_pxy_veh_get && !p.fn_pxy_kombi_get && !p.off_pxy_engtemp && !p.off_pxy_carspeed);
++    for (i = 0u; i < SDATA_HMI_SYM_COUNT; ++i) {
++        symbols[i] ^= 4u;
++        assert(!sdata_hmi_profile_match_b1107(&p, symbols, 0x092354acu));
++        symbols[i] ^= 4u;
++    }
++    assert(!sdata_hmi_profile_match_b1107(&p, symbols, 0x092354a8u));
++    puts("[PASS] I19T1 B1107 built-in and all 12 single-symbol mismatches");
++}
++
+ static void test_b1203_b105_and_cds_decode(void)
+ {
+     sdata_hmi_profile_t b72, b105, parsed;
+@@ -2498,6 +2521,7 @@
+     test_n62_tue2();
+     test_dde7_kwp();
+     test_dde606_measurements();
++    test_i19_b1107();
+     test_b1203_b105_and_cds_decode();
+     test_thermal_live_values_and_split_title();
+     test_b1003_main_only();
+diff --git a/tests/test_i19.py b/tests/test_i19.py
+new file mode 100644
+--- /dev/null
++++ b/tests/test_i19.py
+@@ -0,0 +1,81 @@
++"""Exercise the I19T1 archive with mock filesystems and host-only tools."""
++from pathlib import Path
++import tempfile
++import unittest
++from xml.etree import ElementTree as ET
++import zipfile
++import test_tools as tt
++
++BANNER = b'CIC_L6_1107_Release B1107-501-1121A Build 11 - Rev:58135(+LC)  2011/05/20 08:30:08\0'
++
++
++class I19Test(unittest.TestCase):
++    def simulate(self, flash, *, live=None, accept=True):
++        with tempfile.TemporaryDirectory() as td:
++            sb = Path(td)
++            mounts = tt._create_sandbox_base(sb, '/dev/fs0p3 46848 44824 2023 96% /mnt/EFS_RO')
++            payload = sb / 'usb/SDATA'
++            with zipfile.ZipFile(tt.ROOT / 'out/BMW-CIC-SportData-Install.zip') as z:
++                script = z.read('SDATA/install.sh').decode()
++                self.assertEqual(tt.inst_mod.INSTALL_SH, script)
++                for f in payload.iterdir():
++                    if f.name != 'sdata_helper':
++                        f.write_bytes(z.read('SDATA/' + f.name))
++            if flash:
++                (sb / 'dev').mkdir()
++                (sb / 'dev/fs0').write_bytes(bytes(4092) + flash)
++            if live:
++                (sb / 'usr/Hmi/bin').mkdir(parents=True)
++                (sb / 'usr/Hmi/bin/HmiMain').write_bytes(live)
++            (sb / 'etc').mkdir()
++            (sb / 'etc/L6Version.txt').write_bytes(b' M11222A\r\n')
++            (sb / 'mnt/hbdata').mkdir()
++            (sb / 'mnt/hbdata/.version').write_bytes(b'LxH_A_H09252A_CL13681_asn|3.11.3\r\n')
++            plug = sb / 'mnt/EFS_RO/Hmi/data/ro/Plugins'
++            hdd = sb / 'mnt/hbdebug/sdata'
++            hdd.mkdir()
++            kept = {'native_try.lock': b'2\n', 'hmi_profile.ini': b'prior profile\n',
++                    'shim.log': b'prior log\n', 'lang.cfg': b'en\n'}
++            for name, data in kept.items():
++                (hdd / name).write_bytes(data)
++            for name, mid in [('A4AApp', 124), ('PIM', 5), ('CPL', 137)]:
++                path = plug / name / (name + '.manifest')
++                path.parent.mkdir()
++                path.write_text(f'<pluginAppConnector><type>MOST</type><id>{mid}</id></pluginAppConnector>')
++            target = plug / 'SDP/SDPlugin.manifest'
++            core = hdd / 'libsportdata_core.so'
++            core.write_bytes(b'previous core')
++            (payload / 'hmi_profile.ini').write_bytes(b'ignored USB file')
++            wrapped = tt._sandbox_install_script(script, sb)
++            run = tt.TestLiveKshInstallerAndDumper()._run_sandboxed
++            result = run(wrapped, sb)
++            self.assertEqual((sb / 'usb/DONE').read_text().strip(), 'OK' if accept else 'FAIL_I19_BUILD',
++                             result.stdout + result.stderr)
++            self.assertEqual(result.returncode == 0, accept)
++            if accept:
++                self.assertIn('INSTALLED_REBOOTING', result.stdout)
++                self.assertEqual(ET.parse(target).findtext('.//pluginAppConnector/id'), '0')
++                self.assertEqual(core.read_bytes(), (payload / core.name).read_bytes())
++                mounts.unlink()
++                again = run(wrapped, sb)
++                self.assertEqual(again.returncode, 0, again.stdout)
++                self.assertIn('UP_TO_DATE_NO_REBOOT', again.stdout)
++            else:
++                self.assertEqual(core.read_bytes(), b'previous core')
++                self.assertFalse(target.exists())
++            self.assertFalse(mounts.exists())
++            for name, data in kept.items():
++                self.assertEqual((hdd / name).read_bytes(), data)
++
++    def test_repeat_and_guards(self):
++        self.simulate(BANNER)
++        self.simulate(None, live=BANNER)
++
++    def test_missing_different_and_conflicting(self):
++        self.simulate(None, accept=False)
++        self.simulate(BANNER.replace(b'Build 11 ', b'Build 111 '), accept=False)
++        self.simulate(BANNER.replace(b'1121A', b'1121B'), live=BANNER, accept=False)
++
++
++if __name__ == '__main__':
++    unittest.main(verbosity=2)
+diff --git a/tests/test_native_split.py b/tests/test_native_split.py
+--- a/tests/test_native_split.py
++++ b/tests/test_native_split.py
+@@ -9,7 +9,7 @@
+
+ HERE = Path(__file__).resolve().parent
+ ROOT = HERE.parent
+-BUILDS = ('B0909', 'B1009', 'B1203', 'B1203_B105')
++BUILDS = ('B0909', 'B1009', 'B1107', 'B1203', 'B1203_B105')
+
+
+ def bridge(source):
+@@ -27,9 +27,9 @@
+         for field, func in [('ZTV_CHMILIST', 'factory'), ('FN_LIST_SET_TEXT', 'stock'),
+                             ('FN_LIST_FIND_CMD', 'find')]:
+             layout = layout.replace(f'SDATA_{build}_{field}', '(uintptr_t)' + func)
+-    for addr in ['086d0588', '0883d8a4', '088ff3f8', '088ff6bc']:
++    for addr in ['086d0588', '0883d8a4', '088f4228', '088ff3f8', '088ff6bc']:
+         layout = layout.replace('0x' + addr + 'u', '(uintptr_t)tree')
+-    for addr in ['086cfde8', '0883d14c', '088febd4', '088fee98']:
++    for addr in ['086cfde8', '0883d14c', '088f3a04', '088febd4', '088fee98']:
+         layout = layout.replace('0x' + addr + 'u', '(uintptr_t)lock_state')
+     core = part('static void split_trace(const char *msg);', '/* HMI GUI 主线程 500ms 周期回调 */')
+     for forbidden in ('list_lock_acquire', 'list_lock_release', 'set_hmi_label_utf8',
+diff --git a/tools/make_install_usb.py b/tools/make_install_usb.py
+--- a/tools/make_install_usb.py
++++ b/tools/make_install_usb.py
+@@ -11,7 +11,7 @@
+   - Only writes /mnt/EFS_RO/Hmi/data/ro/Plugins/SDP/ (~20 KB thin shim; 3-letter dir for C1A compatibility)
+   - Only writes /mnt/hbdebug/sdata/ (core engine, configs, optional hmi_profile.ini & logs)
+   - Checks /mnt/EFS_RO free space before fresh install and migrates legacy Plugins/SDATA only after SDP succeeds
+-  - Uses MOST connector 17 on B0909-500-0920E Build 84, 124 on B1003-500-0947B Build 51, otherwise 0.
++  - I19T1 requires a live B1107-501-1121A Build 11 banner. Keep MOST connector 0.
+   - Never touches CarPlay Plugins/CPL, Android Auto Plugins/AAP, /mnt/hbdebug/cpl, HmiMain, or dvd_dm642.bin
+   - trap ensures sync and remount -ur /mnt/EFS_RO on every exit path
+ """
+@@ -282,7 +282,7 @@
+   echo "$1" >> "$USB/SD116.TXT"
+ }
+
+-progress "=== BMW CIC Sport Data v1.1.10 USB Installer SD116 ==="
++progress "=== BMW CIC Sport Data v1.1.10-I19T1 USB Installer SD116 ==="
+ date 2>/dev/null || true
+ uname -a 2>/dev/null || true
+ echo "USB=$USB"
+@@ -345,75 +345,18 @@
+ progress "HMI_CHECK"
+ HMI_BUILD=""
+ HMI_SOURCE="unknown"
+-B1003="B1003-500-0947B-Build51"
++# I19T1 is for one firmware only. No guessing from version files or old logs.
+ for cand in /usr/Hmi/bin/HmiMain /mnt/EFS_RO/Hmi/bin/HmiMain /mnt/EFS_RO/usr/Hmi/bin/HmiMain /mnt/hbuser/Hmi/bin/HmiMain /dev/fs0; do
+   if detected=$("$HELPER" hmi-build "$cand" 2>/dev/null) && [ -n "$detected" ]; then
+-    # Only the ID 124 exception needs corroboration from all visible HMI copies.
+-    if [ -n "$HMI_BUILD" ]; then
+-      [ "$detected" = "$HMI_BUILD" ] || fail FAIL_B1003_BUILD "conflicting build $detected from $cand"
+-      continue
+-    fi
++    progress "I19T1 HMI=$detected source=$cand"
++    [ "$detected" = B1107-501-1121A-Build11 ] || fail FAIL_I19_BUILD "unexpected HMI $detected from $cand"
+     HMI_BUILD="$detected"
+     HMI_SOURCE="$cand"
+-    [ "$HMI_BUILD" = "$B1003" ] || break
+   fi
+ done
+-
+-# Early IFS2 units can hide HmiMain. Only use the known pair of live
+-# version files if neither the binary nor flash yielded a release banner.
+-read_version() {
+-  value=""
+-  [ -r "$1" ] || return 1
+-  read -r value < "$1" || true
+-  echo "${value%[[:cntrl:]]}"
+-}
+-l6=$(read_version /etc/L6Version.txt)
+-hb=$(read_version /mnt/hbdata/.version)
+-if [ -z "$HMI_BUILD" ]; then
+-  if [ "$l6" = "H09451A" ] && [ "$hb" = "LxH_A_H09252A_CL13681_asn|3.11.3" ]; then
+-    HMI_BUILD="B0909-500-0920E-Build84"
+-    HMI_SOURCE="L6Version+hbdata"
+-  elif [ "$l6" = "I09466A" ] && [ "$hb" = "LxH_A_I09471A_CL34325_asn|4.6.11" ]; then
+-    HMI_BUILD="$B1003"
+-    HMI_SOURCE="L6Version+hbdata"
+-  else
+-    HMI_BUILD="unknown"
+-  fi
+-fi
+-case "$HMI_BUILD" in
+-  B0909-500-0920E-Build84)
+-    CONNECTOR_ID=17
+-    MANIFEST_SRC="$SRC/SDPlugin_0920E.manifest"
+-    ;;
+-  "$B1003")
+-    if [ -n "$l6" ] && [ "$l6" != "I09466A" ]; then
+-      fail FAIL_B1003_BUILD "unexpected L6Version"
+-    fi
+-    if [ -n "$hb" ] && [ "$hb" != "LxH_A_I09471A_CL34325_asn|4.6.11" ]; then
+-      fail FAIL_B1003_BUILD "unexpected hbdata version"
+-    fi
+-    CONNECTOR_ID=124
+-    MANIFEST_SRC="$SRC/SDPlugin_B1003.manifest"
+-    # Only the standard NOR layout has been identified for this firmware.
+-    for old in "$LEGACY_EFS_DIR" /mnt/hbuser/*/ro/Plugins/SDATA /mnt/hbuser/*/ro/Plugins/SDP; do
+-      [ ! -d "$old" ] || fail FAIL_B1003_LAYOUT "unexpected legacy or remapped plugin $old"
+-    done
+-    if [ -d "$EFS_DIR" ]; then
+-      case "$(cat "$EFS_DIR/SDPlugin.manifest" 2>/dev/null)" in
+-        *"<name>SDPlugin</name>"*"<file>/usr/Hmi/data/ro/Plugins/SDP/SDPlugin.so</file>"*) ;;
+-        *) fail FAIL_B1003_LAYOUT "cannot identify previous SDP plugin" ;;
+-      esac
+-      for prior in "$EFS_DIR"/*.manifest; do
+-        [ ! -f "$prior" ] || [ "$prior" = "$EFS_DIR/SDPlugin.manifest" ] || fail FAIL_B1003_LAYOUT "other manifest in SDP"
+-      done
+-      KEEP_SDP=1
+-    fi
+-    ;;
+-  *)
+-    CONNECTOR_ID=0
+-    MANIFEST_SRC="$SRC/SDPlugin.manifest"
+-    ;;
+-esac
++[ -n "$HMI_BUILD" ] || fail FAIL_I19_BUILD "cannot confirm B1107 Build 11"
++CONNECTOR_ID=0
++MANIFEST_SRC="$SRC/SDPlugin.manifest"
+ progress "INFO: HMI build=$HMI_BUILD source=$HMI_SOURCE connector id=$CONNECTOR_ID"
+ case "$(cat "$MANIFEST_SRC" 2>/dev/null)" in
+   *"<pluginAppConnector>"*"<pluginAppConnector>"*|*"<id>"*"<id>"*) fail FAIL_MANIFEST_ID "ambiguous manifest" ;;
+@@ -494,19 +437,11 @@
+ if [ ! -f "$HDD_DIR/pid_map.ini" ]; then
+   inst_file "$SRC/pid_map.ini" "$HDD_DIR/pid_map.ini" 644 0 || fail "FAIL_COPY_PIDMAP" "failed to install pid_map.ini"
+   echo "INFO: deployed default universal pid_map.ini"
+-elif [ "$CONNECTOR_ID" != 124 ] && ! has_active_pid_rules "$HDD_DIR/pid_map.ini"; then
+-  inst_file "$SRC/pid_map.ini" "$HDD_DIR/pid_map.ini" 644 0 || fail "FAIL_COPY_PIDMAP" "failed to refresh pid_map.ini"
+-  echo "INFO: refreshed comment-only pid_map.ini"
+ else
+-  echo "INFO: preserved customized pid_map.ini"
+-fi
+-
+-# Build 51 stays on the main page. Keep its original profile and startup guard.
+-# (previous copy was already backed up to SDATA_EXPORT/hmi_profile.ini above)
+-if [ "$CONNECTOR_ID" != 124 ] && [ -s "$SRC/hmi_profile.ini" ]; then
+-  inst_file "$SRC/hmi_profile.ini" "$HDD_DIR/hmi_profile.ini" 644 0 && echo "INFO: deployed/updated hmi_profile.ini" || echo "WARN: failed to copy hmi_profile.ini"
+-fi
+-
++  echo "INFO: preserved existing pid_map.ini"
++fi
++
++# Preserve any external profile for rollback. I19T1 uses the built-in profile only.
+ # Optional lang.cfg on USB (only on fresh install so user toggle is preserved)
+ if [ -s "$SRC/lang.cfg" ] && [ ! -f "$HDD_DIR/lang.cfg" ]; then
+   inst_file "$SRC/lang.cfg" "$HDD_DIR/lang.cfg" 644 0 && echo "INFO: deployed initial lang.cfg" || echo "WARN: failed to copy lang.cfg"
+@@ -595,11 +530,7 @@
+   fi
+ fi
+
+-if [ "$CHANGED" -eq 1 ] && [ "$CONNECTOR_ID" != 124 ]; then
+-  rm -f "$HDD_DIR/shim.log" "$HDD_DIR/native_try.lock"
+-  echo "INFO: cleared old shim.log & native_try.lock for fresh boot (kept user configs)"
+-fi
+-
++# Keep the previous shim log and native startup guard across upgrades.
+ echo "--- Plugins dir after ---"
+ ls -la "$PLUG" 2>/dev/null || true
+ echo "--- SDP NOR after ---"
+@@ -1036,197 +967,49 @@
+ fi
+ """
+
+-README_INSTALL = """BMW CIC Sport Data v1.1.10
+-==========================
+-
+-[Русский · 8,8″ · #11]
+-На главном экране сокращены четыре строки. Статус прогрева и запас хода теперь
+-занимают меньше места. «Нет проф.» означает, что для верхней строки и разделённого
+-экрана нет подходящего профиля. На B1107 Build 11 показания доступны на главном экране.
+-Обновление с v1.1.8 или v1.1.9 не требует удаления. Выбранный язык сохранится.
+-
+-俄语主页为水温状态和续航留出更多空间，缩短了顶栏和分屏缺少配置时的提示。
+-v1.1.8 和 v1.1.9 可直接覆盖，保留语言选择。B1107 Build 11 默认只使用主页。
+-The Russian main page uses shorter rows for coolant, range and both profile notices.
+-Upgrade directly from v1.1.8 or v1.1.9 to keep your language setting.
+-
+-[E92 M3 · S65 / MSS60]
+-保留 #14 车主实测的转速、水温和机油温度读法。匹配该发动机电脑后自动启用。
+-可从 v1.1.8 和 v1.1.8-I14T1 直接覆盖，保留默认 pid_map.ini 即可。原 S65/S85 候选模板也能自动切换。
+-手动修改的有效规则优先。不要同时用 Live Monitor、INPA 等软件采集，以免争用临时测量块。
+-车主已验证暖机工况，冷启动和其他 MSS60 版本尚待确认。S85/MSS65 仍使用原有候选规则。
+-
+-The matching E92 M3 now reads RPM, coolant temperature and engine oil temperature automatically.
+-Upgrade in place from v1.1.8 or v1.1.8-I14T1. Keep the default pid_map.ini or the unmodified
+-S65/S85 template. Edited active rules take priority. Stop other diagnostic clients such as
+-Live Monitor and INPA before polling. The owner tested a warm engine. Cold starts, other
+-MSS60 variants and S85/MSS65 remain unconfirmed.
+-
+-[Русский]
+-Откройте «Информация об автомобиле» → Sport Data. Выберите восьмую строку и нажимайте
+-на контроллер iDrive, пока не появится «Русский». Если сейчас выбран English, нажмите
+-дважды. Даже если вместо букв видны квадраты, выберите ту же строку ещё раз.
+-Выбор сохраняется после перезапуска. Язык самого CIC менять не нужно.
+-
+-Для установки скопируйте copie_scr.sh и папку SDATA целиком в корень чистой флешки
+-FAT32. Припаркуйтесь, обеспечьте стабильное питание, дождитесь полной загрузки CIC
+-и вставьте флешку в USB-разъём в бардачке. Дождитесь перезапуска и извлеките флешку.
+-Можно обновиться с v1.1.8, v1.1.8-I14T1 или Test1 для E70 N62_TUE2 без предварительного удаления.
+-Для отображения русских букв нужна поддержка кириллицы в CIC.
+-
+-第 8 行可切换俄语，重启后保留选择。车机需支持西里尔字母。原车系统语言不变。
+-Select row 8 to cycle through the languages. From English, press twice for Русский.
+-Your choice survives restarts. The CIC font must support Cyrillic.
+-
+-开启 Sport Data 的右侧分屏后，支持改名的原车「分屏显示内容」菜单会把「旅程电脑」
+-这一项显示为 Sport Data。右侧标题保留原车「旅程电脑」。首次打开或菜单仍显示原名时，
+-直接选「旅程电脑」即可。左推旋钮返回左侧查看五项读数。关闭叠加后恢复原车旅程数据，
+-下次打开菜单时恢复原名。右推、左推和内容选择仍由 iDrive 控制。
+-
+-With the overlay on, supported CIC units show Sport Data in place of Trip computer
+-in the stock splitscreen selection menu. The heading stays Trip computer. On first
+-use, or if the menu still shows Trip computer, select that item. Move left to see the
+-five readings. Turn the overlay off to restore the trip data and the original name
+-when you next open the menu. iDrive still controls focus and content selection.
+-
+-保留 v1.1.5 Hotfix 1 的分屏读数稳定和断线重试修复。曾经读到的数据中断后会重试，
+-发动机和仪表连续多轮同时失联时会尝试重连。过期数据仍显示 --。
+-
+-The v1.1.5 Hotfix 1 fixes remain in place. Factory trip updates no longer overwrite
+-the five pinned readings. Sport Data retries previously working readings after a
+-dropout and attempts to reconnect after sustained loss of both engine and cluster
+-data. Expired readings still show --.
+-
+-海外 F10（#3、#4）在原生诊断通道无应答时尝试本机 TCP。已识别的 F 系柴油电脑
+-采用标准只读数据。匹配的 E 系 DDE7（含 X1 E84 20d）使用独立测量表。保留转速。
+-E70 X5 4.8i 的匹配版本 N62_TUE2 支持水温、转速，机油温度显示 --。
+-若文字是方块，可在第 8 行切换英文。缺少支持的车机布局时请使用主页。
+-
+-For overseas F10s (#3 and #4), a silent native connection now triggers a local TCP
+-retry. Recognized F-series diesels use standard readouts. Supported E-series DDE7
+-variants, including X1 E84 20d, use their own measurement blocks. RPM stays on screen.
+-Matching E70 X5 4.8i N62_TUE2 units report coolant and RPM. Oil stays blank.
+-If the text looks like boxes, select Русский or English on row 8. Use the main page on
+-firmware without a supported native layout. Active custom PID rules take priority.
+-
+-E61 525d（#9）使用默认设置即可自动匹配相应的 M57 DDE606 硬件。
+-此车的 B1107 Build 11 请在「车辆信息 -> Sport Data」主页查看。车主已反馈能看到水温、油温和转速。
+-请保留默认 pid_map.ini。自行启用的标定优先。无法取得有效读数时显示 --。
+-
+-For the E61 525d in #9, leave pid_map.ini at its default. The matching M57 DDE606
+-uses the built-in profile. A custom active map takes priority. On B1107 Build 11,
+-check Vehicle Information -> Sport Data. The owner reported coolant, oil and RPM readings.
+-Missing readings show --. If needed, export sdata.log and probe_hits.txt after the update.
+-
+-将同一包的 copie_scr.sh 和整个 SDATA 文件夹直接复制到空白 FAT32 U 盘根目录。
+-停好车并等 CIC 完全启动，再插入手套箱 USB 口。保持供电，等写入和重启完成再拔盘。
+-可从通用版 v1.1.3、v1.1.4、v1.1.5（含 Hotfix 1）、v1.1.6、v1.1.7、v1.1.8、v1.1.8-I14T1、E70 N62_TUE2 Test1 以及 RightFocus-Test3 或 Recovery-Test1/2 直接覆盖升级。
+-v1.1.10 会在 U 盘根目录的 SD116.TXT 追加每次运行记录。
+-请从最后一段 SD116 START 看起。
+-  INSTALLED_REBOOTING    文件已更新，准备重启。重启后检查分屏。
+-  UP_TO_DATE_NO_REBOOT   本次检查文件一致，无需重启。上一段可能记录了刚完成的更新。
+-  NO_REBOOT_FLAG         检测到 SDATA/noreboot.off，已按设置跳过重启。
+-  FAIL_LAYOUT            同盘缺少匹配的 SDATA/install.sh，请重新完整解压。
+-  FAIL_MULTIPLE_USB      同时发现多个 SD116 安装盘，请只接一个。
+-  FAIL_USB_WRITE         请检查 U 盘是否可写及剩余空间。
+-  FAIL_MISSING_*         文件缺失或为空，请重新完整解压。
+-  FAIL_HELPER            校验程序复制或自检失败，已停止更新。
+-  其他 FAIL 或 WARN       保留 SD116.TXT、SDATA_INSTALL.log 和 DONE 排查。
+-没有新记录时，检查根目录、U 盘格式、可写性和手套箱 USB 口。
+-
+-Install directly over the standard v1.1.3, v1.1.4, v1.1.5 (including Hotfix 1), v1.1.6, v1.1.7, v1.1.8,
+-v1.1.8-I14T1, E70 N62_TUE2 Test1, RightFocus-Test3 or Recovery-Test1/2. Use the complete package from one ZIP.
+-Check the last SD116 START block in SD116.TXT. INSTALLED_REBOOTING means an update was
+-applied. UP_TO_DATE_NO_REBOOT means the files already matched on this pass. Check earlier
+-blocks after a restart. For a failure, keep SD116.TXT, SDATA_INSTALL.log and DONE if present.
+-If no new record appears, check the USB root, format, write access and glovebox port.
+-
+-[English]
+-- Persistent native HmiMain PluginApp (Vehicle Information -> Sport Data).
+-  Unplug the USB after install to keep your glovebox USB free for CarPlay!
+-- Prerequisite: CIC coding must have REMOTE_HMI = aktiv (same as bmw-cic-mmi CarPlay).
+-- Universal across CIC firmware versions (C08..C1A):
+-  * Copy all three manifests. The installer selects MOST ID 17 on B0909-500-0920E Build 84,
+-    ID 124 on B1003-500-0947B Build 51 and ID 0 on other or unknown builds.
+-    Build 51 uses the Sport Data main page only. Its stock clock and split pane stay in place.
+-    Upgrades on this build preserve hmi_profile.ini and native_try.lock.
+-  * Status-bar clock slot & Splitscreen auto-match hmi_profile.ini (built-in: B0909/CIC.C0D, B1009/K10234C, B1203 Build 72 & Build 105).
+-    Unknown firmware keeps the stock clock and split pane.
+-  * Oil temperature, RPM and speed show live values. Coolant status including Ready remains.
+-    To use another diagnostic app, set Sport Data -> Background polling -> Off and leave the page.
+-    On (default) leaves short gaps between background batches. With both displays off, polling stops on exit.
+-    Your preference survives a reboot. Tested in simulation, pending F10 535d verification.
+-  * Enable the factory split screen and turn on Sport Data -> Splitscreen. If Trip computer is
+-    already selected, the readings appear without opening the menu. To switch from another view,
+-    move right, press the controller and choose Splitscreen content -> Sport Data. If the item
+-    still reads Trip computer, select it instead. Move left to return to the main pane.
+-    Only the menu item changes on supported units. The overlay requires one of the four built-in
+-    layouts. Other builds retain the factory split screen.
+-  * To prepare a status-bar profile for another firmware, dump HmiMain using the
+-    read-only dumper USB and run tools/gen_hmi_profile.py -> place hmi_profile.ini in SDATA/.
+-  * The four profiles are built in. Reference files are available under profiles/hmi_profiles/ in the source repository.
+-- Upgrade behavior:
+-  * Existing customized pid_map.ini on CIC is preserved on upgrade (uninstall first to switch templates).
+-  * Except on the Build 51 above, SDATA/hmi_profile.ini on the USB replaces the existing profile
+-    after a backup attempt to SDATA_EXPORT/.
+-- Strictly read-only diagnostic allowlist (1A / 21 / 22 / 2C10 / 2C01|03(F2xx/F3xx) / 3E only). 0x14 & writes blocked.
+-- Only the selected manifest is installed in Plugins/SDP. The installer leaves CPL and AAP files untouched.
+-  Check SDATA_INSTALL.log for the HMI build, detection source and connector id.
+-  FAIL_ID17_IN_USE or FAIL_ID124_IN_USE indicates a connector conflict. FAIL_MANIFEST_ID means
+-  the selected file is missing or incorrect. FAIL_B1003_BUILD indicates inconsistent firmware data
+-  or an unconfirmed ID 124 upgrade. FAIL_B1003_LAYOUT indicates a nonstandard plugin layout.
+-  These checks stop installation before changing any installed plugin.
+-- Language toggle (简体中文 / English / 繁體中文 / Русский) built into the main page (persists to lang.cfg).
+-
+-Install steps:
+-1. Copy copie_scr.sh and the complete SDATA directory to the root of a clean FAT32 USB drive.
+-2. Turn ignition ON, let CIC finish booting, plug into the GLOVEBOX USB port.
+-3. Keep power stable while the installer checks the firmware. Reading flash can take extra time.
+-   If files changed, wait for CIC to restart and USB activity to stop before unplugging. Identical files skip the reboot.
+-   * Built-in byte-level check skips reboot if the USB stays plugged in (no reboot loop).
+-   * To disable auto-reboot, place an empty file named noreboot.off inside SDATA/.
+-4. Open iDrive -> Vehicle Information -> Sport Data!
+-
+-[简体中文]
+-- 直接写入 CIC 内部持久运行（装完即可拔掉 U 盘，把原车手套箱 USB 口空出来接 CarPlay）。
+-- 前置条件：CIC 编码需为 REMOTE_HMI = aktiv（与 bmw-cic-mmi CarPlay 相同）。
+-- 全系 CIC 通用（C08~C1A）：
+-  * 请将三份 manifest 一起复制到 U 盘。安装时自动匹配 MOST 连接器。B0909-500-0920E Build 84 用 17，
+-    B1003-500-0947B Build 51 用 124，其他版本及识别不到的版本用 0。
+-    该 Build 51 仅启用 Sport Data 主页面，保留原车顶栏和分屏，升级时保留 hmi_profile.ini 和 native_try.lock。
+-  * 顶部时间旁框与右侧分屏通过 11 符号指纹动态匹配 hmi_profile.ini（内置实车已验 B0909/CIC.C0D、B1009/K10234C、B1203 Build 72 与 Build 105）。
+-    无法匹配固件时保留原车顶栏和分屏。
+-  * 油温、转速、车速只显示实时值，保留水温旁的就绪等状态提示。
+-    使用其他诊断应用前，把 Sport Data -> 后台数据采集切到关闭，再退出页面。
+-    默认开启时，后台分批采集，批次之间会短暂断开。两个显示都关闭时退出页面会停止采集。
+-    重启后保留设置。已完成模拟测试，F10 535d 实车待验证。
+-  * 保持原车分屏开启，在 Sport Data 中打开「右侧分屏」。若原来选的是「旅程电脑」，
+-    会直接显示五项读数，无需重选。若右侧是地图等其他内容，右推并按下旋钮，
+-    在「分屏显示内容」里选择 Sport Data。仍显示原名时选「旅程电脑」，再左推返回。
+-    仅在支持改名的车机上更改菜单项。分屏叠加支持四种内置布局，其他固件保留原车分屏。
+-  * 如需在其他固件适配顶栏，用只读提取盘导出 HmiMain（或 fs0.img）并运行 tools/gen_hmi_profile.py，
+-    将生成的 hmi_profile.ini 放入 SDATA/ 目录即可。
+-  * 四套配置均已内置，参考文件见源码仓库的 profiles/hmi_profiles/。
+-- 升级说明：
+-  * 升级时默认保留车机上已自定义的 pid_map.ini（如需更换模板请先用卸载盘清理）。
+-  * 除上述 Build 51 外，手动放入 SDATA/hmi_profile.ini 会覆盖更新车机配置，更新前尝试备份到 SDATA_EXPORT/。
+-- 严格只读诊断白名单（仅 1A/21/22/2C10/2C01|03(F2xx/F3xx)/3E），永久禁绝 0x14 清码与一切写/刷写服务。
+-- 只把选中的配置装进 Plugins/SDP，不改动 CarPlay 和 Android Auto 文件。
+-  在 SDATA_INSTALL.log 里查 HMI build、source 和 connector id 可确认识别结果。
+-  FAIL_ID17_IN_USE 或 FAIL_ID124_IN_USE 表示连接器冲突，FAIL_MANIFEST_ID 表示所选配置缺失或 ID 不符。
+-  FAIL_B1003_BUILD 表示版本信息冲突或无法确认原有 ID 124 适用，FAIL_B1003_LAYOUT 表示插件目录结构不兼容。
+-  遇到这些情况，安装器都会在改动车机插件前停止。
+-- 主页面内置「界面语言」按钮，支持简体中文 / English / 繁體中文 / Русский 四语一键循环切换并持久化。
+-
+-安装步骤：
+-1. 将 copie_scr.sh 和整个 SDATA 文件夹复制到 FAT32 格式 U 盘根目录。
+-2. 车辆通电启动 CIC 后，插入手套箱 USB 口。
+-3. 识别固件期间保持供电，读取闪存时可能稍久。安装有变化时会自动重启，等重启完成、U 盘停止读写后再拔盘。内容一致会跳过重启。
+-   * 重启后若再次扫描，安装器会逐字节比对文件。内容一致时会跳过重启。
+-   * 如希望关闭自动重启，可在 SDATA/ 目录下放一个空文件 noreboot.off。
+-4. 在 iDrive 进入「车辆信息 -> Sport Data」即可使用！
+-
+-License: MITNC-NC-1.0 (Non-Commercial, see LICENSE)
++README_INSTALL = """BMW CIC Sport Data v1.1.10-I19T1  |  CIC HIGH  |  E90 #19 / E70 #11
++
++B1107-501-1121A Build 11 only. This is a parked test of the clock slot and right pane.
++The main page and telemetry use the existing v1.1.10 logic. No coding changes.
++Existing settings, the startup guard and external profiles stay on disk. This build
++uses only the built-in B1107 profile. Do not add an INI or mix packages.
++
++1. Use a clean FAT32 USB drive. Copy copie_scr.sh and the whole SDATA folder to its root.
++   Park safely with steady power. After CIC has started normally, insert the drive in
++   the glovebox port. Let the update and restart finish before removing it.
++   FAIL_I19_BUILD means the installer could not confirm this firmware. Stop here.
++2. After every restart open Vehicle Information > Sport Data first. Wait for live data.
++   This first page visit allows the UI checks to run. Test one item in the top bar,
++   first in the normal view and then on the map. If the guard trips, leave it in place.
++3. Enable the factory split screen, then Splitscreen inside Sport Data. Push right and
++   select Sport Data (or Trip computer if still shown), then push left to return.
++   The right heading stays stock. Repeat from the radio screen, then turn off the
++   Sport Data split option and check that normal controls and the original rows return.
++4. If CIC restarts unexpectedly or a control stops responding, stop testing. On a
++   stable unit you can reinstall the standard v1.1.10 package from a separate drive.
++   Back up earlier exports first. Reinsert this unchanged drive for logs only while
++   stable. Check timestamps in SDATA_EXPORT. Share only relevant redacted I19T1 and
++   native lines from shim.log or sdata.log. Do not post your VIN or a complete dump.
++
++Для E70 X5 4.8i (#11) подходит только CIC HIGH B1107-501-1121A Build 11.
++Это тест верхней строки и правой панели. Чтение данных N62 и русский перевод
++сохранены из v1.1.10. Не добавляйте hmi_profile.ini. Закройте Live Monitor.
++На стоянке при стабильном питании дождитесь загрузки CIC. Скопируйте copie_scr.sh
++и папку SDATA в корень пустой флешки FAT32. Подключите её в бардачке, дождитесь
++завершения обновления и перезагрузки. При FAIL_I19_BUILD прекратите установку.
++После каждого запуска сначала откройте Sport Data и дождитесь показаний. Язык
++меняется в восьмой строке. Проверьте верхнюю строку в меню и на карте. Включите
++разделённый экран в CIC и в Sport Data. Сдвиньте контроллер вправо, выберите
++Sport Data или «Путевой компьютер», затем вернитесь влево. Проверьте возврат
++после отключения правой панели Sport Data. Если CIC зависает или самопроизвольно
++перезагружается, прекратите проверку. Не публикуйте логи с данными автомобиля.
++
++仅适用 E90 和 E70 的 CIC HIGH B1107-501-1121A Build 11。停车并保持供电稳定，主机正常启动后，
++将本包的 copie_scr.sh 和完整 SDATA 放到干净 FAT32 盘根目录，通过手套箱 USB 安装。
++每次主机重启后先进入车辆信息 → Sport Data，等待数据刷新，再在普通页和地图页试顶栏。
++开启原车分屏和插件分屏，右推选择 Sport Data 或旅程电脑，再左推返回。右侧标题保持原厂。
++从收音机页重复测试，关闭插件分屏后检查原车操作能否恢复。启动保护和旧配置保留，不要另放 INI。
++出现重启或卡死立即停测。主机稳定时才能用原版 v1.1.10 回退或复插导日志。仅分享脱敏片段。
+ """
+
+ README_UNINSTALL = """BMW CIC Sport Data - Force-Clean Uninstaller / 超强效一键无损卸载包
