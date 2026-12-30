@@ -131,6 +131,7 @@ typedef struct sd_core_state {
     char              path_pid_map[160];
     char              path_hmi_profile[160];
     char              path_lang_cfg[160];
+    int               ru_en_only;
     char              path_top_cfg[160];
     char              path_old_top_cfg[160];
     char              path_split_cfg[160];
@@ -1068,7 +1069,8 @@ static void probe_ecu_ident(int mode)
     if ((!g_sd.map.loaded_from_file || g_sd.stock_s65_template) && selected != g_sd.engine_map) {
         /* Locks are indexes into the previous map. Invalidate them and
          * the previous engine values together, including any CDS fallback. */
-        if ((selected == MAP_N62 || g_sd.engine_map == MAP_N62) && !sdata_file_exists(g_sd.path_lang_cfg))
+        if (!g_sd.ru_en_only && (selected == MAP_N62 || g_sd.engine_map == MAP_N62) &&
+            !sdata_file_exists(g_sd.path_lang_cfg))
             g_sd.lang = selected == MAP_N62 ? SDATA_LANG_EN : SDATA_LANG_ZH;
         switch (selected) {
         case MAP_N62:      sdata_pid_map_load_n62_tue2(&g_sd.map); break;
@@ -2912,7 +2914,10 @@ static void on_action(uint32_t action_id)
             sdata_mutex_unlock(&g_sd_mtx);
             return;
         }
-        if (++g_sd.lang >= SDATA_LANG_COUNT) g_sd.lang = SDATA_LANG_ZH;
+        if (g_sd.ru_en_only)
+            g_sd.lang = g_sd.lang == SDATA_LANG_EN ? SDATA_LANG_RU : SDATA_LANG_EN;
+        else if (++g_sd.lang >= SDATA_LANG_COUNT)
+            g_sd.lang = SDATA_LANG_ZH;
         new_lang = g_sd.lang;
         save_lang_cfg();
         sdata_mutex_unlock(&g_sd_mtx);
@@ -3101,6 +3106,13 @@ const sd_core_ops_t *sd_core_bind(const sd_host_ops_t *host)
     g_sd.no_split = sdata_file_exists(g_sd.path_no_split);
     update_poll_mode_locked();
     load_lang_cfg();
+    {
+        char marker[160];
+        make_path(marker, sizeof(marker), g_sd.data_dir, "ru_en.on");
+        g_sd.ru_en_only = sdata_file_exists(marker);
+        if (g_sd.ru_en_only && g_sd.lang != SDATA_LANG_EN)
+            g_sd.lang = SDATA_LANG_RU;
+    }
     if (sdata_pid_map_load_file(&g_sd.map, g_sd.path_pid_map) == 0) {
         loaded_custom_map = 1;
         g_sd.stock_s65_template = stock_s65_template(&g_sd.map);

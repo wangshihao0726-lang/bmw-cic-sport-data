@@ -658,6 +658,33 @@ class Polling(unittest.TestCase):
         self.assertEqual({s for e, s in srv.requests_seen if e == 0x12}, {"1A80", "224000"})
         self.assertFalse(srv.forbidden_seen)
 
+    def test_ru_en_only(self):
+        class Offline:
+            port = 0
+
+        self.setting.write_bytes(b"0\n")
+        marker = self.path / "ru_en.on"
+        marker.touch()
+        saved = self.path / "lang.cfg"
+        for key in (None, b"zh", b"zh-TW", b"tw", b"0", b"2", b"ru", b"en", b"1"):
+            with self.subTest(config=key):
+                if key is None:
+                    saved.unlink(missing_ok=True)
+                else:
+                    saved.write_bytes(key)
+                first = "Background polling" if key in (b"en", b"1") else "Фоновый опрос"
+                other = "Фоновый опрос" if first == "Background polling" else "Background polling"
+                with self.plugin(Offline()) as send:
+                    self.assertIn(first, send()[0])
+                    self.assertIn(other, send("L")[0])
+                    self.assertIn(first, send("L")[0])
+                with self.plugin(Offline()) as send:
+                    self.assertIn(first, send()[0])
+        marker.unlink()
+        saved.write_bytes(b"ru")
+        with self.plugin(Offline()) as send:
+            self.assertIn("后台", send("L")[0])
+
     def test_russian_language_config(self):
         class Offline:
             port = 0
