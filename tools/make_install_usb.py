@@ -523,6 +523,11 @@ if [ "$CONNECTOR_ID" != 124 ] && [ -s "$SRC/hmi_profile.ini" ]; then
   inst_file "$SRC/hmi_profile.ini" "$HDD_DIR/hmi_profile.ini" 644 0 && echo "INFO: deployed/updated hmi_profile.ini" || echo "WARN: failed to copy hmi_profile.ini"
 fi
 
+# Opt in to the two-language menu. An upgrade without the marker keeps the existing choice.
+if [ -f "$SRC/ru_en.on" ] && [ ! -f "$HDD_DIR/ru_en.on" ]; then
+  : > "$HDD_DIR/ru_en.on" || fail FAIL_COPY_LANG "failed to enable Russian/English menu"
+  echo "INFO: Russian/English menu enabled"
+fi
 # Optional lang.cfg on USB (only on fresh install so user toggle is preserved)
 if [ -s "$SRC/lang.cfg" ] && [ ! -f "$HDD_DIR/lang.cfg" ]; then
   inst_file "$SRC/lang.cfg" "$HDD_DIR/lang.cfg" 644 0 && echo "INFO: deployed initial lang.cfg" || echo "WARN: failed to copy lang.cfg"
