@@ -1,5 +1,25 @@
 # BMW CIC Sport Data — Universal for E & F-Series（E/F 底盘通用）
 
+## A note to fellow BMW drivers
+
+**I’m stepping back from regular maintenance of Sport Data.** I may still come back and tinker when I have the time and feel like it, but there’s no schedule for updates or replies to issues.
+
+[关于不再定期维护，写给车友们的几句话（中文）](README_ZH.md#写给车友们的几句话) · [Downloads and installation](#downloads-and-installation)
+
+I love getting a photo of someone’s dashboard with the words “It works!” Sometimes a different engine or CIC build means going back through the logs, finding the right bytes, working out the calibration, and waiting for someone to try it in their car. All that for a few numbers on a screen. After enough rounds of that, I’m honestly worn out.
+
+Some of you took the time to tell me that people are charging for Sport Data. Thanks for looking out for me. I figured this might happen when I published the source. I don’t approve, and I’ve decided I won’t spend my time chasing down individual cases. The [license](LICENSE) still applies. Reselling Sport Data or charging for installation still requires written permission.
+
+I’d much rather spend that time explaining how it all works. The [reproduction handbook](docs/REPRODUCTION_ZH.md) covers how the CIC gets its data, how to calibrate readings for different cars, and how the plugin loads. You can work through the examples yourself or with an AI assistant, check the results, and build on them. **To me, making this knowledge accessible means you can keep going without waiting for me.**
+
+Alongside my day job, I have a side gig that pays really, really well. So why am I still working so hard? Well, I’d love to get behind the wheel of my own Porsche 911. 😄
+
+I want to put more time into my work and leave more time to enjoy life, too. The 911 will have to wait a little longer. But I can take someone I love out for a drive in my E92 today.
+
+Thank you to everyone who tested a build, sent logs, or shared an idea. I hope you all get to drive the car you’ve been dreaming of. In the meantime, enjoy the view in front of you and make time for the people beside you.
+
+## Downloads and installation
+
 > **[Sport Data v1.1.11 standard installer](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/releases/tag/v1.1.11)** retries late N47 DDE7 identification, reconnects after sustained engine data loss and improves B1003 Build 51 detection. Upgrade standard v1.1.3 through v1.1.10 with `BMW-CIC-SportData-Install.zip`. Do not install over a third-party bundle.
 
 > [!WARNING]
