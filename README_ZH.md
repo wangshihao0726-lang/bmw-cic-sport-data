@@ -6,8 +6,8 @@
 > **[发动机读码与清码思路分享 · v1.1.11-I18T6](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/releases/tag/v1.1.11-I18T6) 仅适配 [#18](https://github.com/wangshihao0726-lang/bmw-cic-sport-data/issues/18) 这台 2009 款 E93 M3（S65 / MSS60）的特定配置。**
 > 这个专用实验包可逐条读取故障码，也能一次清除发动机电脑的全部普通故障码。整合版仅做过离线模拟，尚未实车验证。**其他车辆（包括同款 M3）请勿安装。** 上方标准版仍保持只读。
 
-> **标准版 E/F 底盘通用 · 免费、源代码公开（非商业用途，Anthropic / Claude 除外），严格只读的全系宝马 CIC 原生实时性能数据插件（兼容 E 系与 F 系全系 CIC）。**<br>
-> 无需外接 OBD 盒子、无需手机投屏、无需常驻 U 盘——直接原生运行于 `HmiMain` 内部，与 `bmw-cic-mmi` CarPlay 零冲突共存。
+> **标准版面向 E/F 底盘的宝马 CIC HIGH，免费、源代码公开（非商业用途，Anthropic / Claude 除外）。** 具体支持范围取决于车机固件和发动机电脑。
+> 插件在 `HmiMain` 进程内运行，无需外接 OBD 盒子、手机投屏或常驻 U 盘。与 CarPlay 使用独立的插件目录。
 
 > **快速分流导航（点对应入口直接看）：**
 > - **新手车主看这里（小学生都能看懂的保姆级安装说明书）**：[`HUMAN_GUIDE_ZH.md`](HUMAN_GUIDE_ZH.md)（英文版：[`HUMAN_GUIDE.md`](HUMAN_GUIDE.md)）
@@ -18,14 +18,20 @@
 
 ---
 
+## 从源码复现
+
+先读[复现手册](docs/REPRODUCTION_ZH.md)，再按问题进入[数据采集](docs/DATA_PATH_ZH.md)、[数据标定](docs/CALIBRATION_ZH.md)或[插件挂载与分屏](docs/PLUGIN_ZH.md)。手册给出了架构图、可直接交给开发者或 AI 的任务说明，以及和 v1.1.11 正式包逐文件对比的方法。
+
+在装有 Clang 或 GCC 的电脑上运行 `python3 tools/replay_calibration.py`，用项目的 C 解码器验证 23 个合成样例。再运行 `python3 tools/build.py --host` 验证协议、显示和安装流程。以上步骤均无需连接车辆。
+
 ## 核心特性
 
-- **100% 原生持久化**：手套箱 U 盘一键安装，**装完即可拔盘**，把原车 USB 口空出来接 CarPlay。
+- **原生安装**。等重启和 U 盘读写结束后即可拔盘，后续从车机本地加载。
 - **诊断白名单**对通用请求仅放行 `1A / 21 / 22 / 2C10 / 2C01|03(F2xx/F3xx) / 3E`。另有三项内置读数，只有在当前连接确认匹配 MSS60 后，才能配置临时测量块 `2C F0`。自定义规则不能配置该测量块。标准版禁止清码、编码和刷写。
-- **全系 CIC 零变砖动态架构**：
-  - **主页面（车辆信息 → Sport Data）**：调用 `libAppFramework.A.so` / `libCoreFramework.A.so` 导出接口，天然跨 **`C08 ~ C1A` 所有 CIC 固件版本**安全通用。
-  - **顶部时间旁框 + 右侧分屏**：运行时 `dlsym` 动态解析 + 符号指纹严格匹配 `hmi_profile.ini`（内置实车验证 **B0909 / CIC.C0D**、**B1009 / K10234C** 与 **B1203 Build 72 / Build 105（CIC.C1A）**）。遇到未知固件自动静默安全降级，**绝不崩溃或循环重启**。
-  - **65 秒防循环重启熔断器**（`native_try.lock`）：仅在至少成功执行一次原生刷新并持续稳定 65 秒（130 tick，覆盖跨整分钟原厂 `setTime`）后才清除锁定；即使实验性 Profile 在启动初期异常，下次启动也会自动退回安全模式。
+- **按固件启用显示功能**
+  - **主页面**位于「车辆信息 → Sport Data」，通过 PluginApp 导出接口显示。请先确认完整 Build、连接器 ID 和菜单入口。
+  - **顶栏和分屏**需要通过固件指纹检查。分屏还要求核心支持该布局。无法匹配时优先验证主页面。
+  - **启动保护**在原生刷新后累计 130 个半秒节拍。连续两次启动未完成稳定期，后续可停用原生显示。先核对日志和固件。
 - **实时数据**包括冷却水温、机油温度、引擎转速、电瓶电压、剩余油量和原厂续航里程。能读取车速时，车速显示在电压右侧。水温行保留「冷车」「暖机」「就绪」「高温！」提示。
 - **顶栏零闪烁无缝刷新**：实例级克隆 `CGfxLabel` 虚表拦截原厂 `setTime` 清空槽位，支持 6 选 1 单选菜单（关闭 / 水温 / 机油 / 转速 / 电压 / 油量）。
 - **右侧分屏**沿用原车旅程电脑窗格。在支持的车机上开启 Sport Data 的「右侧分屏」后，如果右边显示的是其他内容，右推旋钮选择 **分屏显示内容 → Sport Data**，再左推返回。如果菜单仍显示「旅程电脑」，直接选它即可。焦点由 iDrive 管理。关闭后，菜单项恢复为「旅程电脑」，右侧恢复原车旅程数据。
@@ -49,7 +55,7 @@
 | **CIC.C10 / K10234C（`B1009-500-1023AJ Build 100`，F02 等）** | 支持 | 支持（内置 B1009 Profile） | **F02 N52 主页面 / 右侧分屏 / 车速 / 油量 / 电瓶电压已实车跑通；引擎水温/油温/转速 `v1.1.0` 已合入 GMTP `b[11]=0x01` 与 F 系 UDS 遥测修复（Mock 回归通过，待实车复验）** |
 | **CIC.C1A（`B1203-490-1143A Build 72` / `M11432B`）** | 支持 | 支持（内置 B1203 Profile，含 `sub1`/`sub4` 多重继承拦截） | **实车验证：E89 Z4 28i N20（全部 5 项数据 + 右侧分屏实测完美）；E82 1M N54（主页 + 分屏已验）；E84 X1 N20 / 升级 `M11432B` 的 E9x（主页已验）；`v1.0.4` 已合入顶栏 `sub4` 修复** |
 | **CIC.C1A（`B1203-490-1215A Build 105`，F 系）** | 支持 | 支持（内置 Build 105 Profile + 65s 防重启锁原生 CDS 遥测源） | **F18 主页面 / 车速 / 油量 / 电瓶电压已实车跑通；引擎水温/油温/转速 `v1.1.0` 已合入原生 `mtp03` + GMTP `b[11]=0x01` 控制通道修复与多 Tester 自动探路 UDS 采集（Mock 回归通过，待实车复验）** |
-| **其它 CIC（C08 / C0A / C13 / C16）** | 支持 | 未提供 Profile 时自动安全降级 | 支持通过 `tools/gen_hmi_profile.py` 一键生成 |
+| **其它 CIC（C08 / C0A / C13 / C16）** | 按完整 Build 验证 | 需要匹配的配置和分屏布局 | 单独生成 INI 无法证明兼容性 |
 
 ### 车型与发动机模板（`profiles/pid_maps/`）
 
@@ -70,7 +76,7 @@
 | **通用 OBD-II / UDS（`22 F4xx` + `21 0A`）** | 大多数宝马机型 | `obd_uds_generic_fallback.ini` | 内置默认后备 |
 | **通用自动探测默认模板** | 全系 E 系 / F 系 CIC | `universal_autoprobe.ini` | 默认全注释模板 |
 
-默认情况下留空/全注释 `pid_map.ini`（即 `universal_autoprobe.ini`）会自动启用**内置通用自动探测表**：通过 `0x12 1A 80`（`rsp[18]`：`0x04`=Siemens、`0x08`=Bosch）以及 F 系多 Tester 路由下的 `22 F1 50` 识别自动区分 DME 供应商与车型模板，确保 **E92 N52（`MSV80 22 40 00`，严格 `len=47`）**、**E89 N20 / N55 / 后期 N46（Bosch `MEVD17`/`MEV17` `22 40 00` `len=43..47`、`22 58 05`、`22 43 00`、`22 58 22`、`22 44 08`、`22 44 02`、`22 48 07`、`22 58 19`、`22 58 0C`）** 与 **F 系 `MSV90` / `MEVD17.2` / `MEVD17.2.4` / `MSD87`（`22 F1 50`、`22 40 00` 及只读 `2C F3 03` 动态块）** 零冲突精准解码，并包含实车已验 `KOMBI 21 0A` 油量、`KOMBI 21 21` 电压（4B mV）、OBD-UDS `22 F4xx`、`22 D10D` 及 CIC `22 17 0C` 兜底，内置全通道 15 秒冷却自动复活自愈机制。
+默认全注释的 `pid_map.ini` 会启用内置通用表。识别结果和回包布局共同决定采用哪套规则。只要一条自定义规则解析成功，就可能替换整张候选表。先读[数据标定](docs/CALIBRATION_ZH.md)再选模板。旧 N63/S63 候选项 `22581D` 可能对应排气凸轮轴目标角，勿用于机油温度。
 
 ---
 
@@ -133,7 +139,7 @@ python3 tools/build.py --all --qnx-root /path/to/qnx-sh4-toolchain
 QNX_ROOT=/path/to/qnx-sh4-toolchain python3 tools/build.py --all
 ```
 
-> **工具链目录与 `mininc/` 说明**：`tools/build.py --sh4` 需要独立交叉编译器 `sh-unknown-nto-qnx6.3.0-gcc` / `-as` / `-ld`（自动探测 `usr/libexec/gcc/sh-unknown-nto-qnx6.3.0/` 下的 GCC 版本目录），以及位于 `<qnx-root>/mininc` 或 `<repo>/mininc` 的最小 C99 freestanding 头文件目录（`stdint.h`、`stddef.h`、`string.h`，未提交至本仓库）。若使用 Windows 官方 QNX Momentics 6.3.0 / 6.3.2（`qcc` / `ntosh-gcc`），可用 `python3 tools/pack_win_qnx_kit.py` 打包独立探针编译套件。仓库中的 `package/sport-data/`（`libsportdata.so`）仅作历史 CFW 兼容目标保留，现行默认安装路径为原生 RHMI 双层插件（`SDPlugin.so` + `libsportdata_core.so`）。
+> **工具链目录与 `mininc/` 说明**：`tools/build.py --sh4` 需要独立交叉编译器 `sh-unknown-nto-qnx6.3.0-gcc` / `-as` / `-ld`（自动探测 `usr/libexec/gcc/sh-unknown-nto-qnx6.3.0/` 下的 GCC 版本目录），以及位于 `<qnx-root>/mininc` 或 `<repo>/mininc` 的最小 C99 freestanding 头文件目录（`stdint.h`、`stddef.h`、`string.h`，仓库已附上[最小备用声明](mininc/)）。若使用 Windows 官方 QNX Momentics 6.3.0 / 6.3.2（`qcc` / `ntosh-gcc`），可用 `python3 tools/pack_win_qnx_kit.py` 打包独立探针编译套件。仓库中的 `package/sport-data/`（`libsportdata.so`）仅作历史 CFW 兼容目标保留，现行默认安装路径为原生 RHMI 双层插件（`SDPlugin.so` + `libsportdata_core.so`）。
 
 所有生成的 SH-4 二进制均经过 `tools/verify_sh4_elf.py` 严格审计（零 libgcc helper、零禁止 libc 符号、无 `DT_TEXTREL`/`DF_TEXTREL`、`PT_GNU_STACK` 不可执行、精确 `DT_SONAME`、SysV `.hash`、`SDPlugin.so <= 24 KB`）。
 
@@ -146,7 +152,7 @@ QNX_ROOT=/path/to/qnx-sh4-toolchain python3 tools/build.py --all
 ## 安全声明与致谢
 
 - 标准版对车辆 ECU **严格只读**，不具备清故障码、屏蔽排放、刷写或控制执行器功能。
-- 插件安装在标准 `Plugins/` 目录，绝不修改原厂 `HmiMain`，并自带 65 秒跨整分钟熔断保护与独立无损卸载盘。
+- 安装器写入车机插件目录和配置，保留原厂 `HmiMain`。启动保护仅覆盖原生显示层，安装前请另备回退方案。
 - 许可证：**MIT + NO CLAUDE + NON-COMMERCIAL License (MITNC-NC-1.0)**（`LicenseRef-MITNC-NC-1.0`，基于 [the-shop/mitnc](https://github.com/the-shop/mitnc) 扩展禁止商用条款，详见 [LICENSE](LICENSE)）：
   1. **个人车友完全免费**：允许自由用于个人车辆、非营利学习研究及完全免费的社区非营利分享与贡献；
   2. **严禁任何商业用途与收费倒卖**：未经书面许可，禁止售卖本软件或预装 U 盘、禁止向车主收取安装/刷机/解锁/激活费用、禁止汽修店/改装店/电商/短视频平台有偿或变相收费分发、禁止捆绑任何付费硬件或服务销售；

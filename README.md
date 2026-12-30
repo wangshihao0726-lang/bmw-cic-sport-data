@@ -11,8 +11,8 @@
 
 > **Overseas F10 and diesel support** includes automatic local TCP fallback for silent native gateways and separate E-series and F-series diesel profiles. See the compatibility tables below for the X1 20d, 525d, 535d and X5 4.8i.
 
-> **E/F 底盘通用（Universal for BMW E-Series & F-Series CIC）** — The standard release is a free, source-available (non-commercial, excluding Anthropic / Claude), strictly read-only native live telemetry plugin for BMW CIC head units.
-> No external OBD dongle, no phone mirroring, no permanent USB stick required — runs natively inside `HmiMain` and coexists cleanly with `bmw-cic-mmi` CarPlay.
+> **Free, source-available (non-commercial, excluding Anthropic / Claude).** The standard plugin displays live readings on BMW CIC HIGH head units. Check the head unit build and ECU variant in the compatibility tables.
+> No external OBD dongle, no phone mirroring, no permanent USB stick required — runs natively inside `HmiMain` and uses a different plugin directory from `bmw-cic-mmi` CarPlay.
 
 > **Start here:**
 > - **For Car Owners (Super Easy Beginner Guide)**: [`HUMAN_GUIDE.md`](HUMAN_GUIDE.md) · [中文超简单说明书](HUMAN_GUIDE_ZH.md)
@@ -23,14 +23,20 @@
 
 ---
 
+## Reproducing the standard plugin
+
+Start with the [reproduction handbook](docs/REPRODUCTION_ZH.md) and [English implementation notes](AI_GUIDE.md). Follow the [data path](docs/DATA_PATH_ZH.md), [calibration procedure](docs/CALIBRATION_ZH.md) and [plugin lifecycle](docs/PLUGIN_ZH.md). The detailed chapters are in Chinese. They include synthetic payloads, expected results and tests for failure cases.
+
+Run `python3 tools/replay_calibration.py` on a computer with Clang or GCC. It exercises the production C decoder offline, including invalid lengths, filler bytes and mismatched identifiers. Then run `python3 tools/build.py --host` for protocol, UI and installer tests. The handbook also covers the SH-4 toolchain and a byte comparison with the published v1.1.11 packages.
+
 ## Features
 
-- **100% Native & Persistent**: Installed once via glovebox USB; unplug immediately afterwards and keep your USB port free for CarPlay.
+- **Native installation.** Wait for any restart and USB activity to finish before unplugging. The plugin then runs from the head unit.
 - **Diagnostic allowlist**. General requests are limited to `1A / 21 / 22 / 2C10 / 2C01|03(F2xx/F3xx) / 3E`. Only a confirmed MSS60 session can set up the temporary `2C F0` block for the three built-in measurements. Custom PID rules cannot configure it. The standard build rejects fault clearing, coding and flashing.
-- **Zero-Brick Universal Firmware Design**:
-  - **Main Page (`Vehicle Information -> Sport Data`)**: Works safely across **all CIC firmware versions (C08–C1A)** using exported `libAppFramework.A.so` / `libCoreFramework.A.so` APIs.
-  - **Status Bar Clock Slot & Right Splitscreen**: Dynamically resolved via `dlsym` and strictly fingerprint-matched against `hmi_profile.ini` (built-in: **B0909 / CIC.C0D**, **B1009 / K10234C**, and **B1203 Build 72 / Build 105 (CIC.C1A)**). On unknown firmware, these two hooks automatically downgrade safely (**zero crash, zero bootloop**).
-  - **65-Second Post-Update Boot-Guard Fuse** (`native_try.lock`): Clears only after at least one native update has run and remained stable for 65s (130 ticks, crossing a minute rollover); if an experimental profile ever crashes during boot, the next boot automatically reverts to safe mode.
+- **Firmware support**
+  - **Main page.** Vehicle Information → Sport Data uses exported PluginApp APIs. Check the exact CIC build and connector ID before assuming compatibility.
+  - **Clock slot and split pane.** These optional displays require a matching firmware profile. The split pane also needs a supported layout. With no match, check the main page first.
+  - **Startup protection.** The guard counts 130 half-second ticks after a native update. Two incomplete starts can disable native overlays. Check the log and build before attempting recovery.
 - **Live readings** include coolant and oil temperatures, engine RPM, battery voltage, speed when available, remaining fuel and the stock range estimate. The coolant row shows **Cold**, **Warmup**, **Ready** or **Hot!** according to the available temperature readings.
 - **Flicker-Free Status Bar Slot**: Per-instance cloned `CGfxLabel` vtable hook prevents BMW's stock `setTime` from clearing the slot every minute (configurable 6-in-1 selector: Off / Coolant / Oil / RPM / Voltage / Fuel).
 - **Right splitscreen** uses the factory trip pane on supported builds. Turn on **Splitscreen** in Sport Data. If another view is open, push the controller right, select **Splitscreen content → Sport Data** and push left to return. If the menu still says **Trip computer**, select that entry. iDrive controls focus. Turning the setting off restores the **Trip computer** menu label and trip readings.
@@ -45,7 +51,7 @@
 
 ```
 HmiMain (SH-4 QNX 6.3.2)
- ├── /mnt/EFS_RO/Hmi/data/ro/Plugins/SDP/     (~15–20 KB NOR Flash thin shim; 3-letter dir for C1A)
+ ├── /mnt/EFS_RO/Hmi/data/ro/Plugins/SDP/     (NOR Flash thin shim; 3-letter dir for C1A)
  │     ├── SDPlugin.so                        (exports 20-byte pluginAppInfo)
  │     ├── SDPlugin.manifest                  (17 on 0920E Build 84, 124 on 0947B Build 51, otherwise 0)
  │     └── SDPlugin.xml                       (pure ASCII, VehicleInformation -> Sport Data)
@@ -53,7 +59,7 @@ HmiMain (SH-4 QNX 6.3.2)
        ├── libsportdata_core.so               (native mtp03 GMTP v1 + TCP MOIP 1.2 fallback)
        ├── pid_map.ini                        (customizable read-only ECU PID rules)
        ├── hmi_profile.ini                    (optional firmware profile for bar/splitscreen)
-       ├── top_bar.cfg / split_bar.cfg / lang.cfg
+       ├── top_bar.cfg / split_bar.cfg / lang.cfg / poll_bg.cfg
        └── sdata.log / shim.log / probe_hits.txt
 ```
 
@@ -73,7 +79,7 @@ HmiMain (SH-4 QNX 6.3.2)
 | **CIC.C10 / K10234C (`B1009-500-1023AJ Build 100`, F02 etc.)** | Yes | Yes (built-in B1009 profile) | **F02 N52 main page / right splitscreen / speed / fuel / voltage real-car verified; engine coolant/oil/RPM `v1.1.0` includes GMTP `b[11]=0x01` & F-series UDS fix (Mock-verified, pending real-car re-test)** |
 | **CIC.C1A (`B1203-490-1143A Build 72` / `M11432B`)** | Yes | Yes (built-in B1203 profile, `sub1`/`sub4` MI hooks included) | **Real-car verified: E89 Z4 28i N20 (all 5 telemetry items + right splitscreen working perfectly); E82 1M N54 (main + split verified); E84 X1 N20 / E9x LCI `M11432B` (main verified); `v1.0.4` `sub4` bar fix included** |
 | **CIC.C1A (`B1203-490-1215A Build 105`, F-series)** | Yes | Yes (built-in Build 105 profile + 65s boot-guarded native CDS source) | **F18 main page / speed / fuel / battery voltage real-car verified; engine coolant/oil/RPM `v1.1.0` includes native `mtp03` + GMTP `b[11]=0x01` fix & multi-tester autoprobe UDS polling (Mock-verified, pending real-car re-test)** |
-| **Other CIC (C08 / C0A / C13 / C16)** | Yes | Safe downgrade until `hmi_profile.ini` is added | Supported via `tools/gen_hmi_profile.py` |
+| **Other CIC (C08 / C0A / C13 / C16)** | Check the exact build | Requires profile and split layout validation | A generated INI alone cannot establish compatibility. |
 
 ### Vehicle & Engine PID Templates (`profiles/pid_maps/`)
 
@@ -94,7 +100,7 @@ HmiMain (SH-4 QNX 6.3.2)
 | **Generic OBD-II / UDS (`22 F4xx` + `21 0A`)** | Most BMW engines | `obd_uds_generic_fallback.ini` | Built-in fallback |
 | **Universal Autoprobe (Default Template)** | All E-series & F-series CIC | `universal_autoprobe.ini` | Default commented template |
 
-By default, leaving `pid_map.ini` commented out (as in `universal_autoprobe.ini`) runs the **built-in universal autoprobe table**: auto-detects DME vendor via `0x12 1A 80` (`rsp[18]`: `0x04`=Siemens, `0x08`=Bosch) and F-series multi-tester `22 F1 50` identification so **E92 N52 (`MSV80 22 40 00`, `len=47`)**, **E89 N20 / N55 / late N46 (`MEVD17`/`MEV17` `22 40 00` `len=43..47`, `22 58 05`, `22 43 00`, `22 58 22`, `22 44 08`, `22 44 02`, `22 48 07`, `22 58 19`, `22 58 0C`)**, and **F-series `MSV90` / `MEVD17.2` / `MEVD17.2.4` / `MSD87` (`22 F1 50`, `22 40 00`, and allowlisted read-only `2C F3 03` dynamic blocks)** never collide, alongside verified `KOMBI 21 0A` fuel, `KOMBI 21 21` 4B mV voltage, OBD-UDS `22 F4xx`, `22 D10D`, and CIC `22 17 0C` fallback, with automatic 15s cooldown channel revival.
+The commented `pid_map.ini` selects the built-in universal table. Identification and the reply layout determine which rules apply. Even one valid custom rule can replace this table. See [how to calibrate a signal](docs/CALIBRATION_ZH.md) before choosing a template. The old N63/S63 candidate `22581D` can describe an exhaust camshaft target. Do not use it for oil temperature.
 
 ---
 
@@ -157,7 +163,7 @@ python3 tools/build.py --all --qnx-root /path/to/qnx-sh4-toolchain
 QNX_ROOT=/path/to/qnx-sh4-toolchain python3 tools/build.py --all
 ```
 
-> **Toolchain layout & `mininc/` note**: `tools/build.py --sh4` expects a freestanding `sh-unknown-nto-qnx6.3.0-gcc` / `-as` / `-ld` prefix (auto-detecting the GCC version directory under `usr/libexec/gcc/sh-unknown-nto-qnx6.3.0/`) paired with a minimal C99 freestanding header directory `mininc/` (`stdint.h`, `stddef.h`, `string.h`) at `<qnx-root>/mininc` or `<repo>/mininc` (not committed in this repo). For official Windows QNX Momentics 6.3.0 / 6.3.2 (`qcc` / `ntosh-gcc`), use `python3 tools/pack_win_qnx_kit.py` to build the standalone `moip_probe` Windows kit.
+> **Toolchain layout & `mininc/` note**: `tools/build.py --sh4` expects a freestanding `sh-unknown-nto-qnx6.3.0-gcc` / `-as` / `-ld` prefix (auto-detecting the GCC version directory under `usr/libexec/gcc/sh-unknown-nto-qnx6.3.0/`) paired with a minimal C99 freestanding header directory `mininc/` (`stdint.h`, `stddef.h`, `string.h`) at `<qnx-root>/mininc` or `<repo>/mininc` (the repository includes [minimal fallback headers](mininc/)). For official Windows QNX Momentics 6.3.0 / 6.3.2 (`qcc` / `ntosh-gcc`), use `python3 tools/pack_win_qnx_kit.py` to build the standalone `moip_probe` Windows kit.
 
 Every SH-4 artifact is strictly audited by `tools/verify_sh4_elf.py` (no libgcc helpers like `__udivsi3`, no forbidden libc symbols, no `DT_TEXTREL`/`DF_TEXTREL`, non-executable `PT_GNU_STACK`, exact `DT_SONAME`, SysV `.hash`, `SDPlugin.so <= 24 KB`).
 
@@ -170,7 +176,7 @@ Every SH-4 artifact is strictly audited by `tools/verify_sh4_elf.py` (no libgcc 
 ## Safety & Disclaimer
 
 - The standard build is strictly **read-only** toward vehicle ECUs. It does not clear fault codes, modify emissions, flash ECUs, or alter safety systems.
-- Never flash or modify `HmiMain` directly; `SDPlugin.so` installs into the standard `Plugins/` directory and includes automatic boot-guard rollback.
+- The installer writes plugin files and configuration on the head unit. It leaves `HmiMain` intact. The startup guard can disable the optional native display layer. Keep a separate recovery plan.
 - Use at your own risk. Always keep backups and follow local regulations.
 - Inspired by the native `HmiMain` PluginApp architecture pioneered in [wdijahah/bmw-cic-mmi](https://github.com/wdijahah/bmw-cic-mmi).
 
